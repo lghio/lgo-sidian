@@ -12,7 +12,7 @@ The UI is available in French (default) and English via the language selector (`
 - Frontend Vite + CodeMirror 6 unique (`src/`), transporteur dual (`src/js/transport.js`), **4 modes** : `edit` (texte brut, `Ctrl+1`), `live` (Live Preview façon VS Code : le bloc sous le curseur en source, le reste rendu par bloc, `Ctrl+2`), `split` (edit-preview côte à côte avec sync scroll/sélection, `Ctrl+3`), `view` (lecture seule, `Ctrl+4`), barre de formatage + raccourcis (`Ctrl+B/I/`, `Maj+X`), continuation de listes, recherche `Ctrl+F`, autocomplétion `[[` sur les notes du vault, sauvegarde auto + `Ctrl+S`, contrôle de conflit, i18n FR (défaut) / EN.
 - Déploiement **Docker local opérationnel** sur le port **3038** (`.\rebuild_local_docker.ps1`), vault monté `./vault`, sans Syncthing : accessible depuis Android via `http://192.168.1.14:3038` (Wi-Fi) ou `http://100.94.5.19:3038` (Tailscale).
 - Dépôt publié sur **https://github.com/lghio/lgo-sidian** (branche `main`, commit initial `a3756dd`).
-- TNR complètes : **14/14 tests JS** (dont `tests/formatting.test.mjs` et `tests/api.test.mjs` contre le Docker local), **12/12 tests Rust**, build Vite et healthcheck Docker. CI/CD GitHub Actions et auto-update signé sont encore à créer.
+- TNR complètes : **17/17 tests JS** (dont `tests/formatting.test.mjs`, `tests/livePreview.test.mjs` sur le fichier exemple et `tests/api.test.mjs` contre le Docker local), **12/12 tests Rust**, build Vite et healthcheck Docker. CI/CD GitHub Actions et auto-update signé sont encore à créer.
 
 ## Stack
 
@@ -56,6 +56,7 @@ lgo-sidian/
 ├── tests/
 │   ├── modes.test.mjs                 # node --test : 4 modes, i18n, décodage wiki-links
 │   ├── formatting.test.mjs            # Formatage, listes, autocomplétion [[, snippets
+│   ├── livePreview.test.mjs           # Rendu Live Preview du fichier exemple
 │   └── api.test.mjs                   # TNR HTTP Docker (si LGO_SIDIAN_TEST_URL est défini)
 ├── src/                               # Frontend Vite partagé (desktop + web)
 │   ├── index.html / css/style.css     # Shell, 4 modes, barre de formatage, dialogues, tokens

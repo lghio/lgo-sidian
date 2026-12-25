@@ -4,8 +4,9 @@ Historique technique chronologique des modifications (source : skill `update-con
 
 | Date | Changement |
 | :--- | :--- |
+| 2026-12-25 | `fix(live-preview)`: masquage du frontmatter YAML (résumé « Métadonnées ») comme en mode Lecture, au lieu de deux `<hr>` + texte brut ; TNR `tests/livePreview.test.mjs` sur `vault/Exemple de rendu.md` (H1–H6, tableau, code, cases, liens, frontmatter actif/inactif) — 17/17 JS + 12/12 Rust |
 | 2026-12-25 | `docs(repo)`: publication sur https://github.com/lghio/lgo-sidian (public, `main` @ `a3756dd`), `README.md`, `.gitignore` vérifié (ni `.env`, ni `vault/`, ni `target/`, ni `*.key`), agents/skills/`CONTEXT.md`/`CHANGELOG.md` synchronisés |
-| 2026-12-25 | `test(tnr)`: `src/js/formatting.js` + 9 tests de formatage/listes/autocomplétion, TNR HTTP Docker (`tests/api.test.mjs`, `LGO_SIDIAN_TEST_URL`), 14/14 JS + 12/12 Rust |
+| 2026-12-25 | `test(tnr)`: `src/js/formatting.js` + 9 tests de formatage/listes/autocomplétion, `tests/livePreview.test.mjs`, TNR HTTP Docker (`tests/api.test.mjs`, `LGO_SIDIAN_TEST_URL`), 17/17 JS + 12/12 Rust |
 | 2026-12-25 | `feat(editor)`: Live Preview façon VS Code (bloc actif en source, rendu par bloc : titres, tableaux, blocs de code, citations, cases à cocher cliquables), 4 modes (`edit`, `live`, `split`, `view`), barre de formatage, raccourcis `Ctrl+B/I/`/`Maj+X`, continuation de listes, `Ctrl+F`, sync scroll/sélection aperçu ↔ source, autocomplétion `[[` sur les notes du vault, `LGO_SIDIAN_HOST_VAULT` pour monter un vault existant sur D:/E:, fichier `vault/Exemple de rendu.md` |
 | 2026-12-25 | `feat(core)`: cœur Rust partagé sans Tauri (`core/{types,vault,note,render}.rs`) — vault local, écriture atomique `<name>.tmp.md`, frontmatter, `comrak` + `[[wiki-links]]`, suppression Corbeille, 12 tests unitaires |
 | 2026-12-25 | `feat(editor)`: frontend Vite + CodeMirror 6 partagé — 3 modes `edit` / `edit-preview` (split) / `view`, ouverture d'un dossier local comme vault, autosave + conflit, i18n FR/EN, `transport.js` dual Tauri/HTTP |

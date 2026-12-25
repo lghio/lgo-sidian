@@ -145,6 +145,13 @@ body[data-mode="live"] .cm-cursor { border-left-color: var(--accent); }
 .lp-code-lang { display: block; padding: 3px 10px; font-size: 11px; background: var(--bg-alt); color: var(--text-muted); border-bottom: 1px solid var(--border); }
 pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: auto; }
 .lp-hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+.lp-frontmatter {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 6px 10px; margin: 0 0 12px; background: var(--bg-alt);
+  border: 1px solid var(--border); border-radius: var(--radius); font-size: 12px;
+}
+.lp-frontmatter-label { color: var(--text-muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.lp-frontmatter-tags { color: var(--accent); }
 .lp-checkbox { margin-right: 6px; accent-color: var(--accent); vertical-align: middle; }
 .lp-table { border-collapse: collapse; margin: 10px 0; }
 .lp-table th, .lp-table td { border: 1px solid var(--border); padding: 5px 10px; }

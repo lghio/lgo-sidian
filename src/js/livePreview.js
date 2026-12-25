@@ -96,6 +96,39 @@ class CodeBlockWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
+class FrontmatterWidget extends WidgetType {
+  constructor(fields) {
+    super();
+    this.fields = fields;
+  }
+  eq(other) {
+    return other.fields.map((f) => f.join('=')).join('|') === this.fields.map((f) => f.join('=')).join('|');
+  }
+  toDOM() {
+    const wrap = document.createElement('div');
+    wrap.className = 'lp-frontmatter';
+    const title = this.fields.find(([k]) => k === 'title');
+    const tags = this.fields.find(([k]) => k === 'tags');
+    const label = document.createElement('span');
+    label.className = 'lp-frontmatter-label';
+    label.textContent = 'Métadonnées';
+    wrap.appendChild(label);
+    if (title) {
+      const strong = document.createElement('strong');
+      strong.textContent = title[1];
+      wrap.appendChild(strong);
+    }
+    if (tags) {
+      const tagList = document.createElement('span');
+      tagList.className = 'lp-frontmatter-tags';
+      tagList.textContent = tags[1].replace(/^\[|\]$/g, '');
+      wrap.appendChild(tagList);
+    }
+    return wrap;
+  }
+  ignoreEvent() { return true; }
+}
+
 class CheckboxWidget extends WidgetType {
   constructor(checked, from, to) {
     super();
@@ -272,7 +305,30 @@ export const livePreviewPlugin = ViewPlugin.fromClass(class {
     const visible = view.visibleRanges;
     const isVisible = (line) => visible.some((r) => line.to >= r.from && line.from <= r.to);
     const ranges = [];
-    let i = 0;
+
+    // Frontmatter YAML : masqué (ou résumé) hors curseur, brut quand on l'édite.
+    let startIndex = 0;
+    if (lines[0]?.text.trim() === '---') {
+      let fmEnd = -1;
+      for (let k = 1; k < lines.length; k++) {
+        if (lines[k].text.trim() === '---') { fmEnd = k; break; }
+      }
+      if (fmEnd > 0) {
+        const inFrontmatter = Array.from({ length: fmEnd + 1 }, (_, k) => k + 1).some((n) => active.has(n));
+        if (!inFrontmatter && isVisible(lines[0])) {
+          const fields = lines.slice(1, fmEnd)
+            .map((l) => /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(l.text.trim()))
+            .filter(Boolean)
+            .map((m) => [m[1], m[2].trim()]);
+          ranges.push(Decoration.replace({
+            widget: new FrontmatterWidget(fields),
+          }).range(lines[0].from, lines[fmEnd].to));
+        }
+        startIndex = fmEnd + 1;
+      }
+    }
+
+    let i = startIndex;
     while (i < lines.length) {
       const line = lines[i];
       const fence = /^\s*(```|~~~)(.*)$/.exec(line.text);
