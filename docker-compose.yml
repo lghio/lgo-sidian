@@ -1,0 +1,29 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: lgo-sidian-app
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LGO_SIDIAN_VAULT: /app/vault
+      LGO_SIDIAN_BIND: 0.0.0.0:8000
+      LGO_SIDIAN_TOKEN: ${LGO_SIDIAN_TOKEN:-}
+    expose:
+      - "8000"
+    volumes:
+      - ${LGO_SIDIAN_HOST_VAULT:-./vault}:/app/vault
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: lgo-sidian-frontend
+    depends_on:
+      - app
+    ports:
+      - "${LGO_SIDIAN_PORT:-3038}:80"
+    restart: unless-stopped

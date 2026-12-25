@@ -1,0 +1,232 @@
+use chrono::{DateTime, SecondsFormat, Utc};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::types::NoteContent;
+use super::vault::display_path;
+
+pub fn modified_at(path: &Path) -> Result<String, String> {
+    let modified = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map_err(|e| format!("Date de modification indisponible : {}", e))?;
+    let dt: DateTime<Utc> = modified.into();
+    Ok(dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+fn is_safe_relative(rel: &str) -> bool {
+    if rel.trim().is_empty() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
+        return false;
+    }
+    let normalized = rel.replace('\\', "/");
+    !normalized.split('/').any(|p| p == ".." || p.is_empty())
+}
+
+/// Résout un chemin relatif dans le vault et bloque toute sortie (`..`, symlink,绝对路径).
+pub fn resolve_note_path(root: &Path, relative_path: &str) -> Result<PathBuf, String> {
+    if !is_safe_relative(relative_path) {
+        return Err("Chemin de note invalide (doit être relatif au vault et se terminer par .md).".into());
+    }
+    let rel = relative_path.replace('/', std::path::MAIN_SEPARATOR_STR);
+    let path = root.join(rel);
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    if !ext.eq_ignore_ascii_case("md") {
+        return Err("Seuls les fichiers .md sontacceptés.".into());
+    }
+    let root_canon = dunce::canonicalize(root).map_err(|e| format!("Vault inaccessible : {}", e))?;
+    let parent = path.parent().unwrap_or(root);
+    let parent_canon = dunce::canonicalize(parent)
+        .map_err(|e| format!("Dossier de destination introuvable : {}", e))?;
+    if !parent_canon.starts_with(&root_canon) {
+        return Err("Chemin en dehors du vault.".into());
+    }
+    let final_path = parent_canon.join(path.file_name().ok_or("Nom de fichier invalide.")?);
+    if final_path.exists() {
+        let target_canon = dunce::canonicalize(&final_path)
+            .map_err(|e| format!("Note inaccessible : {}", e))?;
+        if !target_canon.starts_with(&root_canon) {
+            return Err("Lien symbolique sortant du vault refusé.".into());
+        }
+    }
+    Ok(final_path)
+}
+
+/// Écriture atomique : `<name>.tmp.md` puis remplacement de la cible.
+fn atomic_write(target: &Path, content: &str) -> Result<(), String> {
+    let tmp_name = format!(
+        "{}.tmp.md",
+        target.file_stem().and_then(|s| s.to_str()).unwrap_or("note")
+    );
+    let tmp = target.with_file_name(tmp_name);
+    fs::write(&tmp, content).map_err(|e| format!("Écriture temporaire impossible : {}", e))?;
+    match replace_file(&tmp, target) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn replace_file(tmp: &Path, target: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+    let from: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: chemins UTF-16 nuls terminés, appel Win32 documenté.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING) } == 0 {
+        return Err(format!(
+            "Remplacement atomique impossible : {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace_file(tmp: &Path, target: &Path) -> Result<(), String> {
+    fs::rename(tmp, target).map_err(|e| format!("Remplacement atomique impossible : {}", e))
+}
+
+pub fn read_note(root: &Path, relative_path: &str) -> Result<NoteContent, String> {
+    let path = resolve_note_path(root, relative_path)?;
+    if !path.is_file() {
+        return Err("Note introuvable.".into());
+    }
+    let content = fs::read_to_string(&path).map_err(|e| format!("Lecture impossible : {}", e))?;
+    Ok(NoteContent {
+        relative_path: relative_path.replace('\\', "/"),
+        content,
+        modified_at: modified_at(&path)?,
+    })
+}
+
+pub fn save_note(
+    root: &Path,
+    relative_path: &str,
+    content: &str,
+    expected_modified_at: Option<&str>,
+) -> Result<NoteContent, String> {
+    if content.len() > 10 * 1024 * 1024 {
+        return Err("Note trop volumineuse (limite : 10 Mo).".into());
+    }
+    let path = resolve_note_path(root, relative_path)?;
+    if let Some(expected) = expected_modified_at {
+        let current = if path.exists() {
+            Some(modified_at(&path)?)
+        } else {
+            None
+        };
+        if current.as_deref() != Some(expected) {
+            return Err("CONFLICT: La note a été modifiée en dehors de LGO Sidian. Rechargez-la avant d'enregistrer.".into());
+        }
+    }
+    atomic_write(&path, content)?;
+    Ok(NoteContent {
+        relative_path: relative_path.replace('\\', "/"),
+        content: content.to_string(),
+        modified_at: modified_at(&path)?,
+    })
+}
+
+fn validate_title(title: &str) -> Result<String, String> {
+    let t = title.trim();
+    if t.is_empty() || t.len() > 120 {
+        return Err("Le titre doit contenir entre 1 et 120 caractères.".into());
+    }
+    if t.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c)) || t == "." || t == ".." {
+        return Err("Le titre contient des caractères interdits.".into());
+    }
+    Ok(t.to_string())
+}
+
+fn relative_to_display(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .map(display_path)
+        .unwrap_or_else(|_| display_path(path))
+}
+
+pub fn create_note(root: &Path, folder: Option<&str>, title: &str) -> Result<NoteContent, String> {
+    let title = validate_title(title)?;
+    let dir = match folder {
+        Some(f) if !f.trim().is_empty() => {
+            if f.starts_with('/') || f.starts_with('\\') || f.contains(':') || f.split(['/', '\\']).any(|p| p == "..") {
+                return Err("Dossier de destination invalide.".into());
+            }
+            let candidate = root.join(f.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let canon = dunce::canonicalize(&candidate)
+                .map_err(|e| format!("Dossier introuvable : {}", e))?;
+            if !canon.starts_with(dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())) {
+                return Err("Dossier en dehors du vault.".into());
+            }
+            canon
+        }
+        _ => dunce::canonicalize(root).map_err(|e| format!("Vault inaccessible : {}", e))?,
+    };
+    let mut target = dir.join(format!("{}.md", title));
+    for i in 2..=100 {
+        if !target.exists() {
+            break;
+        }
+        target = dir.join(format!("{} ({}).md", title, i));
+    }
+    let rel = relative_to_display(root, &target);
+    let body = format!("# {}\n\n", title);
+    save_note(root, &rel, &body, None)
+}
+
+pub fn delete_note(root: &Path, relative_path: &str) -> Result<(), String> {
+    let path = resolve_note_path(root, relative_path)?;
+    if !path.is_file() {
+        return Err("Note introuvable.".into());
+    }
+    trash::delete(&path).map_err(|e| format!("Suppression vers la Corbeille impossible : {}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("lgo-sidian-note-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn blocks_path_traversal() {
+        let root = temp_root("traversal");
+        assert!(resolve_note_path(&root, "../dehors.md").is_err());
+        assert!(resolve_note_path(&root, "C:/Windows/test.md").is_err());
+        assert!(resolve_note_path(&root, "note.txt").is_err());
+        fs::create_dir_all(root.join("Sous")).unwrap();
+        assert!(resolve_note_path(&root, "Sous/note.md").is_ok());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_save_read_and_conflict() {
+        let root = temp_root("crud");
+        let note = create_note(&root, None, "Première").unwrap();
+        assert_eq!(note.content, "# Première\n\n");
+        let stamp = note.modified_at.clone();
+
+        let saved = save_note(&root, &note.relative_path, "# Modifiée\n", Some(&stamp)).unwrap();
+        assert_eq!(read_note(&root, &saved.relative_path).unwrap().content, "# Modifiée\n");
+        assert!(save_note(&root, &note.relative_path, "# Conflit\n", Some(&stamp))
+            .unwrap_err()
+            .starts_with("CONFLICT:"));
+
+        let second = create_note(&root, None, "Première").unwrap();
+        assert_eq!(second.relative_path, "Première (2).md");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validates_title() {
+        assert!(validate_title("Note/Interdite").is_err());
+        assert!(validate_title("..").is_err());
+        assert_eq!(validate_title("  Ma note  ").unwrap(), "Ma note");
+    }
+}

@@ -1,0 +1,12 @@
+.git
+.github
+.env
+*.key
+node_modules
+dist
+dist-frontend
+src-tauri/target
+vault
+PLAN
+tests
+*.md

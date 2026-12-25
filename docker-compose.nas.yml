@@ -1,0 +1,22 @@
+services:
+  app:
+    image: ghcr.io/lghio/lgo-sidian-app:${LGO_SIDIAN_IMAGE_TAG:-latest}
+    container_name: lgo-sidian-app
+    environment:
+      LGO_SIDIAN_VAULT: /app/vault
+      LGO_SIDIAN_BIND: 0.0.0.0:8000
+      LGO_SIDIAN_TOKEN: ${LGO_SIDIAN_TOKEN:?LGO_SIDIAN_TOKEN must be set}
+    expose:
+      - "8000"
+    volumes:
+      - ${LGO_SIDIAN_VAULT_DIR:?LGO_SIDIAN_VAULT_DIR must be set}:/app/vault
+    restart: unless-stopped
+
+  frontend:
+    image: ghcr.io/lghio/lgo-sidian-frontend:${LGO_SIDIAN_IMAGE_TAG:-latest}
+    container_name: lgo-sidian-frontend
+    depends_on:
+      - app
+    ports:
+      - "${LGO_SIDIAN_PORT:-3038}:80"
+    restart: unless-stopped

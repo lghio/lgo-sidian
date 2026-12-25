@@ -1,0 +1,322 @@
+import { Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
+
+// Rendu « Live Preview » façon VS Code / Obsidian :
+// - le document reste du Markdown brut ;
+// - le bloc contenant le curseur s'affiche en code source ;
+// - tous les autres blocs sont rendus (titres, gras, tableaux, code, citations, tâches…).
+const hide = Decoration.replace({});
+const mark = (cls) => Decoration.mark({ class: cls });
+
+const INLINE = /(\*\*([^*]+)\*\*)|(__([^_]+)__)|(`([^`]+)`)|(\[([^\]]+)\]\(([^)]+)\))|(!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\])|(\*([^*]+)\*)|(_([^_]+)_)|(~~([^~]+)~~)/g;
+
+class HtmlWidget extends WidgetType {
+  constructor(tag, className, text) {
+    super();
+    this.tag = tag;
+    this.className = className;
+    this.text = text;
+  }
+  eq(other) {
+    return other.tag === this.tag && other.className === this.className && other.text === this.text;
+  }
+  toDOM() {
+    const el = document.createElement(this.tag);
+    el.className = this.className;
+    el.textContent = this.text;
+    return el;
+  }
+  ignoreEvent() { return true; }
+}
+
+class TableWidget extends WidgetType {
+  constructor(rows) {
+    super();
+    this.rows = rows;
+  }
+  eq(other) {
+    return other.rows.join('\n') === this.rows.join('\n');
+  }
+  toDOM() {
+    const table = document.createElement('table');
+    table.className = 'lp-table';
+    const [head, ...body] = this.rows;
+    const thead = document.createElement('thead');
+    const hr = document.createElement('tr');
+    for (const cell of head) {
+      const th = document.createElement('th');
+      th.textContent = cell;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    if (body.length) {
+      const tbody = document.createElement('tbody');
+      for (const row of body) {
+        const tr = document.createElement('tr');
+        for (const cell of row) {
+          const td = document.createElement('td');
+          td.textContent = cell;
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+    }
+    return table;
+  }
+  ignoreEvent() { return true; }
+}
+
+class CodeBlockWidget extends WidgetType {
+  constructor(lines, lang) {
+    super();
+    this.lines = lines;
+    this.lang = lang;
+  }
+  eq(other) {
+    return other.lang === this.lang && other.lines.join('\n') === this.lines.join('\n');
+  }
+  toDOM() {
+    const wrap = document.createElement('div');
+    wrap.className = 'lp-code-wrap';
+    if (this.lang) {
+      const badge = document.createElement('span');
+      badge.className = 'lp-code-lang';
+      badge.textContent = this.lang;
+      wrap.appendChild(badge);
+    }
+    const pre = document.createElement('pre');
+    pre.className = 'lp-codeblock';
+    const code = document.createElement('code');
+    code.textContent = this.lines.join('\n');
+    pre.appendChild(code);
+    wrap.appendChild(pre);
+    return wrap;
+  }
+  ignoreEvent() { return true; }
+}
+
+class CheckboxWidget extends WidgetType {
+  constructor(checked, from, to) {
+    super();
+    this.checked = checked;
+    this.from = from;
+    this.to = to;
+  }
+  eq(other) {
+    return other.checked === this.checked && other.from === this.from && other.to === this.to;
+  }
+  toDOM(view) {
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.className = 'lp-checkbox';
+    input.checked = this.checked;
+    input.setAttribute('aria-label', this.checked ? 'Marquer comme non fait' : 'Marquer comme fait');
+    input.addEventListener('click', (e) => {
+      e.preventDefault();
+      view.dispatch({ changes: { from: this.from, to: this.to, insert: this.checked ? '[ ]' : '[x]' } });
+    });
+    return input;
+  }
+  ignoreEvent() { return false; }
+}
+
+function addDeco(list, from, to, deco) {
+  if (to > from) list.push(deco.range(from, to));
+}
+
+function inlineDecorations(line, out) {
+  const text = line.text;
+  INLINE.lastIndex = 0;
+  let m;
+  while ((m = INLINE.exec(text)) !== null) {
+    const start = line.from + m.index;
+    const end = line.from + m.index + m[0].length;
+    if (m[1] || m[3]) {
+      const innerStart = line.from + m.index + 2;
+      const innerEnd = end - 2;
+      addDeco(out, start, innerStart, hide);
+      addDeco(out, innerStart, innerEnd, mark(m[1] ? 'lp-strong' : 'lp-em'));
+      addDeco(out, innerEnd, end, hide);
+    } else if (m[5]) {
+      const innerStart = line.from + m.index + 1;
+      const innerEnd = end - 1;
+      addDeco(out, start, innerStart, hide);
+      addDeco(out, innerStart, innerEnd, mark('lp-code'));
+      addDeco(out, innerEnd, end, hide);
+    } else if (m[7]) {
+      const labelEnd = line.from + m.index + 1 + m[8].length;
+      addDeco(out, start, line.from + m.index + 1, hide);
+      addDeco(out, line.from + m.index + 1, labelEnd, mark('lp-link'));
+      addDeco(out, labelEnd, end, hide);
+    } else if (m[10]) {
+      const openLen = m[10].startsWith('!') ? 3 : 2;
+      const label = m[12] || m[11];
+      const labelStart = line.from + m.index + openLen;
+      const labelEnd = labelStart + label.length;
+      addDeco(out, start, labelStart, hide);
+      addDeco(out, labelStart, labelEnd, mark('lp-wikilink'));
+      addDeco(out, labelEnd, end, hide);
+    } else if (m[13] || m[15] || m[17]) {
+      const inner = m[14] ?? m[16] ?? m[18];
+      const innerStart = line.from + m.index + 2;
+      const innerEnd = innerStart + inner.length;
+      addDeco(out, start, innerStart, hide);
+      addDeco(out, innerStart, innerEnd, mark(m[17] ? 'lp-strike' : 'lp-em'));
+      addDeco(out, innerEnd, end, hide);
+    }
+    if (m.index + m[0].length === m.index) INLINE.lastIndex++;
+  }
+}
+
+function lineDecorations(line, out) {
+  const text = line.text;
+  const heading = /^(#{1,6})(\s+)(.*)$/.exec(text);
+  if (heading) {
+    const contentStart = line.from + heading[1].length + heading[2].length;
+    addDeco(out, line.from, contentStart, hide);
+    addDeco(out, contentStart, line.from + text.length, mark(`lp-h${heading[1].length}`));
+    return;
+  }
+  if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(text)) {
+    out.push(Decoration.replace({ widget: new HtmlWidget('hr', 'lp-hr', '') }).range(line.from, line.to));
+    return;
+  }
+  const quote = /^(\s*>\s?)(.*)$/.exec(text);
+  if (quote) {
+    addDeco(out, line.from, line.from + quote[1].length, hide);
+    addDeco(out, line.from + quote[1].length, line.from + text.length, mark('lp-quote'));
+  }
+  const list = /^(\s*)([-*+]|\d+\.)(\s+)(\[([ xX])\]\s)?(.*)$/.exec(text);
+  const bodyFrom = quote ? line.from + quote[1].length : line.from;
+  const bodyText = quote ? quote[2] : text;
+  if (list && !quote) {
+    const markerEnd = line.from + list[1].length + list[2].length + list[3].length;
+    addDeco(out, line.from + list[1].length, markerEnd, hide);
+    if (list[4]) {
+      const cbStart = markerEnd;
+      const cbEnd = markerEnd + 3;
+      out.push(Decoration.replace({
+        widget: new CheckboxWidget(list[5].toLowerCase() === 'x', cbStart, cbEnd),
+      }).range(cbStart, cbEnd));
+      inlineDecorations({ from: cbEnd, text: list[6] }, out);
+      return;
+    }
+    addDeco(out, markerEnd, line.from + text.length, mark('lp-list'));
+  }
+  inlineDecorations({ from: bodyFrom, text: bodyText }, out);
+}
+
+function parseTableRow(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+}
+
+function isTableSeparator(line) {
+  return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+}
+
+function isBlockStart(text) {
+  return /^\s*(#{1,6}\s|```|~~~|\||>|[-*+]\s|\d+\.\s|---\s*$)/.test(text);
+}
+
+export const livePreviewPlugin = ViewPlugin.fromClass(class {
+  constructor(view) {
+    this.decorations = this.build(view);
+  }
+
+  update(update) {
+    if (update.docChanged || update.selectionSet || update.viewportChanged) {
+      this.decorations = this.build(update.view);
+    }
+  }
+
+  build(view) {
+    const { doc, selection } = view.state;
+    const active = new Set();
+    for (const range of selection.ranges) {
+      const fromLine = doc.lineAt(range.from).number;
+      const toLine = doc.lineAt(range.to).number;
+      for (let n = fromLine; n <= toLine; n++) active.add(n);
+    }
+
+    const lines = [];
+    for (let n = 1; n <= doc.lines; n++) lines.push(doc.line(n));
+
+    // Étendre le bloc actif : bloc de code, tableau, ou paragraphe/liste contigu
+    for (const n of [...active]) {
+      let i = n - 1;
+      const fence = /^\s*(```|~~~)/.exec(lines[i].text);
+      if (fence) {
+        const token = fence[1];
+        for (let j = i + 1; j < lines.length; j++) {
+          active.add(j + 1);
+          if (j > i && lines[j].text.trim().startsWith(token)) break;
+        }
+        continue;
+      }
+      if (lines[i].text.trim().startsWith('|')) {
+        let lo = i, hi = i;
+        while (lo > 0 && lines[lo - 1].text.trim().startsWith('|')) lo--;
+        while (hi + 1 < lines.length && lines[hi + 1].text.trim().startsWith('|')) hi++;
+        for (let j = lo; j <= hi; j++) active.add(j + 1);
+        continue;
+      }
+      if (!isBlockStart(lines[i].text) && lines[i].text.trim()) {
+        let lo = i, hi = i;
+        while (lo > 0 && lines[lo - 1].text.trim() && !isBlockStart(lines[lo - 1].text)) lo--;
+        while (hi + 1 < lines.length && lines[hi + 1].text.trim() && !isBlockStart(lines[hi + 1].text)) hi++;
+        for (let j = lo; j <= hi; j++) active.add(j + 1);
+      }
+    }
+
+    const visible = view.visibleRanges;
+    const isVisible = (line) => visible.some((r) => line.to >= r.from && line.from <= r.to);
+    const ranges = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const fence = /^\s*(```|~~~)(.*)$/.exec(line.text);
+      if (fence) {
+        const token = fence[1];
+        const lang = fence[2].trim();
+        let j = i + 1;
+        while (j < lines.length && !lines[j].text.trim().startsWith(token)) j++;
+        const end = Math.min(j, lines.length - 1);
+        if (!active.has(i + 1) && isVisible(line)) {
+          const inner = lines.slice(i + 1, end).map((l) => l.text);
+          ranges.push(Decoration.replace({
+            widget: new CodeBlockWidget(inner, lang),
+          }).range(line.from, lines[end].to));
+        }
+        i = end + 1;
+        continue;
+      }
+      if (line.text.trim().startsWith('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1].text)) {
+        let j = i + 2;
+        while (j < lines.length && lines[j].text.trim().startsWith('|')) j++;
+        if (!active.has(i + 1) && isVisible(line)) {
+          const rows = [parseTableRow(line.text)];
+          for (let k = i + 2; k < j; k++) rows.push(parseTableRow(lines[k].text));
+          ranges.push(Decoration.replace({ widget: new TableWidget(rows) }).range(line.from, lines[j - 1].to));
+        }
+        i = j;
+        continue;
+      }
+      if (!active.has(i + 1) && isVisible(line)) {
+        lineDecorations(line, ranges);
+      }
+      i++;
+    }
+
+    ranges.sort((a, b) => a.from - b.from || a.to - b.to);
+    const clean = [];
+    let end = -1;
+    for (const r of ranges) {
+      if (r.from >= end) {
+        clean.push(r);
+        end = r.to;
+      }
+    }
+    return Decoration.set(clean);
+  }
+}, { decorations: (v) => v.decorations });

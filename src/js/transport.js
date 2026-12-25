@@ -1,0 +1,92 @@
+import { invoke } from '@tauri-apps/api/core';
+
+export const IS_TAURI = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+let webToken = localStorage.getItem('serverToken') || '';
+
+export function getWebToken() {
+  return webToken;
+}
+
+export function setWebToken(value) {
+  webToken = (value || '').trim();
+  if (webToken) localStorage.setItem('serverToken', webToken);
+  else localStorage.removeItem('serverToken');
+}
+
+function encodeRelativePath(relativePath) {
+  return relativePath.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+}
+
+export async function request(method, path, body) {
+  const headers = { Accept: 'application/json' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (webToken) headers.Authorization = `Bearer ${webToken}`;
+  const res = await fetch(path, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function getAppInfo() {
+  return IS_TAURI ? invoke('get_app_info') : request('GET', '/api/info');
+}
+
+export async function createDefaultVault() {
+  if (!IS_TAURI) return openServerVault();
+  return invoke('create_default_vault');
+}
+
+export async function openServerVault() {
+  const info = await request('GET', '/api/notes');
+  return info;
+}
+
+export async function openVault(path) {
+  if (!IS_TAURI) return openServerVault();
+  return invoke('open_vault', { path });
+}
+
+export async function listNotes() {
+  if (!IS_TAURI) return (await request('GET', '/api/notes')).notes;
+  return invoke('list_notes_cmd');
+}
+
+export async function readNote(relativePath) {
+  if (!IS_TAURI) return request('GET', `/api/notes/${encodeRelativePath(relativePath)}`);
+  return invoke('read_note_cmd', { relativePath });
+}
+
+export async function createNote(folder, title) {
+  if (!IS_TAURI) return request('POST', '/api/notes', { folder, title });
+  return invoke('create_note_cmd', { folder, title });
+}
+
+export async function saveNote(relativePath, content, expectedModifiedAt) {
+  if (!IS_TAURI) {
+    return request('PUT', `/api/notes/${encodeRelativePath(relativePath)}`, {
+      content,
+      expectedModifiedAt,
+    });
+  }
+  return invoke('save_note_cmd', { relativePath, content, expectedModifiedAt });
+}
+
+export async function deleteNote(relativePath) {
+  if (!IS_TAURI) return request('DELETE', `/api/notes/${encodeRelativePath(relativePath)}`);
+  return invoke('delete_note_cmd', { relativePath });
+}
+
+export async function renderMarkdown(content) {
+  if (!IS_TAURI) return (await request('POST', '/api/render', { content })).html;
+  return invoke('render_markdown_cmd', { content });
+}

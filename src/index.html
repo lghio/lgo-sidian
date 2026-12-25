@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LGO Sidian</title>
+    <link rel="stylesheet" href="/css/style.css" />
+  </head>
+  <body data-mode="split">
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <strong>LGO Sidian</strong>
+          <span id="vaultName" class="vault-name"></span>
+        </div>
+        <div class="toolbar">
+          <button id="openVaultBtn" class="btn" type="button" data-i18n="openVault">Ouvrir un dossier</button>
+          <div id="tokenField" class="token-field" hidden>
+            <input id="tokenInput" type="password" data-i18n-placeholder="tokenPlaceholder" placeholder="Token serveur" aria-label="Token serveur" />
+          </div>
+          <div class="mode-switch" role="group" aria-label="Mode d'édition">
+            <button class="mode-btn" type="button" data-mode="edit" data-i18n="modeEdit">Édition</button>
+            <button class="mode-btn" type="button" data-mode="live" data-i18n="modeLive">Édition en direct</button>
+            <button class="mode-btn" type="button" data-mode="split" data-i18n="modeSplit">Édition + aperçu</button>
+            <button class="mode-btn" type="button" data-mode="view" data-i18n="modeView">Lecture</button>
+          </div>
+          <select id="languageSelect" class="lang-select" aria-label="Langue">
+            <option value="fr">FR</option>
+            <option value="en">EN</option>
+          </select>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <aside class="sidebar" aria-label="Notes du vault">
+          <div class="sidebar-head">
+            <input id="noteFilter" type="search" data-i18n-placeholder="filterNotes" placeholder="Filtrer les notes…" aria-label="Filtrer les notes" />
+            <button id="newNoteBtn" class="btn btn-primary btn-icon" type="button" data-i18n-title="newNote" title="Nouvelle note">+</button>
+          </div>
+          <ul id="noteList" class="note-list"></ul>
+          <div class="sidebar-foot">
+            <button id="deleteNoteBtn" class="btn btn-danger" type="button" data-i18n="deleteNote">Supprimer (Corbeille)</button>
+          </div>
+        </aside>
+
+        <main class="main">
+          <section id="welcome" class="welcome">
+            <h1 data-i18n="welcomeTitle">Votre vault Markdown, en local</h1>
+            <p data-i18n="welcomeText">Choisissez un dossier local comme vault, ou créez un vault par défaut dans vos Documents. Vos notes restent de simples fichiers .md.</p>
+            <div class="welcome-actions">
+              <button id="welcomeOpenBtn" class="btn btn-primary" type="button" data-i18n="openVault">Ouvrir un dossier</button>
+              <button id="welcomeDefaultBtn" class="btn" type="button" data-i18n="createDefaultVault">Créer le vault par défaut</button>
+            </div>
+          </section>
+
+          <section id="editorView" class="editor-view" hidden>
+            <div class="note-bar">
+              <span id="noteTitle" class="note-title"></span>
+              <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
+            </div>
+            <div class="format-bar" role="toolbar" aria-label="Formatage Markdown">
+              <button type="button" data-format="h1" title="Titre 1">H1</button>
+              <button type="button" data-format="h2" title="Titre 2">H2</button>
+              <button type="button" data-format="h3" title="Titre 3">H3</button>
+              <span class="format-sep" aria-hidden="true"></span>
+              <button type="button" data-format="bold" title="Gras (Ctrl+B)"><strong>B</strong></button>
+              <button type="button" data-format="italic" title="Italique (Ctrl+I)"><em>I</em></button>
+              <button type="button" data-format="strike" title="Barré (Ctrl+Maj+X)"><s>S</s></button>
+              <button type="button" data-format="code" title="Code (Ctrl+`)">&lt;/&gt;</button>
+              <span class="format-sep" aria-hidden="true"></span>
+              <button type="button" data-format="quote" title="Citation">❝</button>
+              <button type="button" data-format="ul" title="Liste à puces">• Liste</button>
+              <button type="button" data-format="ol" title="Liste numérotée">1. Liste</button>
+              <button type="button" data-format="task" title="Liste de tâches">☑ Tâche</button>
+              <span class="format-sep" aria-hidden="true"></span>
+              <button type="button" data-format="wikilink" title="Lien interne ([[)">[[ Lien ]]</button>
+              <button type="button" data-format="table" title="Insérer un tableau">▦ Tableau</button>
+            </div>
+            <div class="panes">
+              <div id="editorPane" class="pane pane-edit">
+                <div id="cmHost" class="cm-host"></div>
+              </div>
+              <div id="previewPane" class="pane pane-preview">
+                <article id="preview" class="markdown-body"></article>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <dialog id="newNoteDialog" class="dialog">
+      <form method="dialog" id="newNoteForm">
+        <h2 data-i18n="newNoteTitle">Nouvelle note</h2>
+        <label for="newNoteTitleInput" data-i18n="noteTitleLabel">Titre</label>
+        <input id="newNoteTitleInput" type="text" maxlength="120" required autocomplete="off" />
+        <div class="dialog-actions">
+          <button class="btn" value="cancel" data-i18n="cancel">Annuler</button>
+          <button class="btn btn-primary" value="create" data-i18n="create">Créer</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="deleteDialog" class="dialog">
+      <form method="dialog" id="deleteForm">
+        <h2 data-i18n="deleteNoteTitle">Supprimer la note ?</h2>
+        <p id="deleteNoteName"></p>
+        <p class="hint" data-i18n="deleteHint">Le fichier sera envoyé dans la Corbeille Windows.</p>
+        <div class="dialog-actions">
+          <button class="btn" value="cancel" data-i18n="cancel">Annuler</button>
+          <button class="btn btn-danger" value="delete" data-i18n="delete">Supprimer</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script type="module" src="/js/main.js"></script>
+  </body>
+</html>
