@@ -4,7 +4,7 @@
 
 **LGO Sidian** est une application de gestion de notes conçue pour remplacer **Obsidian** avec une architecture **local-first** : les notes restent des fichiers **Markdown en texte brut** dans un dossier choisi par l'utilisateur (vault), sans format propriétaire ni dépendance cloud. Elle reprend l'architecture de **lgo-video-shrinker** : **Tauri v2 (Rust + Windows WebView2)**, frontend **Vite + HTML/vanilla JS/CSS** sans framework UI, capacités least-privilege, TNR systématiques et mises à jour automatiques signées via GitHub Releases.
 
-**V1 implémenté** : un **cœur Rust partagé sans Tauri** (`src-tauri/src/core/`) surmonté de deux enveloppes — la fenêtre **Tauri v2** (`desktop`, feature par défaut) et un **serveur HTTP `axum`** (`lgo-sidian-server`, `--no-default-features`) utilisé par le **Docker local** et le NAS. Le même frontend Vite sert les 3 modes **edit / edit-preview (split) / view** via `src/js/transport.js` (`invoke` ou `fetch('/api/*')`), permettant d'éditer le vault depuis Android sans Syncthing (Tailscale ou reverse proxy nginx/Cloudflare).
+**V1 implémenté** : un **cœur Rust partagé sans Tauri** (`src-tauri/src/core/`) surmonté de deux enveloppes — la fenêtre **Tauri v2** (`desktop`, feature par défaut) et un **serveur HTTP `axum`** (`lgo-sidian-server`, `--no-default-features`) utilisé par le **Docker local** et le NAS. Le même frontend Vite sert les 4 modes **edit / live (Live Preview) / edit-preview (split) / view** via `src/js/transport.js` (`invoke` ou `fetch('/api/*')`), permettant d'éditer le vault depuis Android sans Syncthing (Tailscale ou reverse proxy nginx/Cloudflare).
 
 | Metric | Obsidian (Electron) | Target Stack (Tauri v2 + Rust) |
 | :--- | :--- | :--- |
@@ -169,10 +169,11 @@ lgo-sidian/
 │   └── setup-updater-keys.ps1         # Génération Minisign + pubkey + GitHub Secret
 ├── tests/                             # node --test (modes, i18n, contrats)
 ├── src/                               # Frontend Vite partagé (desktop + web)
-│   ├── index.html / css/style.css     # 3 modes, dialogues, design tokens RGAA / WCAG 2.1 AA
+│   ├── index.html / css/style.css     # 4 modes, barre de formatage, dialogues, tokens RGAA
 │   └── js/
 │       ├── main.js / transport.js     # Orchestration + transport dual invoke / fetch
-│       ├── editor.js                  # CodeMirror 6 + sauvegarde auto / conflit
+│       ├── editor.js                  # CodeMirror 6, keymaps, recherche, autocomplétion [[
+│       ├── formatting.js / livePreview.js  # Helpers de formatage + plugin Live Preview
 │       └── modes.js / i18n.js / messages.js / utils.js
 ├── src-tauri/                         # Rust : cœur partagé + 2 shells
 │   ├── Cargo.toml / Cargo.lock / build.rs / tauri.conf.json

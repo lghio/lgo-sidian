@@ -29,11 +29,11 @@ Cela évite de devoir relire tout le code à chaque session.
 
 ## Projet
 
-**LGO Sidian** est une application desktop Windows (Tauri v2 / Rust) destinée à remplacer Obsidian : un gestionnaire de notes **local-first** sur des fichiers **Markdown en texte brut** (vaults compatibles Obsidian : frontmatter YAML, `[[wiki-links]]`, `![[embeds]]`, backlinks, recherche plein texte), avec édition wysiwyg/live preview, index SQLite FTS5 reconstruisable depuis les fichiers, et mises à jour automatiques signées.
+**LGO Sidian** (https://github.com/lghio/lgo-sidian) est un gestionnaire de notes **local-first** destiné à remplacer Obsidian : fichiers **Markdown en texte brut** dans un vault choisi par l'utilisateur (frontmatter YAML, `[[wiki-links]]`, `![[embeds]]`), sans format propriétaire ni Syncthing. Un cœur Rust partagé sans Tauri (`src-tauri/src/core/`) alimente deux enveloppes : **Tauri v2 desktop** et **serveur HTTP `axum` + Docker local** (`port 3038`) pour éditer depuis Android. Le frontend Vite + CodeMirror 6 propose 4 modes (`edit`, `live`, `split`, `view`), une barre de formatage et l'autocomplétion `[[`.
 
 ## Sécurité
 
-- Ne jamais lire, afficher, copier ou transmettre le contenu d'un fichier `.env` ou de clés privées de signature (ex. `TAURI_SIGNING_PRIVATE_KEY`, `*.key`).
+- Ne jamais lire, afficher, copier ou transmettre le contenu d'un fichier `.env` ou de clés privées/tokens (`TAURI_SIGNING_PRIVATE_KEY`, `LGO_SIDIAN_TOKEN`, `*.key`).
 - Ne jamais lire ni transmettre le contenu des vaults personnelles de l'utilisateur en dehors des fixtures de test isolées.
 - Ne jamais supprimer définitivement une note utilisateur hors de la corbeille Windows (`trash` crate).
 - Toute écriture de note passe par un fichier temporaire puis un renommage atomique : ne jamais tronquer un fichier existant sur disque.

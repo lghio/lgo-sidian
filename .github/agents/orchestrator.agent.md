@@ -1,6 +1,6 @@
 ---
 name: Orchestrator
-description: "Use for coordinating product work across requirements, implementation, testing, bug fixes, local Docker/web deployment, and GitHub release/auto-update deployment in LGO Sidian (Tauri v2 / Rust core / axum HTTP server / Vite / Markdown vault / auto-updater). Delegate analysis to Product Manager, code changes to Developer, validation or regression checks to QA, and local Docker or GitHub releases/auto-updates to Deployment."
+description: "Use for coordinating product work across requirements, implementation, testing, bug fixes, local Docker/web deployment, and GitHub release/auto-update deployment in LGO Sidian (https://github.com/lghio/lgo-sidian — Tauri v2 / shared Rust core / axum HTTP server / Vite + CodeMirror 6 / 4 editor modes / Markdown vault / auto-updater). Delegate analysis to Product Manager, code changes to Developer, validation or regression checks to QA, and local Docker or GitHub releases/auto-updates to Deployment."
 tools: [read, search, edit, execute, agent]
 agents: [product-manager, developer, qa, deployment]
 user-invocable: true
