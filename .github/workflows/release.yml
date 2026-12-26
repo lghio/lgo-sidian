@@ -35,7 +35,7 @@ jobs:
         run: npm test
 
       - name: Test HTTP server binary
-        run: cargo test --manifest-path src-tauri/Cargo.toml --bin lgo-sidian-server
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features server --bin lgo-sidian-server
 
       - name: Build, sign and publish Windows release
         uses: tauri-apps/tauri-action@v1

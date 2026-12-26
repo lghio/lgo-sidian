@@ -6,7 +6,7 @@ COPY src-tauri/Cargo.toml src-tauri/Cargo.lock ./src-tauri/
 COPY src-tauri/src ./src-tauri/src
 COPY src-tauri/build.rs ./src-tauri/build.rs
 WORKDIR /app/src-tauri
-RUN cargo build --release --no-default-features --bin lgo-sidian-server
+RUN cargo build --release --no-default-features --features server --bin lgo-sidian-server
 
 FROM debian:bookworm-slim
 WORKDIR /app

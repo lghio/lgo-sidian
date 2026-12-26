@@ -17,6 +17,7 @@ required-features = ["desktop"]
 [[bin]]
 name = "lgo-sidian-server"
 path = "src/bin/server.rs"
+required-features = ["server"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -51,6 +52,7 @@ tower = { version = "0.5", features = ["util"] }
 
 [features]
 default = ["desktop"]
+server = []
 desktop = [
   "dep:tauri",
   "dep:tauri-plugin-dialog",
