@@ -4,7 +4,10 @@ import { readFileSync } from 'node:fs';
 import { EditorState, EditorSelection } from '@codemirror/state';
 import { livePreviewPlugin, livePreviewBlockField } from '../src/js/livePreview.js';
 
-const sample = readFileSync(new URL('./fixtures/live-preview.md', import.meta.url), 'utf8');
+// CodeMirror normalise les fins de ligne : faire de même pour garder les offsets
+// identiques sur un checkout LF local et un checkout CRLF Windows/CI.
+const sample = readFileSync(new URL('./fixtures/live-preview.md', import.meta.url), 'utf8')
+  .replace(/\r\n?/g, '\n');
 
 function decorationsAt(pos) {
   const state = EditorState.create({
