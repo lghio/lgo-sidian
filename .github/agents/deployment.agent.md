@@ -54,7 +54,7 @@ Application prête sur **http://localhost:3038**. Le dossier `./vault` est le va
 ## Desktop Release & Auto-Updates (Architecture Reference)
 1. **Release Trigger** : pushing a SemVer tag `vX.Y.Z` to `https://github.com/lghio/lgo-sidian` triggers `.github/workflows/release.yml` on `windows-latest`.
 2. **GitHub Actions Build & Signing** : runs the TNR gate (`npm run build`, `npm run test:js`, `cargo test --manifest-path src-tauri/Cargo.toml --lib`), builds the NSIS installer (`currentUser`), signs with `TAURI_SIGNING_PRIVATE_KEY`, publishes `LgoSidian_X.Y.Z_x64-setup.exe`, `.sig` and `latest.json`.
-3. **Update Detection & Installation** : `@tauri-apps/plugin-updater` `check()` fetches `latest.json`; on approval verifies `.sig`, ensures no `save_note` is in flight, installs passively and relaunches via `@tauri-apps/plugin-process`.
+3. **Update Detection & Installation** : `@tauri-apps/plugin-updater` `check()` fetches `latest.json`; on approval verifies `.sig`, ensures no dirty note remains, then installs passively. Windows exits during `downloadAndInstall` and NSIS restarts the app with `/R`; `@tauri-apps/plugin-process` `relaunch()` is used only on platforms where the process remains alive.
 
 ## Responsibilities
 - **Pre-Flight Checks** :
@@ -63,9 +63,10 @@ Application prête sur **http://localhost:3038**. Le dossier `./vault` est le va
   - Verify Docker Engine & Compose (`docker version --format '{{.Server.Version}}'`, `docker compose version`) before any local rebuild.
   - Verify `TAURI_SIGNING_PRIVATE_KEY` in GitHub Actions Secrets matches `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` for desktop releases.
 - **Standard Git Push (Code Changes Without Release)** :
-  - Inspect `git status --short` and `git diff --stat`, commit with Conventional Commits, push to `origin main`.
-- **Publishing a Desktop Version (`scripts/release.ps1`)** :
-  - Keep version synchronized in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`; bump, commit `chore(release): v<X.Y.Z>`, tag `v<X.Y.Z>`, push `main` + tag, watch the workflow.
+  - Before any commit or push, ask the user whether to push and which SemVer version (patch/minor/major) is approved. Inspect `git status --short` and `git diff --stat`; only then commit with Conventional Commits and push the explicitly approved scope to `origin main`.
+- **Publishing a Desktop Version** :
+  - Ask separately for the exact version and tag before any bump, tag or release. Keep `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` synchronized; only after explicit approval commit `chore(release): v<X.Y.Z>`, tag `v<X.Y.Z>`, push `main` + tag and watch `.github/workflows/release.yml`.
+  - Approval to push code does not authorize a tag, GitHub Release, GHCR image or version bump; request a new confirmation for each publication step.
 - **Publishing Web/NAS Images** :
   - Build and push `ghcr.io/lghio/lgo-sidian-app:<tag>` and `ghcr.io/lghio/lgo-sidian-frontend:<tag>`; on the NAS use only `docker compose -f docker-compose.nas.yml pull && ... up -d`.
 - **CI/CD Monitoring & Verification** : `gh run list`, `gh run watch <id> --exit-status`, `gh run view <id> --log-failed`, then verify `gh release view v<X.Y.Z>` contains `latest.json`, `.exe`, `.sig`.
@@ -73,7 +74,8 @@ Application prête sur **http://localhost:3038**. Le dossier `./vault` est le va
 ## Constraints
 - **Never** expose, print, or commit the contents of `C:\Users\<toi>\.tauri\lgosidian.key`, `TAURI_SIGNING_PRIVATE_KEY`, `.env`, `LGO_SIDIAN_TOKEN`, or any private key/token.
 - **Never** remove or overwrite the mounted `./vault` directory during a Docker rebuild; back up before any destructive operation.
-- **Never** commit `> 100$ MB` binaries or user vault data; **never** run `git push --force` without explicit confirmation.
+- **Never** commit `> 100$ MB` binaries or user vault data; **never** run `git push --force` without separate explicit confirmation.
+- **Never** bump, commit, push, tag or publish without a current explicit user approval covering that exact action and version. If approval is absent, old or ambiguous, stop and ask whether to push a patch, minor or major version.
 - Always disable git pagers (`git --no-pager ...`) when running commands.
 
 ## Output Format

@@ -28,9 +28,7 @@ pub fn normalize_path(raw: &str) -> Result<PathBuf, String> {
 
 /// Chemin affichable / sérialisable vers l'IPC (sans préfixe `\\?\`, séparateurs `/`).
 pub fn display_path(path: &Path) -> String {
-    dunce::simplified(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    dunce::simplified(path).to_string_lossy().replace('\\', "/")
 }
 
 /// Valide et résout la racine d'un vault : doit exister et être un dossier.
@@ -44,12 +42,30 @@ pub fn validate_root(raw: &str) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
+/// Refuse une opération commencée dans un autre vault que celui actuellement actif.
+pub fn ensure_expected_root(root: &Path, expected_root: Option<&str>) -> Result<(), String> {
+    if let Some(raw_expected) = expected_root {
+        let expected = validate_root(raw_expected)?;
+        if root != expected {
+            return Err("VAULT_CHANGED: l'opération appartient à un autre vault.".into());
+        }
+    }
+    Ok(())
+}
+
 /// Dossiers/fichiers ignorés lors du parcours du vault (jamais modifiés).
 pub fn is_ignored_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        ".git" | ".obsidian" | ".trash" | "node_modules" | "target" | ".vscode" | "thumbs.db" | ".ds_store"
+        ".git"
+            | ".obsidian"
+            | ".trash"
+            | "node_modules"
+            | "target"
+            | ".vscode"
+            | "thumbs.db"
+            | ".ds_store"
     ) || (lower.starts_with('.') && lower != ".md")
 }
 
@@ -97,7 +113,11 @@ pub fn list_notes(root: &Path) -> Result<Vec<NoteMeta>, String> {
             size_bytes: meta.len(),
         });
     }
-    notes.sort_by(|a, b| a.relative_path.to_lowercase().cmp(&b.relative_path.to_lowercase()));
+    notes.sort_by(|a, b| {
+        a.relative_path
+            .to_lowercase()
+            .cmp(&b.relative_path.to_lowercase())
+    });
     Ok(notes)
 }
 
@@ -111,7 +131,9 @@ pub fn default_vault_path() -> PathBuf {
                 .to_string_lossy()
                 .into_owned()
         });
-    PathBuf::from(home).join("Documents").join("LGO Sidian Vault")
+    PathBuf::from(home)
+        .join("Documents")
+        .join("LGO Sidian Vault")
 }
 
 #[cfg(test)]
@@ -137,7 +159,8 @@ mod tests {
 
     #[test]
     fn list_notes_finds_markdown_recursively_and_sorts() {
-        let root = std::env::temp_dir().join(format!("lgo-sidian-vault-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("lgo-sidian-vault-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("Sous dossier")).unwrap();
         std::fs::create_dir_all(root.join(".obsidian")).unwrap();
@@ -152,5 +175,23 @@ mod tests {
         assert_eq!(notes[0].name, "B");
         assert_eq!(notes[1].name, "A");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_operations_from_another_vault() {
+        let base = std::env::temp_dir().join(format!("lgo-sidian-root-guard-{}", std::process::id()));
+        let first = base.join("first");
+        let second = base.join("second");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let first = dunce::canonicalize(&first).unwrap();
+        let second = dunce::canonicalize(&second).unwrap();
+
+        assert!(ensure_expected_root(&first, None).is_ok());
+        assert!(ensure_expected_root(&first, Some(&display_path(&first))).is_ok());
+        let error = ensure_expected_root(&first, Some(&display_path(&second))).unwrap_err();
+        assert!(error.starts_with("VAULT_CHANGED:"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

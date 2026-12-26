@@ -36,3 +36,8 @@ Liste les fichiers du projet (hors `.git/`, `node_modules/`, `src-tauri/target/`
 
 - Effectue les modifications directement dans `CONTEXT.md` et `CHANGELOG.md` sans demander de confirmation préalable
 - Ne jamais inclure de secrets ou de contenus provenant d'un fichier `.env`, de clés privées (`TAURI_SIGNING_PRIVATE_KEY`, `LGO_SIDIAN_TOKEN`) ou de notes de vault utilisateur
+
+## Verrou utilisateur avant publication
+
+- La mise à jour documentaire est locale et n'autorise aucun Git push. Après synchronisation et TNR, demander : « Veux-tu pousser ces changements ? Quelle version : patch, mineure ou majeure ? »
+- Ne jamais bumper, committer, pousser, tagger ou publier sans approbation explicite. Avant une release, redemander séparément le tag exact et les artefacts ; l'accord pour mettre à jour les documents ou pousser `main` ne vaut pas accord de release.

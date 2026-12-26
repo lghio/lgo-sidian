@@ -28,6 +28,7 @@
   "bundle": {
     "active": true,
     "targets": "nsis",
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,6 +38,17 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg0NTU5QzUxMDQyREEzRTQKUldUa295MEVVWnhWaFBZakp1WDRITFp5V1Q1enBFQnVvcmtncndKSm9hUFFDNHN2b3V6Z1JYZkcK",
+      "endpoints": [
+        "https://github.com/lghio/lgo-sidian/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

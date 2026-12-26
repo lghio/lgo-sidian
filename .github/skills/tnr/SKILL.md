@@ -5,7 +5,7 @@ description: "Use when: running tests de non-régression (TNR), validating a cha
 
 # TNR — lgo-sidian
 
-Porte de non-régression (14 tests JS + 12 tests Rust + build Vite + TNR HTTP Docker optionnelle).
+Porte de non-régression : build Vite + tests JS + tests Rust du cœur + tests du binaire serveur + fixtures HTTP isolées. Les nombres de tests sont indiqués dans `CONTEXT.md` plutôt que dupliqués ici.
 
 ## Commandes
 
@@ -13,16 +13,20 @@ Porte de non-régression (14 tests JS + 12 tests Rust + build Vite + TNR HTTP Do
 # Porte complète hors Docker
 npm test                       # = npm run test:tnr
 
-# Porte complète avec TNR HTTP contre le Docker local (après .\rebuild_local_docker.ps1)
-$env:LGO_SIDIAN_TEST_URL = 'http://localhost:3038'; npm test
-# Si LGO_SIDIAN_TOKEN est défini :
-$env:LGO_SIDIAN_TEST_TOKEN = '<token>'; $env:LGO_SIDIAN_TEST_URL = 'http://localhost:3038'; npm test
+# Tests du binaire serveur
+cargo test --manifest-path src-tauri/Cargo.toml --bin lgo-sidian-server
+
+# TNR HTTP UNIQUEMENT contre une fixture isolée (jamais le vault personnel)
+$env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
+# Si la fixture exige un token jetable :
+$env:LGO_SIDIAN_TEST_TOKEN = '<token-jetable>'; $env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
 
 # Étapes isolées
 npm run build                  # Vite -> src-tauri/target/frontend-dist/
 npm run test:js                # node --test tests/
 npm run test:rust              # cargo test --manifest-path src-tauri/Cargo.toml --lib
-cargo check --manifest-path src-tauri/Cargo.toml
+cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+# Release desktop : npm run tauri build avec la clé de signature fournie hors du repo
 .\rebuild_local_docker.ps1 -UseCache   # build + up -d + /api/health
 ```
 
@@ -46,3 +50,9 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 - Ne jamais exécuter de tests destructifs sur un vault réel : utiliser des fixtures isolées ou les notes temporaires `TNR_*` créées par `tests/api.test.mjs` et supprimées via la Corbeille.
 - Ne jamais afficher de clé de signature, `LGO_SIDIAN_TOKEN` ni le contenu de notes personnelles dans le rapport.
+
+## Verrou utilisateur avant publication
+
+- Après un TNR `PASS`, demander explicitement : « Veux-tu pousser ces changements ? Quelle version : patch, mineure ou majeure ? » Présenter le périmètre et les preuves de test.
+- Ne jamais committer, pousser, bumper, tagger ou publier sans réponse explicite. Un TNR réussi et la demande initiale de fonctionnalité ne valent pas approbation de publication.
+- Avant un tag ou une release, redemander une confirmation séparée avec le tag exact et les artefacts. L'autorisation de pousser `main` ne couvre pas la publication.

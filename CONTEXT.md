@@ -6,13 +6,17 @@ A **local-first** Markdown knowledge base intended to **replace Obsidian**. Note
 
 The UI is available in French (default) and English via the language selector (`src/js/i18n.js` + `messages.js` + `data-i18n*`). Repository: **https://github.com/lghio/lgo-sidian** (public).
 
-**Current status (v0.1.0)** : le socle est **implémenté et validé** :
-- Cœur Rust partagé (`src-tauri/src/core/`, **aucune dépendance Tauri**) : vault local, lecture/écriture atomique, création, suppression vers la Corbeille, rendu Markdown `comrak` + `[[wiki-links]]`.
+**Current status (v0.1.0)** : le socle est **implémenté et déployé sur Docker local** ; les TNR automatisées passent, la validation fonctionnelle navigateur/WebView2 reste à effectuer :
+- Cœur Rust partagé (`src-tauri/src/core/`, **aucune dépendance Tauri**) : vault local, lecture/écriture atomique, création, suppression vers la Corbeille, rendu Markdown `comrak` + `[[wiki-links]]`, préférences strictes et index de recherche dérivé.
 - Deux enveloppes au-dessus du même cœur : **Tauri v2 desktop** (`src-tauri/src/lib.rs`, `desktop` feature) et **serveur HTTP `axum`** (`src-tauri/src/bin/server.rs`, `--no-default-features`, utilisé par Docker local et NAS).
 - Frontend Vite + CodeMirror 6 unique (`src/`), transporteur dual (`src/js/transport.js`), **4 modes** : `edit` (texte brut, `Ctrl+1`), `live` (Live Preview façon VS Code : le bloc sous le curseur en source, le reste rendu par bloc, `Ctrl+2`), `split` (edit-preview côte à côte avec sync scroll/sélection, `Ctrl+3`), `view` (lecture seule, `Ctrl+4`), barre de formatage + raccourcis (`Ctrl+B/I/`, `Maj+X`), continuation de listes, recherche `Ctrl+F`, autocomplétion `[[` sur les notes du vault, sauvegarde auto + `Ctrl+S`, contrôle de conflit, i18n FR (défaut) / EN.
-- Déploiement **Docker local opérationnel** sur le port **3038** (`.\rebuild_local_docker.ps1`), vault monté `./vault`, sans Syncthing : accessible depuis Android via `http://192.168.1.14:3038` (Wi-Fi) ou `http://100.94.5.19:3038` (Tailscale).
+- **Périmètre desktop Windows** : setup NSIS avec auto-update signé, clé publique et endpoint configurés, dialogue FR/EN, sauvegarde dirty obligatoire avant téléchargement, bouton manuel Tauri et workflow de release Windows x64. Le build local signé (`setup.exe` + `.sig`) est validé ; l’installation réelle et le cycle de mise à jour restent à tester avant/après publication.
+- **Explorateur du vault** dans le panel gauche : vue arborescente (dossiers pliables, état persisté) et vue « Récents » (20 dernières notes modifiées, date + heure) via onglets Fichiers/Récents ; le filtre s'applique aux deux vues.
+- **Split bar verticale accessible** entre sidebar et vue principale : Pointer Events, clavier, reset `Entrée`/double-clic, largeur 160..480 px (défaut 260 px), mobile 150 px et préférences par utilisateur/runtime.
+- **Recherche lexicale floue sans IA** dans titres/contenus : panneau `Ctrl/Cmd+K`, normalisation Unicode, distance OSA bornée, multi-mots classés, extraits sûrs et index SQLite FTS5 persistant hors vault. Ce n'est pas un RAG génératif.
+- Déploiement **Docker local opérationnel** sur **http://localhost:3038** (`.\rebuild_local_docker.ps1`), volumes séparés pour le vault, les préférences (`/app/config`) et l'index (`/app/index`), sans Syncthing : accessible depuis Android via `http://192.168.1.14:3038` (Wi-Fi) ou `http://100.94.5.19:3038` (Tailscale).
 - Dépôt publié sur **https://github.com/lghio/lgo-sidian** (branche `main`, commit initial `a3756dd`).
-- TNR complètes : **17/17 tests JS** (dont `tests/formatting.test.mjs`, `tests/livePreview.test.mjs` sur le fichier exemple et `tests/api.test.mjs` contre le Docker local), **12/12 tests Rust**, build Vite et healthcheck Docker. CI/CD GitHub Actions et auto-update signé sont encore à créer.
+- Dernière TNR exécutée le 2026-12-26 : build Vite, **66 tests JS réussis + 1 test HTTP ignoré** (faute de `LGO_SIDIAN_TEST_URL`), **25 tests Rust lib**, puis **6/6 tests du binaire serveur**. Le build Tauri signé local (`setup.exe` + `.sig`) et `cargo check --all-targets` sont validés ; l’installation réelle, le cycle de mise à jour et la publication restent à effectuer.
 
 ## Stack
 
@@ -20,15 +24,16 @@ The UI is available in French (default) and English via the language selector (`
 |---|---|
 | Desktop Framework | Tauri v2 (Rust shell + native Windows WebView2), feature `desktop` (défaut) |
 | Shared Core | `src-tauri/src/core/` — Rust pur, sans Tauri, réutilisé par le desktop et le serveur HTTP |
-| HTTP Shell | `axum` + `tokio` (`src-tauri/src/bin/server.rs`, compiled with `--no-default-features`), token Bearer optionnel via `LGO_SIDIAN_TOKEN` |
-| Frontend | HTML5 + Vanilla JS (ES modules) + CodeMirror 6 + CSS design tokens (RGAA / WCAG 2.1 AA), Vite (`src/` → `src-tauri/target/frontend-dist/`), 4 modes `edit` / `live` / `split` / `view`, barre de formatage (`formatting.js`), autocomplétion `[[` (`autocompletion`) |
+| HTTP Shell | `axum` + `tokio` (`src-tauri/src/bin/server.rs`, compiled with `--no-default-features`), tokens Bearer optionnels via `LGO_SIDIAN_TOKEN` et/ou `LGO_SIDIAN_TOKENS` ; préférences par empreinte SHA-256 |
+| Frontend | HTML5 + Vanilla JS (ES modules) + CodeMirror 6 + CSS design tokens (RGAA / WCAG 2.1 AA), Vite (`src/` → `src-tauri/target/frontend-dist/`), 4 modes `edit` / `live` / `split` / `view`, split bar accessible (`sidebar.js`), recherche floue `Ctrl/Cmd+K` (`search.js`), barre de formatage et autocomplétion `[[` |
 | Frontend–Backend IPC | `src/js/transport.js` : `@tauri-apps/api` `invoke` en desktop, `fetch('/api/*')` en web |
 | Note Storage | Plain `.md` files in the user's vault; atomic writes via `<name>.tmp.md` → `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` (Windows) / `rename` (Unix) |
+| Search Index | SQLite FTS5 + dictionnaire lexical et distance OSA dans `core/search.rs` ; index dérivé/reconstructible hors vault, desktop dans `app_data_dir()/search-indexes/`, serveur dans `/app/index` |
 | Markdown Rendering | Rust `comrak` (GFM, `unsafe_ = false`) + `[[wiki-links]]` / `![[embeds]]` dans `src-tauri/src/core/render.rs` |
 | Folder Picker & Shell | `@tauri-apps/plugin-dialog` & `@tauri-apps/plugin-opener` (desktop uniquement) |
 | Recycle Bin Deletion | Rust `trash` crate (Corbeille Windows / corbeille système) |
-| Docker local | `Dockerfile` (Rust multi-stage) + `frontend/Dockerfile` (Node → nginx) + `docker-compose.yml`, port `3038`, volume `${LGO_SIDIAN_HOST_VAULT:-./vault}:/app/vault` ; `rebuild_local_docker.ps1` |
-| Automatic Updates | `tauri-plugin-updater` + `tauri-plugin-process` + Minisign-signed GitHub Releases (`latest.json`) — à activer à la release |
+| Docker local | `Dockerfile` (Rust multi-stage) + `frontend/Dockerfile` (Node → nginx) + `docker-compose.yml`, port `3038`, volumes `${LGO_SIDIAN_HOST_VAULT:-./vault}:/app/vault`, `lgo-sidian-config:/app/config` et `lgo-sidian-index:/app/index` ; `rebuild_local_docker.ps1` |
+| Automatic Updates | Setup Windows NSIS + `tauri-plugin-updater` / `tauri-plugin-process` + GitHub Releases signées (`latest.json`) — build local signé validé, cycle réel à tester |
 | Installer | Windows NSIS (`currentUser` install mode, passive updater mode) |
 
 ## Project structure
@@ -49,38 +54,52 @@ lgo-sidian/
 │   │   ├── update-context/SKILL.md    # Synchronize CONTEXT.md and CHANGELOG.md
 │   │   ├── ipc-contract/SKILL.md      # Procedure for adding/changing Tauri commands & events
 │   │   └── tnr/SKILL.md               # Non-regression gate procedure
-│   └── workflows/                     # GitHub Actions CI/CD (to be created with the app)
+│   └── workflows/release.yml          # TNR + build/publie le setup Windows x64 signé et latest.json
 ├── PLAN/                              # Version roadmaps (to be created)
 ├── scripts/
 │   └── gen-icons.mjs                  # Génère les icônes PNG/ICO placeholder du bundle
 ├── tests/
-│   ├── modes.test.mjs                 # node --test : 4 modes, i18n, décodage wiki-links
+│   ├── fixtures/live-preview.md       # Fixture Live Preview autonome, suivi hors vault/
+│   ├── modes.test.mjs                 # 4 modes, i18n, décodage wiki-links
 │   ├── formatting.test.mjs            # Formatage, listes, autocomplétion [[, snippets
-│   ├── livePreview.test.mjs           # Rendu Live Preview du fichier exemple
-│   └── api.test.mjs                   # TNR HTTP Docker (si LGO_SIDIAN_TEST_URL est défini)
+│   ├── livePreview.test.mjs           # Rendu Live Preview (plugin + StateField des blocs)
+│   ├── noteSelection.test.mjs         # Garde de sauvegarde et courses de selectToken
+│   ├── transport.test.mjs             # Contrat reindexVault web avec fetch simulé
+│   ├── updater.test.mjs               # Helpers, dialogue, sauvegarde et états updater
+│   ├── vaultTransition.test.mjs       # Verrou, rollback et courses de changement de vault
+│   ├── utils.test.mjs                 # Dates, wiki-links et parsing localStorage sûr
+│   ├── i18n.test.mjs                  # Traductions FR/EN de la split bar
+│   ├── sidebar.test.mjs               # Constantes, validation et clamp pur de la split bar
+│   ├── search.test.mjs                # Raccourci, contrat des extraits sûrs et messages FR/EN
+│   └── api.test.mjs                   # TNR HTTP sur fixture isolée uniquement (LGO_SIDIAN_TEST_URL)
 ├── src/                               # Frontend Vite partagé (desktop + web)
-│   ├── index.html / css/style.css     # Shell, 4 modes, barre de formatage, dialogues, tokens
+│   ├── index.html / css/style.css     # Shell, 4 modes, split bar, panneau de recherche, dialogues et tokens
 │   └── js/
-│       ├── main.js                    # Orchestration : vault, notes, autosave, modes, liens, sync
+│       ├── main.js                    # Vault, arborescence/Récents, autosave, modes, split bar, recherche et liens
 │       ├── transport.js               # Dual transport Tauri invoke / HTTP /api/*
+│       ├── noteSelection.js           # Double garde dirty et jeton autour de la lecture de note
+│       ├── vaultTransition.js         # Verrou de transition et rollback de la racine précédente
+│       ├── updater.js                 # Updater Tauri dynamique, dialogue FR/EN et garde dirty
 │       ├── editor.js                  # CodeMirror 6 + keymaps + recherche + autocomplétion
 │       ├── formatting.js              # Helpers purs de formatage (testés en TNR)
-│       ├── livePreview.js             # Plugin CM6 : bloc actif en source, rendu par bloc
+│       ├── livePreview.js             # Plugin CM6 intra-ligne + StateField des widgets multi-lignes
 │       ├── i18n.js / messages.js      # FR (défaut) / EN
-│       ├── modes.js / utils.js        # modes edit/live/split/view, toasts, liens
+│       ├── modes.js / utils.js        # Modes edit/live/split/view, toasts, liens, dates
+│       ├── sidebar.js                 # Split bar verticale accessible, clamp pur et persistance
+│       └── search.js                  # Panneau Ctrl/Cmd+K, debounce et extraits text/mark sans HTML injecté
 ├── src-tauri/
 │   ├── Cargo.toml / Cargo.lock        # Deux bins : lgo-sidian (desktop), lgo-sidian-server (HTTP)
 │   ├── build.rs / tauri.conf.json / capabilities/default.json
 │   ├── icons/                         # 32x32.png, 128x128.png, 128x128@2x.png, icon.ico
 │   └── src/
 │       ├── main.rs / lib.rs           # Entrée desktop + commandes Tauri (feature desktop)
-│       ├── core.rs / core/{types,vault,note,render}.rs  # Cœur Rust partagé
+│       ├── core.rs / core/{types,vault,note,preferences,search,render}.rs  # Cœur Rust partagé
 │       ├── bin/server.rs              # Serveur axum (/api/*) pour Docker / NAS
 │       └── logger.rs                  # Événements server://log
 ├── Dockerfile                         # Image Rust multi-stage -> lgo-sidian-server
 ├── frontend/Dockerfile / nginx.conf   # Image Node -> nginx + proxy /api/
-├── docker-compose.yml                 # Local : app + frontend sur port 3038, ${LGO_SIDIAN_HOST_VAULT:-./vault}
-├── docker-compose.nas.yml             # NAS : images ghcr.io + token obligatoire
+├── docker-compose.yml                 # Local : port 3038, vault + volumes config et index
+├── docker-compose.nas.yml             # NAS : images ghcr.io + vault + volumes config et index
 ├── .dockerignore / .env.example
 ├── README.md                          # Présentation, démarrage rapide, architecture
 ├── rebuild_local_docker.ps1           # Rebuild local + contrôle /api/health
@@ -101,17 +120,38 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - **Local-first, format ouvert** : la source de vérité est exclusivement les fichiers `.md` du vault ; aucune base propriétaire, aucun compte ni réseau requis pour éditer.
 - **Écriture atomique** : `save_note` passe par `<name>.tmp.md` puis renommage atomique ; ne jamais tronquer une note existante sur disque. Le fichier temporaire est supprimé en cas d'échec.
 - **Suppression sûre** : `delete_note` utilise `trash::delete` (Corbeille Windows). Aucun chemin de code ne fait de `remove_file`/`remove_dir_all` définitif sur une note utilisateur hors fixtures de test isolées.
-- **Pas de base propriétaire en V1** : le vault est parcouru directement depuis les `.md` ; une indexation SQLite FTS5 dérivée et reconstruisable est prévue en V2 (recherche plein texte / backlinks).
+- **Source de vérité ouverte** : les `.md` restent la seule source des notes. L'index SQLite FTS5 est une donnée dérivée et reconstruisable, stockée hors vault ; il ne remplace jamais les fichiers Markdown. Les préférences JSON sont également hors vault.
 - **Fenêtre & chemins Windows** : normalisation `\\?\` pour les chemins > 260 caractères (`normalize_path`), affichage sans préfixe (`dunce::simplified`). Les dossiers `.obsidian/`, `.git/` et `.trash/` sont ignorés par défaut et jamais modifiés.
 - **Capacités least-privilege** : `src-tauri/capabilities/default.json` n'accorde que les permissions nécessaires (`dialog`, `opener`, `process`, `updater`, fenêtre) ; pas d'accès filesystem sans mesure.
 - **Validation stricte côté Rust** : chemins relatifs au vault, taille de note et noms de fichiers validés dans le backend ; ne jamais faire confiance au frontend.
 - **Secrets** : jamais lire ou afficher `.env`, `TAURI_SIGNING_PRIVATE_KEY` ou `*.key` ; jamais transmettre le contenu de vaults personnelles en dehors de fixtures isolées.
 
+### Desktop signé & sauvegarde avant navigation/update
+- **Updater non bloquant et desktop-only** : `src/js/updater.js` utilise des imports Tauri dynamiques, affiche version/notes FR/EN et propose Plus tard / Installer. Le web n'exécute aucun appel updater ; une erreur réseau au démarrage est capturée. Le bouton manuel expose recherche / aucune mise à jour / erreur uniquement dans Tauri.
+- **Dirty jamais téléchargé** : avant `downloadAndInstall`, `ensureNoteSaved` appelle le `saveCurrent` existant et exige un retour `true` puis `dirty === false`. Sous Windows, le processus se termine pendant l'installation et NSIS le redémarre avec `/R` ; `relaunch()` est réservé aux autres plateformes.
+- **Changement de note sans perte** : `selectNoteSafely` sauvegarde avant et après `readNote`, revérifie `selectToken` et `dirty`, puis applique la note dans le même tour JS. `vaultTreeOpen` utilise un parsing JSON avec repli sûr.
+- **Opérations de vault invalidées** : `vaultEpoch`, `rootPath` et `selectToken` invalident les lectures/sauvegardes en vol. Les commandes Tauri exigent `expectedRoot` ; `with_root` conserve le verrou pendant l'opération et `replace_root` change racine+index atomiquement. La réindexation construit un nouveau handle et `install_search_if_root` refuse toute installation obsolète dans le même verrou. Une transition annulée restaure l'ancien vault avant de reprendre l'autosave.
+
+### Règles CodeMirror 6 & performance frontend (établies cette session)
+- **Un ViewPlugin ne doit JAMAIS produire de `Decoration.replace` franchissant un saut de ligne** : `@codemirror/view` lève `RangeError` (« Decorations that replace line breaks may not be specified via plugins ») et corrompt l'éditeur. Les widgets multi-lignes (frontmatter, blocs de code, tableaux) proviennent du **StateField `livePreviewBlockField`** (`livePreview.js`), exposé par `EditorView.decorations.from(field)` ; le `livePreviewPlugin` ne fournit que des décorations intra-ligne (titres, gras, listes, cases). Test de régression dans `tests/livePreview.test.mjs`.
+- **Pas de re-listing du vault (`GET /api/notes`, ~1,7 s sur 1184 fichiers en bind mount Docker Windows) après une sauvegarde** : `saveCurrent` met à jour localement `modifiedAt` depuis la réponse du `PUT` et ne re-rend la sidebar que si la vue « Récents » est active (seule vue dont l'ordre dépend des dates).
+- **Sélection de note à jeton (« dernier clic gagne »)** : `selectNote` incrémente `selectToken` ; `selectNoteSafely` revérifie le jeton après sauvegarde et lecture, et interdit toute ouverture si la note courante n'est pas proprement sauvegardée — jamais deux `editor.setValue` concurrents ni perte silencieuse de changements dirty.
+- **Fixture Live Preview autonome** : `tests/livePreview.test.mjs` lit `tests/fixtures/live-preview.md`, suivi dans Git, et non le répertoire `vault/` gitignored ; une archive propre conserve donc cette TNR.
+- **Arborescence construite côté frontend depuis les `relativePath`** (`buildVaultTree`) : aucun changement backend requis ; les dossiers vides (sans `.md`) n'apparaissent pas.
+- **Cache HTTP (nginx, `frontend/nginx.conf`)** : `index.html` en `no-cache` (mise à jour visible après un simple F5), `/assets/*` en `public, max-age=31536000, immutable` (hash de contenu dans les noms de fichiers générés par Vite).
+
+### Split bar, préférences & recherche
+- **Largeur désirée vs clamp temporaire** : `sidebar.js` conserve la préférence utilisateur même si un redimensionnement de fenêtre réduit temporairement la largeur affichée. La valeur distante valide fait foi au chargement ; un cache local ne déclenche aucun PUT automatique après une erreur distante.
+- **Identités sans secret exposé** : les préférences serveur sont nommées par SHA-256 d'un token à haute entropie. Les tokens bruts ne sont ni journalisés ni utilisés dans les noms de fichiers. Le changement de token sauvegarde d'abord la note dirty et vide l'ancien cache avant rechargement.
+- **Contrat des extraits** : l'API envoie des segments `{ text, match }` ; `search.js` construit exclusivement des nœuds texte et des `<mark>` avec `textContent`, jamais de HTML injecté.
+- **Index dérivé, jamais source** : réconciliation à l'ouverture et après CRUD, reconstruction manuelle disponible. Le démarrage HTTP indexe en arrière-plan ; l'ouverture Tauri initiale reste synchrone. Sans watcher, une modification externe exige réouverture ou réindexation.
+
 ### Conventions de développement (calquées sur `lgo-video-shrinker`)
 - Contrat dual **Tauri `invoke`** / **HTTP `/api/*`** via `src/js/transport.js`, arguments `camelCase` côté JS → `snake_case` côté Rust (`serde` `camelCase` sur les structures), réponses typées `Result<T, String>`.
 - Toute logique métier réside dans `src-tauri/src/core/` **sans import Tauri**, afin d'être partagée par les deux enveloppes.
 - Version synchronisée dans 3 fichiers : `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`.
-- Porte TNR (`npm test` = `npm run test:tnr`) : `npm run build` + `npm run test:js` (`node --test tests/`) + `cargo test --manifest-path src-tauri/Cargo.toml --lib`. Pour inclure la TNR HTTP contre le Docker local : `$env:LGO_SIDIAN_TEST_URL='http://localhost:3038'; npm test`. Un workflow `.github/workflows/release.yml` est à créer avant la première release.
+- Porte TNR (`npm test` = `npm run test:tnr`) : `npm run build` + `npm run test:js` + `cargo test --manifest-path src-tauri/Cargo.toml --lib`, complétée par `cargo test --manifest-path src-tauri/Cargo.toml --bin lgo-sidian-server`. Les tests `tests/api.test.mjs` créent/modifient/suppriment des notes : ne les exécuter que contre une fixture isolée via `LGO_SIDIAN_TEST_URL`, jamais contre le vault personnel. Le workflow `.github/workflows/release.yml` réutilise ces portes avant le build/publish Windows x64 signé.
+- **Verrou de publication** : après la TNR, demander si l'utilisateur veut pousser et choisir patch/mineure/majeure. Aucun commit/push/bump/tag/release sans approbation explicite ; une seconde confirmation est requise pour le tag et les artefacts. Le TNR PASS ne vaut pas autorisation.
 - `CHANGELOG.md` reste le journal technique développeur ; les notes utilisateur bilingues (`src/js/whatsNew.js`) seront ajoutées avec le menu/à-propos.
 - Après chaque session de modifications importantes, lancer le skill `update-context` pour synchroniser `CONTEXT.md` et `CHANGELOG.md`.
 
@@ -130,7 +170,13 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | Save a note (atomic + conflit) | `save_note_cmd({ relativePath, content, expectedModifiedAt })` → `NoteContent` |
 | Delete to Recycle Bin | `delete_note_cmd({ relativePath })` |
 | Render Markdown (GFM + wiki-links) | `render_markdown_cmd({ content })` → `String` (HTML) |
-| *(V2)* Recherche/backlinks/watcher/menu natif/updater | `search_notes`, `get_backlinks`, `vault://event`, `menu://action`, `get_latest_release_info` |
+| Load global preferences | `load_preferences_cmd` → `Preferences` ; défaut si absent/corrompu dans `app_config_dir()/preferences.json` |
+| Save global preferences | `save_preferences_cmd({ preferences: { sidebarWidth } })` → `Preferences` ; entier 160..480, champs inconnus refusés, écriture atomique |
+| Recherche lexicale floue | `search_notes_cmd({ query, limit? })` → `SearchResponse` ; FTS5 + distance OSA, extraits structurés |
+| Reconstruire l’index | `reindex_vault_cmd()` → `ReindexStatus` |
+| *(V2)* Backlinks/watcher/menu natif/updater | `get_backlinks`, `vault://event`, `menu://action`, `get_latest_release_info` |
+
+Les commandes Tauri dépendant du vault (`list_notes_cmd`, `read_note_cmd`, `create_note_cmd`, `save_note_cmd`, `delete_note_cmd`, `search_notes_cmd`, `reindex_vault_cmd`) acceptent `expectedRoot` optionnel. Une racine différente renvoie `VAULT_CHANGED` ; `with_root` verrouille en outre la racine pendant l'opération.
 
 ### HTTP endpoints (serveur `axum`, même cœur Rust)
 
@@ -144,8 +190,16 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | `PUT /api/notes/{*path}` | `save_note_cmd` | `{ content, expectedModifiedAt? }`, 409 en cas de conflit |
 | `DELETE /api/notes/{*path}` | `delete_note_cmd` | 204, suppression vers la Corbeille |
 | `POST /api/render` | `render_markdown_cmd` | `{ content }` → `{ html }` |
+| `GET /api/preferences` | `load_preferences_cmd` | `{ sidebarWidth }` de l'identité authentifiée ; défaut si absent/corrompu |
+| `PUT /api/preferences` | `save_preferences_cmd` | `{ sidebarWidth }` strict (160..480) → Preferences ; écriture atomique `<64hex>.json` |
+| `POST /api/search` | `search_notes_cmd` | `{ query, limit? }` → résultats classés + segments `{ text, match }`, jamais de HTML à injecter |
+| `POST /api/reindex` | `reindex_vault_cmd` | `{ notesIndexed, indexedAt }` ; reconstruction manuelle |
 
-Token : `Authorization: Bearer <LGO_SIDIAN_TOKEN>` exigé sur `/api/*` hors `/api/health` quand `LGO_SIDIAN_TOKEN` est défini ; côté web il est saisi dans le champ « Token serveur » (localStorage `serverToken`).
+Tokens : `Authorization: Bearer <token>` exigé sur `/api/*` hors `/api/health` quand `LGO_SIDIAN_TOKEN` et/ou `LGO_SIDIAN_TOKENS` est défini. La seconde variable est une liste virgule de tokens **distincts à haute entropie** ; les deux variables forment une union. Seul leur SHA-256 est conservé dans `ServerState`, puis transmis aux handlers comme identité dans les extensions de requête. L'ancien token global demeure une identité **PARTAGÉE** et ne doit pas servir à plusieurs personnes. Côté web, le token est saisi dans « Token serveur » (localStorage `serverToken`).
+
+Préférences : fichier fixe `preferences.json` dans `app.path().app_config_dir()` sur desktop ; sur serveur, `<64hex>.json` dans `LGO_SIDIAN_CONFIG_DIR` (`/app/config` par défaut, volume nommé `lgo-sidian-config`), jamais dans le vault. Absence/corruption recharge le défaut ; les erreurs de lecture restent explicites. Sans identité configurée, `GET`/`PUT /api/preferences` répondent `403 identity_required` et le frontend utilise `localStorage.sidebarWidth`. Une erreur de lecture distante n'entraîne aucun PUT automatique. La migration vers des tokens individuels est **non destructive** : aucune copie/suppression/renommage automatique ; relever/ressaisir la largeur ou restaurer manuellement une sauvegarde, sans exposer de token.
+
+Recherche : `core/search.rs` partage normalisation Unicode, distance OSA bornée, candidats sur dictionnaire lexical, score multi-mots et extraits structurés. L’index SQLite FTS5 est dérivé et reconstruisable, réconcilié à l’ouverture et après create/save/delete. Desktop : `app_data_dir()/search-indexes/<SHA-256 du vault>.sqlite3`. Serveur : `LGO_SIDIAN_INDEX_DIR` (`/app/index`, volume `lgo-sidian-index`), distinct de `/app/config` et refusé dans le vault/préférences. Les routes héritent du middleware Bearer. Il s’agit de recherche lexicale floue, **pas de RAG génératif** ; sans watcher, les changements externes nécessitent réouverture ou reconstruction manuelle.
 
 ## Common commands
 
@@ -161,18 +215,18 @@ npm test
 
 # JS tests only / Rust backend only
 npm run test:js
-cargo check --manifest-path src-tauri/Cargo.toml
 npm run test:rust
+cargo test --manifest-path src-tauri/Cargo.toml --bin lgo-sidian-server
+cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 
-# Build production Windows NSIS installer and signed updater artifacts locally
+# Build Windows NSIS local ; artefacts updater signés si la clé privée est fournie hors du dépôt
 npm run tauri build
 
-# TNR complète incluant l'API HTTP contre le Docker local (démarre .env / rebuild_local_docker.ps1 avant)
-$env:LGO_SIDIAN_TEST_URL = 'http://localhost:3038'; npm test
+# TNR HTTP sur fixture isolée uniquement — jamais contre le vault personnel
+$env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
 
-# (À créer avant la première release desktop) Minisign + release signée
-npm run setup:keys
-npm run release -- -Version 1.0.0 -Watch
+# Release desktop signée : synchroniser les 3 versions puis pousser un tag v*.
+# .github/workflows/release.yml exécute la TNR et publie NSIS + .sig + latest.json.
 
 # Rebuild & redémarrer le Docker local (port 3038) + vérification /api/health
 .\rebuild_local_docker.ps1                # --no-cache
@@ -183,15 +237,21 @@ npm run release -- -Version 1.0.0 -Watch
 ## Current capabilities
 
 - ✅ Agents Copilot (Orchestrator, Product Manager, Developer, QA, Deployment) + skills + `STACK.md` / `CONTEXT.md`
-- ✅ Cœur Rust partagé : vault local, création/lecture/écriture atomique/suppression Corbeille, rendu Markdown + wiki-links (12 tests Rust)
+- ✅ Cœur Rust partagé : vault local, CRUD atomique/suppression Corbeille, rendu Markdown + wiki-links, préférences strictes et recherche (22 tests Rust)
 - ✅ Desktop Tauri v2 : ouverture d'un dossier local comme vault, 4 modes, barre de formatage, autocomplétion `[[`, sauvegarde auto, i18n FR/EN
-- ✅ Serveur HTTP `axum` + Docker local opérationnel sur **http://localhost:3038** (LAN `192.168.1.14:3038`, Tailscale `100.94.5.19:3038`), `LGO_SIDIAN_HOST_VAULT` pour monter un vault existant sur D:/E:
+- ✅ Explorateur du vault : arborescence à dossiers pliables + vue « Récents », états persistés et ouverture de note sans re-listing après sauvegarde
+- ✅ Split bar accessible et préférences par utilisateur/runtime : souris/tactile/clavier, reset, cache local, JSON Tauri et fichiers serveur par empreinte de token
+- ✅ Live Preview robuste sur les notes à frontmatter YAML / tableaux / blocs de code (widgets multi-lignes via StateField, aucun `RangeError`) ; cache HTTP nginx maîtrisé (`no-cache` sur index.html, assets immutables)
+- ✅ Serveur HTTP `axum` + Docker local opérationnel sur **http://localhost:3038** (LAN `192.168.1.14:3038`, Tailscale `100.94.5.19:3038`), volumes séparés pour vault, préférences et index
 - ✅ Dépôt GitHub public : https://github.com/lghio/lgo-sidian (`main` @ `a3756dd`), `.gitignore` vérifié
-- ✅ Porte TNR : `npm test` (build Vite + 14 tests JS + 12 tests Rust) et TNR HTTP Docker avec `LGO_SIDIAN_TEST_URL`
+- ✅ Recherche lexicale floue desktop/HTTP : panneau dédié `Ctrl/Cmd+K`, FTS5 persistant hors vault, fautes/variantes et multi-mots classés, extraits sûrs FR/EN
+- ✅ Porte TNR locale : 66 tests JS réussis + 1 ignoré, 25 tests Rust lib et 6/6 tests serveur ; validation navigateur/WebView2 restante
+- 🚧 Desktop signé : configuration NSIS/updater, dialogue et workflow Windows x64 ; build local `setup.exe` + `.sig` validé, installation réelle, cycle de mise à jour et publication à effectuer
 
 ## Next steps
 
-1. Configurer `LGO_SIDIAN_HOST_VAULT` vers le vault `mon_vault` (D: ou E:) et `LGO_SIDIAN_TOKEN` pour l'accès distant.
-2. Tester l'UI depuis Android (`http://192.168.1.14:3038` en Wi-Fi ou `http://100.94.5.19:3038` via Tailscale) et ajuster l'ergonomie tactile.
-3. V2 : arborescence de sous-dossiers, recherche FTS5, backlinks, watcher `notify`, thème sombre, menu natif & à-propos.
-4. Desktop release : `scripts/release.ps1`, `scripts/setup-updater-keys.ps1`, `.github/workflows/release.yml` et activation de `tauri-plugin-updater`.
+1. Configurer `LGO_SIDIAN_HOST_VAULT` et des tokens individuels à haute entropie pour l'accès distant.
+2. Valider dans le navigateur et WebView2 : recherche `Ctrl/Cmd+K`, pertinence/surlignage, ouverture des notes, split bar tactile, persistance après rechargement et changement de token.
+3. Tester l'UI depuis Android (`http://192.168.1.14:3038` en Wi-Fi ou `http://100.94.5.19:3038` via Tailscale) et ajuster l'ergonomie tactile.
+4. V2 : listage des dossiers vides (l'arborescence est construite depuis les notes ; un dossier sans `.md` n'apparaît pas), backlinks, watcher `notify`, thème sombre, menu natif & à-propos.
+5. Après approbation explicite, publier `v0.1.0` par tag via `.github/workflows/release.yml`, installer le setup puis valider une mise à jour réelle avec une version ultérieure (setup, `.sig`, `latest.json`).

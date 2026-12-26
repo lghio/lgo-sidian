@@ -16,6 +16,9 @@
         </div>
         <div class="toolbar">
           <button id="openVaultBtn" class="btn" type="button" data-i18n="openVault">Ouvrir un dossier</button>
+          <button id="searchBtn" class="btn" type="button" data-i18n="search" data-i18n-title="searchShortcut">Rechercher</button>
+          <button id="checkUpdatesBtn" class="btn" type="button" data-i18n="checkUpdates" hidden>Rechercher des mises à jour</button>
+          <span id="updateStatus" class="update-status" role="status" aria-live="polite" hidden></span>
           <div id="tokenField" class="token-field" hidden>
             <input id="tokenInput" type="password" data-i18n-placeholder="tokenPlaceholder" placeholder="Token serveur" aria-label="Token serveur" />
           </div>
@@ -38,11 +41,29 @@
             <input id="noteFilter" type="search" data-i18n-placeholder="filterNotes" placeholder="Filtrer les notes…" aria-label="Filtrer les notes" />
             <button id="newNoteBtn" class="btn btn-primary btn-icon" type="button" data-i18n-title="newNote" title="Nouvelle note">+</button>
           </div>
+          <div class="sidebar-tabs" role="group" aria-label="Vue du vault">
+            <button id="viewFilesBtn" class="sidebar-tab" type="button" data-i18n="viewFiles" aria-pressed="true">Fichiers</button>
+            <button id="viewRecentBtn" class="sidebar-tab" type="button" data-i18n="viewRecent" aria-pressed="false">Récents</button>
+          </div>
           <ul id="noteList" class="note-list"></ul>
           <div class="sidebar-foot">
             <button id="deleteNoteBtn" class="btn btn-danger" type="button" data-i18n="deleteNote">Supprimer (Corbeille)</button>
           </div>
         </aside>
+        <div
+          id="sidebarSplitter"
+          class="sidebar-splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Largeur du panneau latéral"
+          data-i18n-aria-label="sidebarSplitterLabel"
+          aria-valuemin="160"
+          aria-valuemax="480"
+          aria-valuenow="260"
+          tabindex="0"
+          title="Glisser ou utiliser les flèches — Maj : ±64 px — Entrée ou double-clic : 260 px"
+          data-i18n-title="sidebarSplitterTitle"
+        ></div>
 
         <main class="main">
           <section id="welcome" class="welcome">
@@ -112,6 +133,31 @@
           <button class="btn btn-danger" value="delete" data-i18n="delete">Supprimer</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="updateDialog" class="dialog update-dialog" aria-labelledby="updateTitle" aria-describedby="updateNotes">
+      <h2 id="updateTitle"></h2>
+      <h3 class="update-notes-title" data-i18n="updateNotesLabel">Notes de version</h3>
+      <p id="updateNotes" class="update-notes"></p>
+      <p id="updateDirtyWarning" class="hint update-dirty-warning" hidden></p>
+      <p id="updateError" class="update-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="updateLaterBtn" class="btn" type="button" data-i18n="updateLater">Plus tard</button>
+        <button id="updateInstallBtn" class="btn btn-primary" type="button" data-i18n="updateInstall">Installer</button>
+      </div>
+    </dialog>
+
+    <dialog id="searchDialog" class="dialog search-dialog" aria-labelledby="searchTitle">
+      <div class="search-dialog-head">
+        <h2 id="searchTitle" data-i18n="searchTitle">Recherche dans le vault</h2>
+        <button id="searchCloseBtn" class="btn btn-icon" type="button" data-i18n-aria-label="closeSearch">×</button>
+      </div>
+      <input id="searchInput" class="search-input" type="search" maxlength="200" autocomplete="off" data-i18n-placeholder="searchPlaceholder" data-i18n-aria-label="searchLabel" placeholder="Titre ou contenu…" />
+      <div class="search-meta">
+        <span id="searchStatus" role="status" aria-live="polite"></span>
+        <button id="reindexBtn" class="btn" type="button" data-i18n="reindex">Reconstruire l’index</button>
+      </div>
+      <div id="searchResults" class="search-results"></div>
     </dialog>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

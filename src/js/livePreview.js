@@ -1,4 +1,5 @@
 import { Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
+import { StateField } from '@codemirror/state';
 
 // Rendu « Live Preview » façon VS Code / Obsidian :
 // - le document reste du Markdown brut ;
@@ -252,6 +253,136 @@ function isBlockStart(text) {
   return /^\s*(#{1,6}\s|```|~~~|\||>|[-*+]\s|\d+\.\s|---\s*$)/.test(text);
 }
 
+// Lignes « actives » (bloc contenant le(s) curseur(s)), avec extension du bloc :
+// bloc de code, tableau, ou paragraphe/liste contigu.
+function activeLines(doc, selection) {
+  const active = new Set();
+  for (const range of selection.ranges) {
+    const fromLine = doc.lineAt(range.from).number;
+    const toLine = doc.lineAt(range.to).number;
+    for (let n = fromLine; n <= toLine; n++) active.add(n);
+  }
+
+  const lines = [];
+  for (let n = 1; n <= doc.lines; n++) lines.push(doc.line(n));
+
+  for (const n of [...active]) {
+    let i = n - 1;
+    const fence = /^\s*(```|~~~)/.exec(lines[i].text);
+    if (fence) {
+      const token = fence[1];
+      for (let j = i + 1; j < lines.length; j++) {
+        active.add(j + 1);
+        if (j > i && lines[j].text.trim().startsWith(token)) break;
+      }
+      continue;
+    }
+    if (lines[i].text.trim().startsWith('|')) {
+      let lo = i, hi = i;
+      while (lo > 0 && lines[lo - 1].text.trim().startsWith('|')) lo--;
+      while (hi + 1 < lines.length && lines[hi + 1].text.trim().startsWith('|')) hi++;
+      for (let j = lo; j <= hi; j++) active.add(j + 1);
+      continue;
+    }
+    if (!isBlockStart(lines[i].text) && lines[i].text.trim()) {
+      let lo = i, hi = i;
+      while (lo > 0 && lines[lo - 1].text.trim() && !isBlockStart(lines[lo - 1].text)) lo--;
+      while (hi + 1 < lines.length && lines[hi + 1].text.trim() && !isBlockStart(lines[hi + 1].text)) hi++;
+      for (let j = lo; j <= hi; j++) active.add(j + 1);
+    }
+  }
+
+  return { active, lines };
+}
+
+function sortedCleanSet(ranges) {
+  ranges.sort((a, b) => a.from - b.from || a.to - b.to);
+  const clean = [];
+  let end = -1;
+  for (const r of ranges) {
+    if (r.from >= end) {
+      clean.push(r);
+      end = r.to;
+    }
+  }
+  return Decoration.set(clean);
+}
+
+// Widgets multi-lignes (frontmatter, blocs de code, tableaux) : obligatoirement
+// fournis via un StateField — un ViewPlugin n'a pas le droit de produire des
+// « replace » couvrant des sauts de ligne (@codemirror/view lève un RangeError).
+function blockRanges(state) {
+  const { active, lines } = activeLines(state.doc, state.selection);
+  const ranges = [];
+
+  // Frontmatter YAML : résumé hors curseur.
+  let startIndex = 0;
+  if (lines[0]?.text.trim() === '---') {
+    let fmEnd = -1;
+    for (let k = 1; k < lines.length; k++) {
+      if (lines[k].text.trim() === '---') { fmEnd = k; break; }
+    }
+    if (fmEnd > 0) {
+      const inFrontmatter = Array.from({ length: fmEnd + 1 }, (_, k) => k + 1).some((n) => active.has(n));
+      if (!inFrontmatter) {
+        const fields = lines.slice(1, fmEnd)
+          .map((l) => /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(l.text.trim()))
+          .filter(Boolean)
+          .map((m) => [m[1], m[2].trim()]);
+        ranges.push(Decoration.replace({
+          widget: new FrontmatterWidget(fields),
+        }).range(lines[0].from, lines[fmEnd].to));
+      }
+      startIndex = fmEnd + 1;
+    }
+  }
+
+  let i = startIndex;
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = /^\s*(```|~~~)(.*)$/.exec(line.text);
+    if (fence) {
+      const token = fence[1];
+      const lang = fence[2].trim();
+      let j = i + 1;
+      while (j < lines.length && !lines[j].text.trim().startsWith(token)) j++;
+      const end = Math.min(j, lines.length - 1);
+      if (!active.has(i + 1)) {
+        const inner = lines.slice(i + 1, end).map((l) => l.text);
+        ranges.push(Decoration.replace({
+          widget: new CodeBlockWidget(inner, lang),
+        }).range(line.from, lines[end].to));
+      }
+      i = end + 1;
+      continue;
+    }
+    if (line.text.trim().startsWith('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1].text)) {
+      let j = i + 2;
+      while (j < lines.length && lines[j].text.trim().startsWith('|')) j++;
+      if (!active.has(i + 1)) {
+        const rows = [parseTableRow(line.text)];
+        for (let k = i + 2; k < j; k++) rows.push(parseTableRow(lines[k].text));
+        ranges.push(Decoration.replace({ widget: new TableWidget(rows) }).range(line.from, lines[j - 1].to));
+      }
+      i = j;
+      continue;
+    }
+    i++;
+  }
+
+  return sortedCleanSet(ranges);
+}
+
+export const livePreviewBlockField = StateField.define({
+  create: blockRanges,
+  update(value, tr) {
+    if (!tr.docChanged && !tr.selection) return value;
+    return blockRanges(tr.state);
+  },
+});
+
+// Décorations intra-ligne uniquement (titres, gras, citations, listes, cases à
+// cocher…) : légales depuis un ViewPlugin, et limitées aux lignes visibles.
 export const livePreviewPlugin = ViewPlugin.fromClass(class {
   constructor(view) {
     this.decorations = this.build(view);
@@ -264,68 +395,19 @@ export const livePreviewPlugin = ViewPlugin.fromClass(class {
   }
 
   build(view) {
-    const { doc, selection } = view.state;
-    const active = new Set();
-    for (const range of selection.ranges) {
-      const fromLine = doc.lineAt(range.from).number;
-      const toLine = doc.lineAt(range.to).number;
-      for (let n = fromLine; n <= toLine; n++) active.add(n);
-    }
-
-    const lines = [];
-    for (let n = 1; n <= doc.lines; n++) lines.push(doc.line(n));
-
-    // Étendre le bloc actif : bloc de code, tableau, ou paragraphe/liste contigu
-    for (const n of [...active]) {
-      let i = n - 1;
-      const fence = /^\s*(```|~~~)/.exec(lines[i].text);
-      if (fence) {
-        const token = fence[1];
-        for (let j = i + 1; j < lines.length; j++) {
-          active.add(j + 1);
-          if (j > i && lines[j].text.trim().startsWith(token)) break;
-        }
-        continue;
-      }
-      if (lines[i].text.trim().startsWith('|')) {
-        let lo = i, hi = i;
-        while (lo > 0 && lines[lo - 1].text.trim().startsWith('|')) lo--;
-        while (hi + 1 < lines.length && lines[hi + 1].text.trim().startsWith('|')) hi++;
-        for (let j = lo; j <= hi; j++) active.add(j + 1);
-        continue;
-      }
-      if (!isBlockStart(lines[i].text) && lines[i].text.trim()) {
-        let lo = i, hi = i;
-        while (lo > 0 && lines[lo - 1].text.trim() && !isBlockStart(lines[lo - 1].text)) lo--;
-        while (hi + 1 < lines.length && lines[hi + 1].text.trim() && !isBlockStart(lines[hi + 1].text)) hi++;
-        for (let j = lo; j <= hi; j++) active.add(j + 1);
-      }
-    }
+    const { active, lines } = activeLines(view.state.doc, view.state.selection);
 
     const visible = view.visibleRanges;
     const isVisible = (line) => visible.some((r) => line.to >= r.from && line.from <= r.to);
     const ranges = [];
 
-    // Frontmatter YAML : masqué (ou résumé) hors curseur, brut quand on l'édite.
     let startIndex = 0;
     if (lines[0]?.text.trim() === '---') {
       let fmEnd = -1;
       for (let k = 1; k < lines.length; k++) {
         if (lines[k].text.trim() === '---') { fmEnd = k; break; }
       }
-      if (fmEnd > 0) {
-        const inFrontmatter = Array.from({ length: fmEnd + 1 }, (_, k) => k + 1).some((n) => active.has(n));
-        if (!inFrontmatter && isVisible(lines[0])) {
-          const fields = lines.slice(1, fmEnd)
-            .map((l) => /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(l.text.trim()))
-            .filter(Boolean)
-            .map((m) => [m[1], m[2].trim()]);
-          ranges.push(Decoration.replace({
-            widget: new FrontmatterWidget(fields),
-          }).range(lines[0].from, lines[fmEnd].to));
-        }
-        startIndex = fmEnd + 1;
-      }
+      if (fmEnd > 0) startIndex = fmEnd + 1;
     }
 
     let i = startIndex;
@@ -333,28 +415,17 @@ export const livePreviewPlugin = ViewPlugin.fromClass(class {
       const line = lines[i];
       const fence = /^\s*(```|~~~)(.*)$/.exec(line.text);
       if (fence) {
+        // Bloc de code : rendu par livePreviewBlockField, on saute ses lignes.
         const token = fence[1];
-        const lang = fence[2].trim();
         let j = i + 1;
         while (j < lines.length && !lines[j].text.trim().startsWith(token)) j++;
-        const end = Math.min(j, lines.length - 1);
-        if (!active.has(i + 1) && isVisible(line)) {
-          const inner = lines.slice(i + 1, end).map((l) => l.text);
-          ranges.push(Decoration.replace({
-            widget: new CodeBlockWidget(inner, lang),
-          }).range(line.from, lines[end].to));
-        }
-        i = end + 1;
+        i = Math.min(j, lines.length - 1) + 1;
         continue;
       }
       if (line.text.trim().startsWith('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1].text)) {
+        // Tableau : rendu par livePreviewBlockField, on saute ses lignes.
         let j = i + 2;
         while (j < lines.length && lines[j].text.trim().startsWith('|')) j++;
-        if (!active.has(i + 1) && isVisible(line)) {
-          const rows = [parseTableRow(line.text)];
-          for (let k = i + 2; k < j; k++) rows.push(parseTableRow(lines[k].text));
-          ranges.push(Decoration.replace({ widget: new TableWidget(rows) }).range(line.from, lines[j - 1].to));
-        }
         i = j;
         continue;
       }
@@ -364,15 +435,6 @@ export const livePreviewPlugin = ViewPlugin.fromClass(class {
       i++;
     }
 
-    ranges.sort((a, b) => a.from - b.from || a.to - b.to);
-    const clean = [];
-    let end = -1;
-    for (const r of ranges) {
-      if (r.from >= end) {
-        clean.push(r);
-        end = r.to;
-      }
-    }
-    return Decoration.set(clean);
+    return sortedCleanSet(ranges);
   }
 }, { decorations: (v) => v.decorations });

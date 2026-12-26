@@ -19,10 +19,15 @@ Toute nouvelle commande ou endpoint suit le contrat documenté dans `STACK.md` (
 6. **Tests & doc** :
    - test Rust unitaire dans `src-tauri/src/core/*` ; si le contrat HTTP change, étendre `tests/api.test.mjs` ; si le formatage/les modes changent, étendre `tests/formatting.test.mjs` / `tests/modes.test.mjs`
    - mettre à jour les tableaux IPC/API de `STACK.md` et `CONTEXT.md`, puis `CHANGELOG.md`
-   - lancer la porte TNR (`npm test`, et avec `$env:LGO_SIDIAN_TEST_URL='http://localhost:3038'` si Docker tourne)
+   - lancer la porte TNR (`npm test` et tests du binaire serveur) ; réserver `LGO_SIDIAN_TEST_URL` à une fixture HTTP isolée, jamais au vault personnel
 
 ## Règles
 
 - Pas de commande qui supprime définitivement une note : suppression via `trash` (Corbeille) uniquement.
 - Pas de dépendance réseau pour l'édition locale ; HTML brut désactivé dans le rendu Markdown.
 - Ne jamais exposer de contenu de vault, `.env`, `LGO_SIDIAN_TOKEN` ou clé privée dans les logs ou erreurs IPC.
+
+## Verrou utilisateur avant publication
+
+- Après validation du contrat et de la TNR, demander si l'utilisateur veut pousser et proposer le SemVer : mineure pour un ajout compatible, majeure pour un contrat cassant, patch pour un correctif.
+- Ne jamais committer, pousser, bumper ou tagger sans approbation explicite. Avant toute release, redemander le tag et les artefacts exacts ; un accord pour pousser le code ne suffit pas.

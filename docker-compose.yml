@@ -11,10 +11,15 @@ services:
       LGO_SIDIAN_VAULT: /app/vault
       LGO_SIDIAN_BIND: 0.0.0.0:8000
       LGO_SIDIAN_TOKEN: ${LGO_SIDIAN_TOKEN:-}
+      LGO_SIDIAN_TOKENS: ${LGO_SIDIAN_TOKENS:-}
+      LGO_SIDIAN_CONFIG_DIR: /app/config
+      LGO_SIDIAN_INDEX_DIR: /app/index
     expose:
       - "8000"
     volumes:
       - ${LGO_SIDIAN_HOST_VAULT:-./vault}:/app/vault
+      - lgo-sidian-config:/app/config
+      - lgo-sidian-index:/app/index
     restart: unless-stopped
 
   frontend:
@@ -27,3 +32,7 @@ services:
     ports:
       - "${LGO_SIDIAN_PORT:-3038}:80"
     restart: unless-stopped
+
+volumes:
+  lgo-sidian-config:
+  lgo-sidian-index:

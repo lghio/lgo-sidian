@@ -6,7 +6,7 @@ import { syntaxHighlighting, HighlightStyle, indentUnit } from '@codemirror/lang
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, startCompletion } from '@codemirror/autocomplete';
 import { searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
 import { tags } from '@lezer/highlight';
-import { livePreviewPlugin } from './livePreview.js';
+import { livePreviewPlugin, livePreviewBlockField } from './livePreview.js';
 import { wrapSelection, toggleLinePrefix, insertSnippet, continueList, wikiLinkContext } from './formatting.js';
 
 const highlight = HighlightStyle.define([
@@ -21,6 +21,7 @@ const highlight = HighlightStyle.define([
 export function createEditor(host, { onChange, onSave, onScroll, getNotes = () => [] }) {
   let suppressChange = false;
   const liveCompartment = new Compartment();
+  const editableCompartment = new Compartment();
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged && !suppressChange) onChange?.(update.state.doc.toString());
   });
@@ -59,6 +60,7 @@ export function createEditor(host, { onChange, onSave, onScroll, getNotes = () =
         keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
         updateListener,
         liveCompartment.of([]),
+        editableCompartment.of([]),
       ],
     }),
   });
@@ -96,8 +98,24 @@ export function createEditor(host, { onChange, onSave, onScroll, getNotes = () =
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
       suppressChange = false;
     },
+    setReadOnly(readOnly) {
+      view.dispatch({
+        effects: editableCompartment.reconfigure([
+          EditorView.editable.of(!readOnly),
+          EditorState.readOnly.of(readOnly),
+        ]),
+      });
+      if (readOnly) view.contentDOM.blur();
+    },
     setLivePreview(enabled) {
-      view.dispatch({ effects: liveCompartment.reconfigure(enabled ? [livePreviewPlugin] : []) });
+      view.dispatch({
+        effects: liveCompartment.reconfigure(enabled ? [
+          livePreviewPlugin,
+          // Source « état » obligatoire pour les replaces multi-lignes (widgets de blocs).
+          livePreviewBlockField,
+          EditorView.decorations.from(livePreviewBlockField),
+        ] : []),
+      });
     },
     applyFormat,
     moveToLine(lineIndex) {

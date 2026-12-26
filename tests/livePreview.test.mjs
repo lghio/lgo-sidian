@@ -2,20 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { EditorState, EditorSelection } from '@codemirror/state';
-import { livePreviewPlugin } from '../src/js/livePreview.js';
+import { livePreviewPlugin, livePreviewBlockField } from '../src/js/livePreview.js';
 
-const sample = readFileSync(new URL('../vault/Exemple de rendu.md', import.meta.url), 'utf8');
+const sample = readFileSync(new URL('./fixtures/live-preview.md', import.meta.url), 'utf8');
 
 function decorationsAt(pos) {
   const state = EditorState.create({
     doc: sample,
     selection: EditorSelection.cursor(pos),
+    extensions: [livePreviewBlockField],
   });
   const plugin = livePreviewPlugin.create({ state, visibleRanges: [{ from: 0, to: sample.length }] });
   const found = [];
-  plugin.decorations.between(0, sample.length, (from, to, deco) => {
+  const collect = (from, to, deco) => {
     found.push({ from, to, cls: deco.spec?.class, widget: deco.widget?.constructor?.name, line: state.doc.lineAt(from).number });
-  });
+  };
+  // Décorations intra-ligne (plugin) + widgets multi-lignes (StateField).
+  plugin.decorations.between(0, sample.length, collect);
+  state.field(livePreviewBlockField).between(0, sample.length, collect);
   return found;
 }
 
@@ -41,6 +45,20 @@ test('frontmatter shows raw YAML when cursor is inside it, and is hidden when cu
 
   const below = decorationsAt(sample.indexOf('# Titre niveau 1'));
   assert.ok(below.some((d) => d.widget === 'FrontmatterWidget'));
+});
+
+test('plugin decorations never cross line breaks (regression: multi-line replaces must come from the field)', () => {
+  const state = EditorState.create({
+    doc: sample,
+    selection: EditorSelection.cursor(sample.length),
+    extensions: [livePreviewBlockField],
+  });
+  const plugin = livePreviewPlugin.create({ state, visibleRanges: [{ from: 0, to: sample.length }] });
+  let violations = 0;
+  plugin.decorations.between(0, sample.length, (from, to) => {
+    if (to > state.doc.lineAt(from).to) violations++;
+  });
+  assert.equal(violations, 0, 'le ViewPlugin ne doit pas produire de replace multi-ligne');
 });
 
 test('active heading shows raw markdown, other headings render styled', () => {

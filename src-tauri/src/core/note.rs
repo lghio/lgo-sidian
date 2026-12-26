@@ -24,7 +24,9 @@ fn is_safe_relative(rel: &str) -> bool {
 /// Résout un chemin relatif dans le vault et bloque toute sortie (`..`, symlink,绝对路径).
 pub fn resolve_note_path(root: &Path, relative_path: &str) -> Result<PathBuf, String> {
     if !is_safe_relative(relative_path) {
-        return Err("Chemin de note invalide (doit être relatif au vault et se terminer par .md).".into());
+        return Err(
+            "Chemin de note invalide (doit être relatif au vault et se terminer par .md).".into(),
+        );
     }
     let rel = relative_path.replace('/', std::path::MAIN_SEPARATOR_STR);
     let path = root.join(rel);
@@ -32,7 +34,8 @@ pub fn resolve_note_path(root: &Path, relative_path: &str) -> Result<PathBuf, St
     if !ext.eq_ignore_ascii_case("md") {
         return Err("Seuls les fichiers .md sontacceptés.".into());
     }
-    let root_canon = dunce::canonicalize(root).map_err(|e| format!("Vault inaccessible : {}", e))?;
+    let root_canon =
+        dunce::canonicalize(root).map_err(|e| format!("Vault inaccessible : {}", e))?;
     let parent = path.parent().unwrap_or(root);
     let parent_canon = dunce::canonicalize(parent)
         .map_err(|e| format!("Dossier de destination introuvable : {}", e))?;
@@ -41,8 +44,8 @@ pub fn resolve_note_path(root: &Path, relative_path: &str) -> Result<PathBuf, St
     }
     let final_path = parent_canon.join(path.file_name().ok_or("Nom de fichier invalide.")?);
     if final_path.exists() {
-        let target_canon = dunce::canonicalize(&final_path)
-            .map_err(|e| format!("Note inaccessible : {}", e))?;
+        let target_canon =
+            dunce::canonicalize(&final_path).map_err(|e| format!("Note inaccessible : {}", e))?;
         if !target_canon.starts_with(&root_canon) {
             return Err("Lien symbolique sortant du vault refusé.".into());
         }
@@ -54,7 +57,10 @@ pub fn resolve_note_path(root: &Path, relative_path: &str) -> Result<PathBuf, St
 fn atomic_write(target: &Path, content: &str) -> Result<(), String> {
     let tmp_name = format!(
         "{}.tmp.md",
-        target.file_stem().and_then(|s| s.to_str()).unwrap_or("note")
+        target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("note")
     );
     let tmp = target.with_file_name(tmp_name);
     fs::write(&tmp, content).map_err(|e| format!("Écriture temporaire impossible : {}", e))?;
@@ -68,7 +74,7 @@ fn atomic_write(target: &Path, content: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn replace_file(tmp: &Path, target: &Path) -> Result<(), String> {
+pub(crate) fn replace_file(tmp: &Path, target: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
     let from: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -84,7 +90,7 @@ fn replace_file(tmp: &Path, target: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn replace_file(tmp: &Path, target: &Path) -> Result<(), String> {
+pub(crate) fn replace_file(tmp: &Path, target: &Path) -> Result<(), String> {
     fs::rename(tmp, target).map_err(|e| format!("Remplacement atomique impossible : {}", e))
 }
 
@@ -134,7 +140,11 @@ fn validate_title(title: &str) -> Result<String, String> {
     if t.is_empty() || t.len() > 120 {
         return Err("Le titre doit contenir entre 1 et 120 caractères.".into());
     }
-    if t.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c)) || t == "." || t == ".." {
+    if t.chars()
+        .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+        || t == "."
+        || t == ".."
+    {
         return Err("Le titre contient des caractères interdits.".into());
     }
     Ok(t.to_string())
@@ -150,13 +160,18 @@ pub fn create_note(root: &Path, folder: Option<&str>, title: &str) -> Result<Not
     let title = validate_title(title)?;
     let dir = match folder {
         Some(f) if !f.trim().is_empty() => {
-            if f.starts_with('/') || f.starts_with('\\') || f.contains(':') || f.split(['/', '\\']).any(|p| p == "..") {
+            if f.starts_with('/')
+                || f.starts_with('\\')
+                || f.contains(':')
+                || f.split(['/', '\\']).any(|p| p == "..")
+            {
                 return Err("Dossier de destination invalide.".into());
             }
             let candidate = root.join(f.replace('/', std::path::MAIN_SEPARATOR_STR));
             let canon = dunce::canonicalize(&candidate)
                 .map_err(|e| format!("Dossier introuvable : {}", e))?;
-            if !canon.starts_with(dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())) {
+            if !canon.starts_with(dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+            {
                 return Err("Dossier en dehors du vault.".into());
             }
             canon
@@ -188,7 +203,8 @@ mod tests {
     use super::*;
 
     fn temp_root(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("lgo-sidian-note-{}-{}", tag, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("lgo-sidian-note-{}-{}", tag, std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         root
@@ -213,10 +229,15 @@ mod tests {
         let stamp = note.modified_at.clone();
 
         let saved = save_note(&root, &note.relative_path, "# Modifiée\n", Some(&stamp)).unwrap();
-        assert_eq!(read_note(&root, &saved.relative_path).unwrap().content, "# Modifiée\n");
-        assert!(save_note(&root, &note.relative_path, "# Conflit\n", Some(&stamp))
-            .unwrap_err()
-            .starts_with("CONFLICT:"));
+        assert_eq!(
+            read_note(&root, &saved.relative_path).unwrap().content,
+            "# Modifiée\n"
+        );
+        assert!(
+            save_note(&root, &note.relative_path, "# Conflit\n", Some(&stamp))
+                .unwrap_err()
+                .starts_with("CONFLICT:")
+        );
 
         let second = create_note(&root, None, "Première").unwrap();
         assert_eq!(second.relative_path, "Première (2).md");

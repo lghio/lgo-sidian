@@ -23,6 +23,7 @@ You are the project's software developer. Implement focused, maintainable change
 - Do not claim a fix is complete without reporting validation and any limitations.
 - Keep frontend changes consistent with the Vite + vanilla JS (`@tauri-apps/api`) and CSS design-token architecture (no UI framework unless explicitly requested).
 - Ensure Tauri v2 capabilities (`src-tauri/capabilities/default.json`) follow least-privilege permissions for `dialog`, `opener`, `process`, and `updater`.
+- **Never commit, push, tag, bump a version or publish a release without explicit user approval.** After implementation and TNR, stop and ask the Orchestrator/user whether to push and whether the change is patch, minor or major. Passing tests is not publication approval.
 
 ## Output Format
 Return:

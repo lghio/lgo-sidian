@@ -44,19 +44,24 @@ fn is_image(target: &str) -> bool {
 
 /// Convertit `[[Note|Alias]]` et `![[Image.png]]` en liens Markdown internes.
 pub fn preprocess_wiki_links(input: &str) -> String {
-    wiki_link_re().replace_all(input, |caps: &regex::Captures| {
-        let bang = &caps[1];
-        let target = caps[2].trim();
-        let alias = caps.get(3).map(|m| m.as_str().trim()).filter(|s| !s.is_empty());
-        let encoded = utf8_percent_encode(target, VAULT_ENCODE).to_string();
-        if !bang.is_empty() && is_image(target) {
-            let label = alias.unwrap_or(target);
-            format!("![{}](vault-asset:{})", label.replace(']', ""), encoded)
-        } else {
-            let label = alias.unwrap_or(target).replace(']', "");
-            format!("[{}](vault-note:{})", label, encoded)
-        }
-    }).into_owned()
+    wiki_link_re()
+        .replace_all(input, |caps: &regex::Captures| {
+            let bang = &caps[1];
+            let target = caps[2].trim();
+            let alias = caps
+                .get(3)
+                .map(|m| m.as_str().trim())
+                .filter(|s| !s.is_empty());
+            let encoded = utf8_percent_encode(target, VAULT_ENCODE).to_string();
+            if !bang.is_empty() && is_image(target) {
+                let label = alias.unwrap_or(target);
+                format!("![{}](vault-asset:{})", label.replace(']', ""), encoded)
+            } else {
+                let label = alias.unwrap_or(target).replace(']', "");
+                format!("[{}](vault-note:{})", label, encoded)
+            }
+        })
+        .into_owned()
 }
 
 /// Rendu Markdown (GFM) vers HTML sûr : HTML brut désactivé, frontmatter masqué.
@@ -107,7 +112,11 @@ mod tests {
     #[test]
     fn image_embed_becomes_image() {
         let html = render_markdown("![[Photo.png]]");
-        assert!(html.contains("src=\"vault-asset:Photo.png\""), "got: {}", html);
+        assert!(
+            html.contains("src=\"vault-asset:Photo.png\""),
+            "got: {}",
+            html
+        );
     }
 
     #[test]

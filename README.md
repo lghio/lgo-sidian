@@ -13,6 +13,9 @@ Le même cœur Rust et le même frontend sont exposés de deux façons :
 - **Liens internes** : `[[Note]]`, `[[Note|Alias]]`, `![[Image.png]]` ; autocomplétion `[[` sur les fichiers du vault.
 - **Sécurité des données** : écritures atomiques `<name>.tmp.md` → remplacement, détection de conflit (`expectedModifiedAt`), suppression vers la **Corbeille** (`trash`), HTML brut désactivé, protection contre la traversée de chemins.
 - **i18n** FR (défaut) / EN.
+- **Desktop Windows** : setup NSIS avec auto-update signé, contrôle au démarrage, dialogue FR/EN avec version et notes, installation passive après sauvegarde préalable des notes modifiées, puis redémarrage NSIS. Build local `setup.exe` + `.sig` validé ; cycle réel à tester. Bouton manuel réservé à Tauri ; aucun appel updater sur le web.
+- **Sidebar redimensionnable** : poignée verticale souris/tactile et clavier (flèches, `Maj` + flèches, `Home`/`End`) ; `Entrée` ou double-clic réinitialise à 260 px. La préférence globale est synchronisée par identité/runtime, avec cache local de secours.
+- **Recherche lexicale floue** : panneau dédié (`Ctrl/Cmd+K`), titres et contenu, accents/casse, petites fautes OSA, requêtes multi-mots classées, boost phrase/titre et extraits surlignés sans injection HTML. Ce n’est **pas un RAG génératif** : aucun IA, embedding ou service externe.
 
 ## Démarrage rapide — Docker local
 
@@ -26,10 +29,31 @@ Pour utiliser un vault existant sur le disque (ex. `D:\mon_vault`), copier `.env
 
 ```env
 LGO_SIDIAN_HOST_VAULT=D:\mon_vault
-LGO_SIDIAN_TOKEN=un-token-secret
+# ou
+LGO_SIDIAN_HOST_VAULT=E:\autre_vault
 ```
 
-Puis relancer `.\rebuild_local_docker.ps1 -UseCache` et saisir le token dans le champ **Token serveur** de l'interface. Voir [DOCKER-LOCAL.md](./DOCKER-LOCAL.md) pour l'accès Android (Wi-Fi, Tailscale, nginx + Cloudflare).
+Puis relancer `.\rebuild_local_docker.ps1 -UseCache`.
+
+- **Démarrage local sans token** : si aucun token n'est configuré et que `LGO_SIDIAN_REQUIRE_AUTH` n'est pas `true`, ouvrir **http://localhost:3038** directement, sans rien saisir dans **Token serveur**. Ce mode ouvert est réservé à un usage local.
+- **Accès distant authentifié** : configurer `LGO_SIDIAN_TOKENS` (ou le token partagé historique), activer `LGO_SIDIAN_REQUIRE_AUTH=true`, puis saisir le token dans l'interface. Pour Android, Tailscale ou une exposition réseau, utiliser HTTPS et un reverse proxy authentifié ; voir [DOCKER-LOCAL.md](./DOCKER-LOCAL.md).
+
+## Préférences et authentification serveur
+
+- `LGO_SIDIAN_TOKENS` accepte une liste de tokens **distincts et à haute entropie**, séparés par des virgules. Chaque token possède sa propre identité SHA-256 et son propre fichier de préférences. Cette variable peut être utilisée seule ou en union avec `LGO_SIDIAN_TOKEN`.
+- `LGO_SIDIAN_TOKEN` reste compatible, mais représente une identité **PARTAGÉE** : il ne doit pas être utilisé par plusieurs personnes qui ont besoin de préférences distinctes.
+- `LGO_SIDIAN_REQUIRE_AUTH=true` refuse le démarrage si ni `LGO_SIDIAN_TOKEN` ni `LGO_SIDIAN_TOKENS` ne configure une identité. Le Compose NAS l'active obligatoirement ; le Compose local ne l'active pas et conserve l'authentification optionnelle.
+- `LGO_SIDIAN_CONFIG_DIR` vaut `/app/config` par défaut dans le conteneur. Les deux fichiers Compose montent le volume nommé `lgo-sidian-config` sur ce répertoire, hors du vault. Sur desktop, le fichier fixe `preferences.json` est placé dans le répertoire de configuration applicative de l'utilisateur.
+- La migration est **non destructive** : passer à des tokens individuels ne migre pas automatiquement les préférences et ne supprime ou ne renomme aucun fichier. Il faut relever/ressaisir la largeur ou restaurer manuellement une sauvegarde ; les tokens ne doivent jamais apparaître dans les commandes ou la documentation.
+
+Sans token configuré et sans `LGO_SIDIAN_REQUIRE_AUTH=true` (mode local), les API historiques restent ouvertes, mais `GET`/`PUT /api/preferences` refusent toute identité anonyme (`403 identity_required`) ; le frontend conserve alors la largeur dans `localStorage` sans bloquer.
+
+## Index de recherche
+
+- L’index SQLite FTS5 est un **cache dérivé reconstruisable**, jamais une seconde source de vérité. Il est réconcilié à l’ouverture et après create/save/delete ; le panneau permet aussi une reconstruction manuelle.
+- Sur desktop, une base par vault est placée dans `app_data_dir()/search-indexes/<SHA-256 du chemin>.sqlite3`. Sur serveur, `LGO_SIDIAN_INDEX_DIR` vaut `/app/index` et les Compose montent le volume dédié `lgo-sidian-index`, distinct de `/app/config` et du vault.
+- La recherche et `/api/reindex` réutilisent le middleware Bearer existant. L’index serveur est partagé par les identités autorisées du même vault et contient des dérivés potentiellement sensibles du contenu : il doit être protégé comme le vault.
+- Sans watcher, une modification externe pendant que l’application reste ouverte nécessite une réconciliation à la prochaine ouverture ou une reconstruction manuelle.
 
 ## Développement desktop
 
@@ -39,6 +63,14 @@ npm run tauri dev        # Vite + Tauri en mode dev (HMR)
 npm test                 # TNR : build Vite + tests JS + tests Rust
 npm run tauri build      # Installer NSIS Windows
 ```
+
+### Mises à jour et publication desktop
+
+Le périmètre desktop n'est **pas source-only** : il fournit un setup Windows NSIS auto-updatable et signé. La configuration, le frontend, le workflow et le build local signé (`setup.exe` + `.sig`) sont validés ; l'installation réelle, le cycle de mise à jour et la publication restent à effectuer avec ton approbation.
+
+La première installation se fait avec le setup NSIS. Aux démarrages suivants, Tauri interroge `latest.json` sur GitHub Releases ; une erreur réseau est journalisée sans bloquer l'application. Si une version est disponible, le dialogue propose **Plus tard** ou **Installer**. Lorsqu'une note est dirty, le choix devient **Enregistrer puis installer** : `saveCurrent(true)` doit réussir et `dirty` doit repasser à `false`, sinon aucun téléchargement n'est lancé. Windows pouvant quitter l'app pendant l'installation, toute sauvegarde est faite avant `downloadAndInstall` ; NSIS assure ensuite le redémarrage (`/R`), tandis que `relaunch()` est réservé aux plateformes où le processus reste actif. Le bouton **Rechercher des mises à jour** et ses états sont visibles uniquement dans Tauri.
+
+Pour publier, synchroniser la version dans `package.json`, `src-tauri/Cargo.toml` et `src-tauri/tauri.conf.json`, puis pousser un tag `v*`. `.github/workflows/release.yml` exécute `npm ci`, `npm test` et les tests du binaire serveur sur **Windows x64**, puis `tauri-action` publie le setup NSIS, son `.sig` et `latest.json`. La clé publique est dans `tauri.conf.json` ; la clé privée reste hors du dépôt dans le profil utilisateur et dans le secret GitHub Actions `TAURI_SIGNING_PRIVATE_KEY` ; `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` reste également hors du dépôt.
 
 ## Architecture
 
