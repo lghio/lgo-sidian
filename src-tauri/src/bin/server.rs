@@ -430,7 +430,7 @@ async fn main() {
         std::env::var("LGO_SIDIAN_INDEX_DIR").unwrap_or_else(|_| "/app/index".to_string());
     let index_path =
         prepare_index_path(PathBuf::from(&index_raw).as_path(), &root, &config_dir).ok();
-    let bind = std::env::var("LGO_SIDIAN_BIND").unwrap_or_else(|_| "[IP_ADDRESS]:8000".to_string());
+    let bind = std::env::var("LGO_SIDIAN_BIND").unwrap_or_else(|_| "127.0.0.1:8000".to_string());
 
     let auth_on = !identities.is_empty();
     let st = Arc::new(ServerState {

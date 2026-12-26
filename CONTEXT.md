@@ -6,11 +6,11 @@ A **local-first** Markdown knowledge base intended to **replace Obsidian**. Note
 
 The UI is available in French (default) and English via the language selector (`src/js/i18n.js` + `messages.js` + `data-i18n*`). Repository: **https://github.com/lghio/lgo-sidian** (public).
 
-**Current status (v0.1.0)** : le socle est **implémenté et déployé sur Docker local** ; les TNR automatisées passent, la validation fonctionnelle navigateur/WebView2 reste à effectuer :
+**Current status (v0.2.0)** : le socle est **implémenté et déployé sur Docker local** ; les TNR automatisées passent, la validation fonctionnelle navigateur/WebView2 reste à effectuer :
 - Cœur Rust partagé (`src-tauri/src/core/`, **aucune dépendance Tauri**) : vault local, lecture/écriture atomique, création, suppression vers la Corbeille, rendu Markdown `comrak` + `[[wiki-links]]`, préférences strictes et index de recherche dérivé.
 - Deux enveloppes au-dessus du même cœur : **Tauri v2 desktop** (`src-tauri/src/lib.rs`, `desktop` feature) et **serveur HTTP `axum`** (`src-tauri/src/bin/server.rs`, `--no-default-features`, utilisé par Docker local et NAS).
 - Frontend Vite + CodeMirror 6 unique (`src/`), transporteur dual (`src/js/transport.js`), **4 modes** : `edit` (texte brut, `Ctrl+1`), `live` (Live Preview façon VS Code : le bloc sous le curseur en source, le reste rendu par bloc, `Ctrl+2`), `split` (edit-preview côte à côte avec sync scroll/sélection, `Ctrl+3`), `view` (lecture seule, `Ctrl+4`), barre de formatage + raccourcis (`Ctrl+B/I/`, `Maj+X`), continuation de listes, recherche `Ctrl+F`, autocomplétion `[[` sur les notes du vault, sauvegarde auto + `Ctrl+S`, contrôle de conflit, i18n FR (défaut) / EN.
-- **Desktop Windows v0.1.0 publié** : setup NSIS avec auto-update signé, dialogue FR/EN, sauvegarde dirty obligatoire et workflow Windows x64. Release https://github.com/lghio/lgo-sidian/releases/tag/v0.1.0 publiée par le run **51917392217** ; `setup.exe`, `.sig` et `latest.json` sont vérifiés. L’installation WebView2 réelle et le cycle de mise à jour avec une version ultérieure restent à tester. ⚠️ L'historique Git a été réécrit le 2026-12-26 (nettoyage de chemins personnels) : le tag `v0.1.0` pointe désormais sur `1a380e3` au lieu de `4e4e7bb`.
+- **Desktop Windows v0.2.0 publié** : setup NSIS avec auto-update signé, dialogue FR/EN, sauvegarde dirty obligatoire et workflow Windows x64. Release https://github.com/lghio/lgo-sidian/releases/tag/v0.2.0 publiée par le run **51927995381** (11m0s) ; `setup.exe`, `.sig` et `latest.json` vérifiés, signature du manifeste identique au `.sig`. Contenu v0.2.0 : CSP desktop + web, headers de sécurité nginx. L’installation WebView2 réelle et le cycle de mise à jour restent à tester.
 - **Explorateur du vault** dans le panel gauche : vue arborescente (dossiers pliables, état persisté) et vue « Récents » (20 dernières notes modifiées, date + heure) via onglets Fichiers/Récents ; le filtre s'applique aux deux vues.
 - **Split bar verticale accessible** entre sidebar et vue principale : Pointer Events, clavier, reset `Entrée`/double-clic, largeur 160..480 px (défaut 260 px), mobile 150 px et préférences par utilisateur/runtime.
 - **Recherche lexicale floue sans IA** dans titres/contenus : panneau `Ctrl/Cmd+K`, normalisation Unicode, distance OSA bornée, multi-mots classés, extraits sûrs et index SQLite FTS5 persistant hors vault. Ce n'est pas un RAG génératif.
@@ -246,10 +246,11 @@ $env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
 - ✅ Split bar accessible et préférences par utilisateur/runtime : souris/tactile/clavier, reset, cache local, JSON Tauri et fichiers serveur par empreinte de token
 - ✅ Live Preview robuste sur les notes à frontmatter YAML / tableaux / blocs de code (widgets multi-lignes via StateField, aucun `RangeError`) ; cache HTTP nginx maîtrisé (`no-cache` sur index.html, assets immutables)
 - ✅ Serveur HTTP `axum` + Docker local opérationnel sur **http://localhost:3038** (LAN `192.168.1.14:3038`, Tailscale `100.94.5.19:3038`), volumes séparés pour vault, préférences et index
-- ✅ Dépôt GitHub public : https://github.com/lghio/lgo-sidian (`main` @ `d30b038`, tag `v0.1.0` @ `1a380e3`), `.gitignore` vérifié, historique nettoyé de tout chemin personnel (audit sécurité 2026-12-26)
+- ✅ Dépôt GitHub public : https://github.com/lghio/lgo-sidian (`main` @ `f328996`, tag `v0.2.0`), `.gitignore` vérifié, historique nettoyé de tout chemin personnel (audit sécurité 2026-12-26)
 - ✅ Recherche lexicale floue desktop/HTTP : panneau dédié `Ctrl/Cmd+K`, FTS5 persistant hors vault, fautes/variantes et multi-mots classés, extraits sûrs FR/EN
 - ✅ Porte TNR locale : 66 tests JS réussis + 1 ignoré, 27 tests Rust lib et 6/6 tests serveur ; validation navigateur/WebView2 restante
-- ✅ Desktop `v0.1.0` publié : setup NSIS, `.sig` et `latest.json` vérifiés sur GitHub Releases ; installation WebView2 réelle et cycle de mise à jour avec une version ultérieure à tester
+- ✅ Desktop `v0.2.0` publié : setup NSIS, `.sig` et `latest.json` vérifiés sur GitHub Releases (run `51927995381`, signature manifeste = `.sig`) ; installation WebView2 réelle et cycle de mise à jour à tester
+- ✅ CSP configurée desktop (`tauri.conf.json`) et web (`nginx.conf`) : `default-src 'self'`, `script-src 'self'`, `style-src 'self' 'unsafe-inline'` (CodeMirror), headers `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` ; vérifiée sur Docker (`/`, `/assets/*`, `/api/*`)
 
 ## Next steps
 
@@ -257,4 +258,4 @@ $env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
 2. Valider dans le navigateur et WebView2 : recherche `Ctrl/Cmd+K`, pertinence/surlignage, ouverture des notes, split bar tactile, persistance après rechargement et changement de token.
 3. Tester l'UI depuis Android (`http://192.168.1.14:3038` en Wi-Fi ou `http://100.94.5.19:3038` via Tailscale) et ajuster l'ergonomie tactile.
 4. V2 : listage des dossiers vides (l'arborescence est construite depuis les notes ; un dossier sans `.md` n'apparaît pas), backlinks, watcher `notify`, thème sombre, menu natif & à-propos.
-5. Installer le setup `v0.1.0` depuis https://github.com/lghio/lgo-sidian/releases/tag/v0.1.0, valider WebView2 puis publier une version ultérieure après approbation pour tester le cycle réel d’auto-update.
+5. Installer le setup `v0.2.0` depuis https://github.com/lghio/lgo-sidian/releases/tag/v0.2.0, valider WebView2 puis publier une version ultérieure après approbation pour tester le cycle réel d’auto-update.
