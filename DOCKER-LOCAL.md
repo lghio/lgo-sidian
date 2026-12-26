@@ -28,7 +28,7 @@ Application : **http://localhost:3038** (port configurable via `LGO_SIDIAN_PORT`
 
 Le vault est `./vault` à la racine du projet par défaut (monté en `/app/vault` dans le conteneur). Ce dossier est exclu de Git et de `.dockerignore` : un rebuild ne le touche jamais.
 
-### Utiliser un dossier existant sur le disque D: ou E:
+### Utiliser un dossier existant sur un autre disque
 
 Le chemin hôte est configurable via `LGO_SIDIAN_HOST_VAULT` dans `.env` (copier `.env.example` vers `.env`) :
 
