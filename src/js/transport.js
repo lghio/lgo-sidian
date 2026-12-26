@@ -106,6 +106,20 @@ export async function searchNotes(query, limit = 50, expectedRoot) {
     : request('POST', '/api/search', { query, limit });
 }
 
+export async function listBookmarks(expectedRoot) {
+  const data = IS_TAURI
+    ? await invoke('list_bookmarks_cmd', { expectedRoot })
+    : await request('GET', '/api/bookmarks');
+  return data?.bookmarks ?? [];
+}
+
+export async function toggleBookmark(relativePath, expectedRoot) {
+  const data = IS_TAURI
+    ? await invoke('toggle_bookmark_cmd', { relativePath, expectedRoot })
+    : await request('POST', '/api/bookmarks/toggle', { relativePath });
+  return data?.bookmarks ?? [];
+}
+
 export async function reindexVault(expectedRoot) {
   return IS_TAURI
     ? invoke('reindex_vault_cmd', { expectedRoot })

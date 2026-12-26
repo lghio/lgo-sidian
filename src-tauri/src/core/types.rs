@@ -30,3 +30,9 @@ pub struct AppInfo {
     pub version: String,
     pub default_vault: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkList {
+    pub bookmarks: Vec<String>,
+}

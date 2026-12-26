@@ -11,6 +11,16 @@ export const MESSAGES = {
   filterNotes: ['Filtrer les notes…', 'Filter notes…'],
   viewFiles: ['Fichiers', 'Files'],
   viewRecent: ['Récents', 'Recent'],
+  viewFilesTooltip: ['Explorateur de fichiers', 'File explorer'],
+  viewRecentTooltip: ['Fichiers récents', 'Recent files'],
+  viewBookmarksTooltip: ['Bookmarks', 'Bookmarks'],
+  vaultViewsLabel: ['Vues du vault', 'Vault views'],
+  bookmarkAdd: ['Ajouter aux favoris', 'Add bookmark'],
+  bookmarkRemove: ['Retirer des favoris', 'Remove bookmark'],
+  bookmarksEmpty: [
+    'Aucun favori. Survolez une note et cliquez sur l’icône marque-page pour en ajouter.',
+    'No bookmarks yet. Hover a note and click the bookmark icon to add one.'
+  ],
   newNote: ['Nouvelle note', 'New note'],
   newNoteTitle: ['Nouvelle note', 'New note'],
   noteTitleLabel: ['Titre', 'Title'],

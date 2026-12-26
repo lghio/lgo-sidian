@@ -93,6 +93,7 @@ pub fn is_ignored_name(name: &str) -> bool {
         ".git"
             | ".obsidian"
             | ".trash"
+            | ".lgo-sidian"
             | "node_modules"
             | "target"
             | ".vscode"

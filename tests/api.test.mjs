@@ -60,3 +60,30 @@ test('HTTP API TNR: health, CRUD, atomic conflict, render and trash deletion', {
   const gone = await api('GET', `/api/notes/${encodeURIComponent(rel)}`);
   assert.equal(gone.status, 404);
 });
+
+test('HTTP API TNR: bookmarks list, toggle and cleanup on delete', {
+  skip: !BASE ? 'Set LGO_SIDIAN_TEST_URL=http://localhost:3038 to run the Docker API TNR' : false,
+}, async () => {
+  const title = `TNR_BM_${Date.now()}`;
+  const created = await api('POST', '/api/notes', { title, folder: null });
+  assert.equal(created.status, 201);
+  const rel = created.data.relativePath;
+
+  const toggled = await api('POST', '/api/bookmarks/toggle', { relativePath: rel });
+  assert.equal(toggled.status, 200);
+  assert.ok(toggled.data.bookmarks.some((p) => p.toLowerCase() === rel.toLowerCase()));
+
+  const listed = await api('GET', '/api/bookmarks');
+  assert.equal(listed.status, 200);
+  assert.ok(listed.data.bookmarks.some((p) => p.toLowerCase() === rel.toLowerCase()));
+
+  const missing = await api('POST', '/api/bookmarks/toggle', { relativePath: 'Inexistante.md' });
+  assert.equal(missing.status, 404);
+
+  // La suppression retire aussi le favori (cleanup backend).
+  const deleted = await api('DELETE', `/api/notes/${encodeURIComponent(rel)}`);
+  assert.equal(deleted.status, 204);
+  const afterDelete = await api('GET', '/api/bookmarks');
+  assert.equal(afterDelete.status, 200);
+  assert.ok(!afterDelete.data.bookmarks.some((p) => p.toLowerCase() === rel.toLowerCase()));
+});

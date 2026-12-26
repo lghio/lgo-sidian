@@ -10,13 +10,16 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use lgo_sidian_lib::core::note::{create_note, delete_note, read_note, save_note};
+use lgo_sidian_lib::core::bookmarks::{
+    delete_note_and_bookmark, load_bookmarks, toggle_bookmark,
+};
+use lgo_sidian_lib::core::note::{create_note, read_note, save_note};
 use lgo_sidian_lib::core::preferences::{
     ensure_config_dir, load_preferences, save_preferences, PreferenceIdentity, Preferences,
 };
 use lgo_sidian_lib::core::render::render_markdown;
 use lgo_sidian_lib::core::search::SearchIndex;
-use lgo_sidian_lib::core::types::{AppInfo, NoteContent, VaultInfo};
+use lgo_sidian_lib::core::types::{AppInfo, BookmarkList, NoteContent, VaultInfo};
 use lgo_sidian_lib::core::vault::{display_path, list_notes, validate_root};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -291,11 +294,34 @@ async fn remove_note(
     State(st): State<Arc<ServerState>>,
     Path(relative_path): Path<String>,
 ) -> Response {
-    match delete_note(&st.root, &relative_path) {
+    match delete_note_and_bookmark(&st.root, &relative_path) {
         Ok(()) => {
             update_search_delete(&st, &relative_path);
             StatusCode::NO_CONTENT.into_response()
         }
+        Err(e) => api_error(e),
+    }
+}
+
+async fn get_bookmarks(State(st): State<Arc<ServerState>>) -> Response {
+    match load_bookmarks(&st.root) {
+        Ok(bookmarks) => Json(BookmarkList { bookmarks }).into_response(),
+        Err(e) => api_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct BookmarkToggleBody {
+    #[serde(rename = "relativePath")]
+    relative_path: String,
+}
+
+async fn post_bookmark_toggle(
+    State(st): State<Arc<ServerState>>,
+    Json(body): Json<BookmarkToggleBody>,
+) -> Response {
+    match toggle_bookmark(&st.root, &body.relative_path) {
+        Ok(bookmarks) => Json(BookmarkList { bookmarks }).into_response(),
         Err(e) => api_error(e),
     }
 }
@@ -389,6 +415,8 @@ fn build_app(st: Arc<ServerState>) -> Router {
             "/api/notes/{*path}",
             get(get_note).put(put_note).delete(remove_note),
         )
+        .route("/api/bookmarks", get(get_bookmarks))
+        .route("/api/bookmarks/toggle", post(post_bookmark_toggle))
         .route("/api/render", post(render))
         .route("/api/search", post(search))
         .route("/api/reindex", post(reindex))

@@ -80,19 +80,39 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .sidebar-head { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--border); }
 .sidebar-head input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); }
 .note-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; }
-/* Onglets Fichiers / Récents */
-.sidebar-tabs { display: flex; gap: 6px; padding: 8px 10px 4px; }
-.sidebar-tab {
-  flex: 1; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--bg); color: var(--text); cursor: pointer; font-size: 12.5px;
+/* Toolbar de vues type Obsidian : 3 icônes + tooltips (title natif) */
+.workspace-tabs { display: flex; align-items: center; padding: 6px 10px 4px; border-bottom: 1px solid var(--border); }
+.workspace-tab-header-container { display: flex; align-items: center; gap: 2px; }
+.view-tool {
+  display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: var(--radius); background: transparent; color: var(--text-muted); cursor: pointer;
 }
-.sidebar-tab:hover { background: var(--bg-alt); }
-.sidebar-tab[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.view-tool:hover { background: #e3e7f2; color: var(--text); }
+.view-tool[aria-pressed="true"] { background: #dfe3f0; color: var(--accent); }
+.view-tool svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.view-tool[aria-pressed="true"] svg.bookmark-icon { fill: currentColor; }
+.note-list li { position: relative; }
 .note-item {
-  display: block; width: 100%; text-align: left; padding: 8px 10px; margin-bottom: 2px;
+  display: block; width: 100%; text-align: left; padding: 8px 34px 8px 10px; margin-bottom: 2px;
   border: 0; border-radius: var(--radius); background: transparent; color: var(--text); cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* Favori : icône bookmark au survol de chaque note */
+.note-bookmark {
+  position: absolute; top: 4px; right: 4px; display: grid; place-items: center;
+  width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--radius);
+  background: transparent; color: var(--text-muted); cursor: pointer; opacity: 0;
+}
+.note-list li:hover .note-bookmark,
+.note-bookmark:focus-visible,
+.note-bookmark[aria-pressed="true"] { opacity: 1; }
+.note-bookmark:hover { background: #dfe3f0; color: var(--accent); }
+.note-bookmark[aria-pressed="true"] { color: var(--accent); }
+.note-bookmark svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.note-bookmark[aria-pressed="true"] svg { fill: currentColor; }
+.note-item[aria-current="true"] ~ .note-bookmark { color: var(--accent-text); }
+.note-item[aria-current="true"] ~ .note-bookmark:hover { background: rgba(255, 255, 255, 0.25); color: var(--accent-text); }
+.note-list-empty { padding: 12px 10px; font-size: 12.5px; color: var(--text-muted); line-height: 1.5; }
 .note-item:hover { background: #e3e7f2; }
 .note-item[aria-current="true"] { background: var(--accent); color: var(--accent-text); }
 .note-item .note-sub { display: block; font-size: 11px; opacity: 0.75; }

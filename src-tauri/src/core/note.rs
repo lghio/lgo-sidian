@@ -13,7 +13,7 @@ pub fn modified_at(path: &Path) -> Result<String, String> {
     Ok(dt.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 
-fn is_safe_relative(rel: &str) -> bool {
+pub(crate) fn is_safe_relative(rel: &str) -> bool {
     if rel.trim().is_empty() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
         return false;
     }

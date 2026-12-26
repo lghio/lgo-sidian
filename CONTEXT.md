@@ -6,17 +6,17 @@ A **local-first** Markdown knowledge base intended to **replace Obsidian**. Note
 
 The UI is available in French (default) and English via the language selector (`src/js/i18n.js` + `messages.js` + `data-i18n*`). Repository: **https://github.com/lghio/lgo-sidian** (public).
 
-**Current status (v0.2.0)** : le socle est **implémenté et déployé sur Docker local** ; les TNR automatisées passent, la validation fonctionnelle navigateur/WebView2 reste à effectuer :
+**Current status (v0.2.3, en préparation)** : le socle est **implémenté et déployé sur Docker local** ; les TNR automatisées passent, la validation fonctionnelle navigateur/WebView2 reste à effectuer :
 - Cœur Rust partagé (`src-tauri/src/core/`, **aucune dépendance Tauri**) : vault local, lecture/écriture atomique, création, suppression vers la Corbeille, rendu Markdown `comrak` + `[[wiki-links]]`, préférences strictes et index de recherche dérivé.
-- Deux enveloppes au-dessus du même cœur : **Tauri v2 desktop** (`src-tauri/src/lib.rs`, `desktop` feature) et **serveur HTTP `axum`** (`src-tauri/src/bin/server.rs`, `--no-default-features`, utilisé par Docker local et NAS).
+- Deux enveloppes au-dessus du même cœur : **Tauri v2 desktop** (`src-tauri/src/lib.rs`, feature `desktop` par défaut) et **serveur HTTP `axum`** (`src-tauri/src/bin/server.rs`, feature `server`, `--no-default-features --features server`, utilisé par Docker local et NAS). Les deux binaires sont séparés par des **features Cargo exclusives** (`required-features`) pour que `tauri build` n'embarque que `lgo-sidian.exe`.
 - Frontend Vite + CodeMirror 6 unique (`src/`), transporteur dual (`src/js/transport.js`), **4 modes** : `edit` (texte brut, `Ctrl+1`), `live` (Live Preview façon VS Code : le bloc sous le curseur en source, le reste rendu par bloc, `Ctrl+2`), `split` (edit-preview côte à côte avec sync scroll/sélection, `Ctrl+3`), `view` (lecture seule, `Ctrl+4`), barre de formatage + raccourcis (`Ctrl+B/I/`, `Maj+X`), continuation de listes, recherche `Ctrl+F`, autocomplétion `[[` sur les notes du vault, sauvegarde auto + `Ctrl+S`, contrôle de conflit, i18n FR (défaut) / EN.
-- **Desktop Windows v0.2.0 publié** : setup NSIS avec auto-update signé, dialogue FR/EN, sauvegarde dirty obligatoire et workflow Windows x64. Release https://github.com/lghio/lgo-sidian/releases/tag/v0.2.0 publiée par le run **51927995381** (11m0s) ; `setup.exe`, `.sig` et `latest.json` vérifiés, signature du manifeste identique au `.sig`. Contenu v0.2.0 : CSP desktop + web, headers de sécurité nginx. L’installation WebView2 réelle et le cycle de mise à jour restent à tester.
-- **Explorateur du vault** dans le panel gauche : vue arborescente (dossiers pliables, état persisté) et vue « Récents » (20 dernières notes modifiées, date + heure) via onglets Fichiers/Récents ; le filtre s'applique aux deux vues.
+- **Desktop Windows v0.2.1 publié** : setup NSIS avec auto-update signé, dialogue FR/EN, sauvegarde dirty obligatoire et workflow Windows x64. Release https://github.com/lghio/lgo-sidian/releases/tag/v0.2.1 publiée par le run **51933925750** `success` (6m52s) ; artefacts `LGO.Sidian_0.2.1_x64-setup.exe` (4.6 Mo compressé), `.sig` et `latest.json`. Contenu v0.2.1 : correctif build (l'installeur embarquait le binaire serveur au lieu du desktop — fix `required-features`), CSP desktop `'unsafe-inline'` sur `script-src` (IPC Tauri), bind serveur `[IP_ADDRESS]:8000`. ⚠️ v0.2.0 était **cassée** (mauvais binaire embarqué) : ne pas l'utiliser. L’installation WebView2 réelle et le cycle de mise à jour restent à tester.
+- **Explorateur du vault** dans le panel gauche : toolbar de 3 icônes avec tooltips (type Obsidian `workspace-tab-header-container`) — **Explorateur de fichiers** (arborescence, dossiers pliables, état persisté), **Fichiers récents** (20 dernières notes modifiées, date + heure) et **Bookmarks** (favoris du vault) ; le filtre s'applique aux trois vues. Favori basculé par une icône marque-page au survol de chaque note ; persistance dans `<vault>/.lgo-sidian/bookmarks.json` (synchronisé avec le vault, dossier ignoré par l'explorateur), cleanup automatique à la suppression d'une note.
 - **Split bar verticale accessible** entre sidebar et vue principale : Pointer Events, clavier, reset `Entrée`/double-clic, largeur 160..480 px (défaut 260 px), mobile 150 px et préférences par utilisateur/runtime.
 - **Recherche lexicale floue sans IA** dans titres/contenus : panneau `Ctrl/Cmd+K`, normalisation Unicode, distance OSA bornée, multi-mots classés, extraits sûrs et index SQLite FTS5 persistant hors vault. Ce n'est pas un RAG génératif.
 - Déploiement **Docker local opérationnel** sur **http://localhost:3038** (`.\rebuild_local_docker.ps1`), volumes séparés pour le vault, les préférences (`/app/config`) et l'index (`/app/index`), sans Syncthing : accessible depuis Android via `http://192.168.1.14:3038` (Wi-Fi) ou `http://100.94.5.19:3038` (Tailscale).
 - Dépôt publié sur **https://github.com/lghio/lgo-sidian** (branche `main`, commit initial `44096da`).
-- Dernière TNR exécutée le 2026-12-26 : build Vite, **66 tests JS réussis + 1 test HTTP ignoré** (faute de `LGO_SIDIAN_TEST_URL`), **27 tests Rust lib**, puis **6/6 tests du binaire serveur**. `cargo check --all-targets`, le build signé local et la TNR du run Windows **51917392217** sont validés. La release `v0.1.0` est publiée ; l’installation réelle et le cycle de mise à jour restent à tester.
+- Dernière TNR exécutée le 2026-12-26 : build Vite, **71 tests JS réussis + 2 tests HTTP** (73/73 avec fixture Docker isolée, `LGO_SIDIAN_TEST_URL`), **33 tests Rust lib**, puis **6/6 tests du binaire serveur** (avec `--features server`). `cargo check --all-targets` validé. Releases `v0.2.0` (run `51927995381`) et `v0.2.1` (run `51933925750`) publiées ; v0.2.2 (fix updater borné à 15 s) commitée ; l’installation réelle et le cycle de mise à jour restent à tester.
 
 ## Stack
 
@@ -86,14 +86,15 @@ lgo-sidian/
 │       ├── i18n.js / messages.js      # FR (défaut) / EN
 │       ├── modes.js / utils.js        # Modes edit/live/split/view, toasts, liens, dates
 │       ├── sidebar.js                 # Split bar verticale accessible, clamp pur et persistance
-│       └── search.js                  # Panneau Ctrl/Cmd+K, debounce et extraits text/mark sans HTML injecté
+│       ├── search.js                  # Panneau Ctrl/Cmd+K, debounce et extraits text/mark sans HTML injecté
+│       └── bookmarks.js               # Helpers purs favoris : normalisation, toggle, filtrage (testés TNR)
 ├── src-tauri/
-│   ├── Cargo.toml / Cargo.lock        # Deux bins : lgo-sidian (desktop), lgo-sidian-server (HTTP)
+│   ├── Cargo.toml / Cargo.lock        # Deux bins séparés par features : lgo-sidian (desktop, défaut), lgo-sidian-server (feature server)
 │   ├── build.rs / tauri.conf.json / capabilities/default.json
 │   ├── icons/                         # 32x32.png, 128x128.png, 128x128@2x.png, icon.ico
 │   └── src/
 │       ├── main.rs / lib.rs           # Entrée desktop + commandes Tauri (feature desktop)
-│       ├── core.rs / core/{types,vault,note,preferences,search,render}.rs  # Cœur Rust partagé
+│       ├── core.rs / core/{types,vault,note,preferences,search,render,bookmarks}.rs  # Cœur Rust partagé
 │       ├── bin/server.rs              # Serveur axum (/api/*) pour Docker / NAS
 │       └── logger.rs                  # Événements server://log
 ├── Dockerfile                         # Image Rust multi-stage -> lgo-sidian-server
@@ -126,14 +127,15 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - **Validation stricte côté Rust** : chemins relatifs au vault, taille de note et noms de fichiers validés dans le backend ; ne jamais faire confiance au frontend. `canonicalize_target` résout les ancêtres existants avant d'ajouter un suffixe inexistant, évitant les chemins absolus invalides et les créations précoces dans le vault sur les alias Windows.
 - **Secrets** : jamais lire ou afficher `.env`, `TAURI_SIGNING_PRIVATE_KEY` ou `*.key` ; jamais transmettre le contenu de vaults personnelles en dehors de fixtures isolées.
 - **Hygiène des chemins personnels** (établie le 2026-12-26 après audit) : ne jamais committer de chemins absolus utilisateur (`C:\Users\<prénom>\...`), de noms de dossiers personnels ou de lettres de lecteurs dans la documentation. Utiliser des exemples génériques (`D:\mon_vault`, `C:\Users\<toi>\...`). Si des données sensibles sont déjà dans l'historique, utiliser `git filter-repo --replace-text` suivi d'un force-push.
-- **CSP (Content Security Policy)** (ajoutée le 2026-12-26) : `tauri.conf.json` → `app.security.csp` pour le desktop, `frontend/nginx.conf` → en-tête `Content-Security-Policy` pour le web/Docker. Politique : `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: vault-asset:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'`. `'unsafe-inline'` sur `style-src` est requis par CodeMirror 6 (injection de styles inline au runtime) ; ne jamais l'ajouter sur `script-src`. L'updater Tauri tourne côté Rust : pas besoin d'autoriser GitHub dans `connect-src`. En dev, Tauri autorise automatiquement `devUrl` (`http://localhost:1420`). En-têtes additionnels nginx : `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
+- **CSP (Content Security Policy)** (ajoutée le 2026-12-26, ajustée en v0.2.1) : `tauri.conf.json` → `app.security.csp` pour le desktop, `frontend/nginx.conf` → en-tête `Content-Security-Policy` pour le web/Docker. Policy commune : `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: vault-asset:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'`. Différence **script-src** : desktop = `'self' 'unsafe-inline'` (obligatoire : Tauri v2 injecte des scripts inline pour son pont IPC `window.__TAURI_INTERNALS__` ; sans cela l'app desktop ne démarre plus), web = `'self'` strict (pas d'IPC, fetch same-origin uniquement). `'unsafe-inline'` sur `style-src` est requis par CodeMirror 6. L'updater Tauri tourne côté Rust : pas besoin d'autoriser GitHub dans `connect-src`. En dev, Tauri autorise automatiquement `devUrl` (`http://localhost:1420`). En-têtes additionnels nginx : `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. Piège nginx : un `add_header` dans un bloc `location` bloque l'héritage des en-têtes du bloc `server` — répéter explicitement ou utiliser `expires`.
+- **Features Cargo exclusives desktop/serveur** (établie en v0.2.1 après bug de packaging) : le binaire `lgo-sidian` (desktop) porte `required-features = ["desktop"]` (défaut) et `lgo-sidian-server` porte `required-features = ["server"]` (feature `server = []`, hors défaut). Sans cela, `cargo build --release` compilait les deux binaires et `tauri build` embarquait `lgo-sidian-server.exe` dans le NSIS au lieu de l'app desktop — l'installeur v0.2.0 était inutilisable. Conséquence : toute commande cargo ciblant le serveur doit passer `--features server` (build Docker, tests CI, tests locaux). Ne jamais retirer ces `required-features`.
 
 ### Desktop signé & sauvegarde avant navigation/update
 - **Updater non bloquant et desktop-only** : `src/js/updater.js` utilise des imports Tauri dynamiques, affiche version/notes FR/EN et propose Plus tard / Installer. Le web n'exécute aucun appel updater ; une erreur réseau au démarrage est capturée. Le bouton manuel expose recherche / aucune mise à jour / erreur uniquement dans Tauri.
 - **Dirty jamais téléchargé** : avant `downloadAndInstall`, `ensureNoteSaved` appelle le `saveCurrent` existant et exige un retour `true` puis `dirty === false`. Sous Windows, le processus se termine pendant l'installation et NSIS le redémarre avec `/R` ; `relaunch()` est réservé aux autres plateformes.
 - **Changement de note sans perte** : `selectNoteSafely` sauvegarde avant et après `readNote`, revérifie `selectToken` et `dirty`, puis applique la note dans le même tour JS. `vaultTreeOpen` utilise un parsing JSON avec repli sûr.
 - **Opérations de vault invalidées** : `vaultEpoch`, `rootPath` et `selectToken` invalident les lectures/sauvegardes en vol. Les commandes Tauri exigent `expectedRoot` ; `with_root` conserve le verrou pendant l'opération et `replace_root` change racine+index atomiquement. La réindexation construit un nouveau handle et `install_search_if_root` refuse toute installation obsolète dans le même verrou. Une transition annulée restaure l'ancien vault avant de reprendre l'autosave.
-- **Release `v0.1.0` vérifiée** : run **51917392217** `success`. La signature du manifeste correspond au `.sig` ; les téléchargements manuel et via l’URL API d’update ont le SHA-256 GitHub `f587cd879408cf6e1563810854d3cd6a6756119341a2404c5424593e70a31aa1`. ⚠️ Historique réécrit le 2026-12-26 : le tag pointe désormais sur `1a380e3f9634a2cd8f83698fcc0881e1e2bda2d0`.
+- **Releases vérifiées** : `v0.1.0` (run `51917392217`, SHA-256 setup `f587cd879408cf6e1563810854d3cd6a6756119341a2404c5424593e70a31aa1` ; tag réécrit sur `1a380e3` après nettoyage d'historique), `v0.2.0` (run `51927995381` — ⚠️ installeur défectueux, mauvais binaire), `v0.2.1` (run `51933925750` `success` 6m52s, setup 4.6 Mo, `.sig` + `latest.json` publiés). Pour toute nouvelle release : vérifier que le setup embarqué est bien l'app desktop (taille NSIS compressée ~4-5 Mo, et présence de `lgo-sidian.exe` ~18 Mo dans le dossier d'installation, pas seulement `lgo-sidian-server.exe` ~6-7 Mo).
 
 ### Règles CodeMirror 6 & performance frontend (établies cette session)
 - **Un ViewPlugin ne doit JAMAIS produire de `Decoration.replace` franchissant un saut de ligne** : `@codemirror/view` lève `RangeError` (« Decorations that replace line breaks may not be specified via plugins ») et corrompt l'éditeur. Les widgets multi-lignes (frontmatter, blocs de code, tableaux) proviennent du **StateField `livePreviewBlockField`** (`livePreview.js`), exposé par `EditorView.decorations.from(field)` ; le `livePreviewPlugin` ne fournit que des décorations intra-ligne (titres, gras, listes, cases). Test de régression dans `tests/livePreview.test.mjs`.
@@ -153,7 +155,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - Contrat dual **Tauri `invoke`** / **HTTP `/api/*`** via `src/js/transport.js`, arguments `camelCase` côté JS → `snake_case` côté Rust (`serde` `camelCase` sur les structures), réponses typées `Result<T, String>`.
 - Toute logique métier réside dans `src-tauri/src/core/` **sans import Tauri**, afin d'être partagée par les deux enveloppes.
 - Version synchronisée dans 3 fichiers : `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`.
-- Porte TNR (`npm test` = `npm run test:tnr`) : `npm run build` + `npm run test:js` + `cargo test --manifest-path src-tauri/Cargo.toml --lib`, complétée par `cargo test --manifest-path src-tauri/Cargo.toml --bin lgo-sidian-server`. Les tests `tests/api.test.mjs` créent/modifient/suppriment des notes : ne les exécuter que contre une fixture isolée via `LGO_SIDIAN_TEST_URL`, jamais contre le vault personnel. Le workflow `.github/workflows/release.yml` réutilise ces portes avant le build/publish Windows x64 signé.
+- Porte TNR (`npm test` = `npm run test:tnr`) : `npm run build` + `npm run test:js` + `cargo test --manifest-path src-tauri/Cargo.toml --lib`, complétée par `cargo test --manifest-path src-tauri/Cargo.toml --features server --bin lgo-sidian-server`. Les tests `tests/api.test.mjs` créent/modifient/suppriment des notes : ne les exécuter que contre une fixture isolée via `LGO_SIDIAN_TEST_URL`, jamais contre le vault personnel. Le workflow `.github/workflows/release.yml` réutilise ces portes avant le build/publish Windows x64 signé.
 - **Verrou de publication** : après la TNR, demander si l'utilisateur veut pousser et choisir patch/mineure/majeure. Aucun commit/push/bump/tag/release sans approbation explicite ; une seconde confirmation est requise pour le tag et les artefacts. Le TNR PASS ne vaut pas autorisation.
 - `CHANGELOG.md` reste le journal technique développeur ; les notes utilisateur bilingues (`src/js/whatsNew.js`) seront ajoutées avec le menu/à-propos.
 - Après chaque session de modifications importantes, lancer le skill `update-context` pour synchroniser `CONTEXT.md` et `CHANGELOG.md`.
@@ -177,6 +179,8 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | Save global preferences | `save_preferences_cmd({ preferences: { sidebarWidth } })` → `Preferences` ; entier 160..480, champs inconnus refusés, écriture atomique |
 | Recherche lexicale floue | `search_notes_cmd({ query, limit? })` → `SearchResponse` ; FTS5 + distance OSA, extraits structurés |
 | Reconstruire l’index | `reindex_vault_cmd()` → `ReindexStatus` |
+| Lister les favoris | `list_bookmarks_cmd({ expectedRoot })` → `BookmarkList { bookmarks }` |
+| Basculer un favori | `toggle_bookmark_cmd({ relativePath, expectedRoot })` → `BookmarkList` ; note `.md` existante requise |
 | *(V2)* Backlinks/watcher/menu natif/updater | `get_backlinks`, `vault://event`, `menu://action`, `get_latest_release_info` |
 
 Les commandes Tauri dépendant du vault (`list_notes_cmd`, `read_note_cmd`, `create_note_cmd`, `save_note_cmd`, `delete_note_cmd`, `search_notes_cmd`, `reindex_vault_cmd`) acceptent `expectedRoot` optionnel. Une racine différente renvoie `VAULT_CHANGED` ; `with_root` verrouille en outre la racine pendant l'opération.
@@ -197,6 +201,8 @@ Les commandes Tauri dépendant du vault (`list_notes_cmd`, `read_note_cmd`, `cre
 | `PUT /api/preferences` | `save_preferences_cmd` | `{ sidebarWidth }` strict (160..480) → Preferences ; écriture atomique `<64hex>.json` |
 | `POST /api/search` | `search_notes_cmd` | `{ query, limit? }` → résultats classés + segments `{ text, match }`, jamais de HTML à injecter |
 | `POST /api/reindex` | `reindex_vault_cmd` | `{ notesIndexed, indexedAt }` ; reconstruction manuelle |
+| `GET /api/bookmarks` | `list_bookmarks_cmd` | `{ bookmarks: string[] }` ; `<vault>/.lgo-sidian/bookmarks.json`, liste vide si absent/corrompu |
+| `POST /api/bookmarks/toggle` | `toggle_bookmark_cmd` | `{ relativePath }` → `{ bookmarks }` à jour ; `404` si note inexistante |
 
 Tokens : `Authorization: Bearer <token>` exigé sur `/api/*` hors `/api/health` quand `LGO_SIDIAN_TOKEN` et/ou `LGO_SIDIAN_TOKENS` est défini. La seconde variable est une liste virgule de tokens **distincts à haute entropie** ; les deux variables forment une union. Seul leur SHA-256 est conservé dans `ServerState`, puis transmis aux handlers comme identité dans les extensions de requête. L'ancien token global demeure une identité **PARTAGÉE** et ne doit pas servir à plusieurs personnes. Côté web, le token est saisi dans « Token serveur » (localStorage `serverToken`).
 
@@ -219,7 +225,7 @@ npm test
 # JS tests only / Rust backend only
 npm run test:js
 npm run test:rust
-cargo test --manifest-path src-tauri/Cargo.toml --bin lgo-sidian-server
+cargo test --manifest-path src-tauri/Cargo.toml --features server --bin lgo-sidian-server
 cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 
 # Build Windows NSIS local ; artefacts updater signés si la clé privée est fournie hors du dépôt
@@ -246,11 +252,13 @@ $env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
 - ✅ Split bar accessible et préférences par utilisateur/runtime : souris/tactile/clavier, reset, cache local, JSON Tauri et fichiers serveur par empreinte de token
 - ✅ Live Preview robuste sur les notes à frontmatter YAML / tableaux / blocs de code (widgets multi-lignes via StateField, aucun `RangeError`) ; cache HTTP nginx maîtrisé (`no-cache` sur index.html, assets immutables)
 - ✅ Serveur HTTP `axum` + Docker local opérationnel sur **http://localhost:3038** (LAN `192.168.1.14:3038`, Tailscale `100.94.5.19:3038`), volumes séparés pour vault, préférences et index
-- ✅ Dépôt GitHub public : https://github.com/lghio/lgo-sidian (`main` @ `f328996`, tag `v0.2.0`), `.gitignore` vérifié, historique nettoyé de tout chemin personnel (audit sécurité 2026-12-26)
+- ✅ Dépôt GitHub public : https://github.com/lghio/lgo-sidian (`main` @ `26ffcdd`, tag `v0.2.1`), `.gitignore` vérifié, historique nettoyé de tout chemin personnel (audit sécurité 2026-12-26)
 - ✅ Recherche lexicale floue desktop/HTTP : panneau dédié `Ctrl/Cmd+K`, FTS5 persistant hors vault, fautes/variantes et multi-mots classés, extraits sûrs FR/EN
 - ✅ Porte TNR locale : 66 tests JS réussis + 1 ignoré, 27 tests Rust lib et 6/6 tests serveur ; validation navigateur/WebView2 restante
-- ✅ Desktop `v0.2.0` publié : setup NSIS, `.sig` et `latest.json` vérifiés sur GitHub Releases (run `51927995381`, signature manifeste = `.sig`) ; installation WebView2 réelle et cycle de mise à jour à tester
-- ✅ CSP configurée desktop (`tauri.conf.json`) et web (`nginx.conf`) : `default-src 'self'`, `script-src 'self'`, `style-src 'self' 'unsafe-inline'` (CodeMirror), headers `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` ; vérifiée sur Docker (`/`, `/assets/*`, `/api/*`)
+- ✅ Desktop `v0.2.1` publié : setup NSIS, `.sig` et `latest.json` sur GitHub Releases (run `51933925750`) ; correctif packaging `required-features` vérifié en local (build desktop = `lgo-sidian.exe` seul) ; installation WebView2 réelle et cycle de mise à jour à tester
+- ✅ CSP configurée desktop (`tauri.conf.json`, `script-src 'self' 'unsafe-inline'` pour l'IPC Tauri) et web (`nginx.conf`, `script-src 'self'` strict) : `default-src 'self'`, `style-src 'self' 'unsafe-inline'` (CodeMirror), headers `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` ; vérifiée sur Docker (`/`, `/assets/*`, `/api/*`)
+- ✅ Binaires desktop/serveur séparés par features Cargo (`desktop` défaut / `server`) : plus de risque d'embarquer le mauvais binaire dans le NSIS
+- ✅ Toolbar 3 vues + Bookmarks : icônes SVG avec tooltips i18n FR/EN dans la sidebar, favori au survol des notes, persistance `<vault>/.lgo-sidian/bookmarks.json` partagée desktop/HTTP (`GET /api/bookmarks`, `POST /api/bookmarks/toggle`), cleanup à la suppression ; 6 tests Rust + 4 tests JS + 2 tests HTTP validés sur fixture isolée (73/73 JS, 33/33 Rust lib, 6/6 serveur)
 
 ## Next steps
 
@@ -258,4 +266,4 @@ $env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
 2. Valider dans le navigateur et WebView2 : recherche `Ctrl/Cmd+K`, pertinence/surlignage, ouverture des notes, split bar tactile, persistance après rechargement et changement de token.
 3. Tester l'UI depuis Android (`http://192.168.1.14:3038` en Wi-Fi ou `http://100.94.5.19:3038` via Tailscale) et ajuster l'ergonomie tactile.
 4. V2 : listage des dossiers vides (l'arborescence est construite depuis les notes ; un dossier sans `.md` n'apparaît pas), backlinks, watcher `notify`, thème sombre, menu natif & à-propos.
-5. Installer le setup `v0.2.0` depuis https://github.com/lghio/lgo-sidian/releases/tag/v0.2.0, valider WebView2 puis publier une version ultérieure après approbation pour tester le cycle réel d’auto-update.
+5. Installer le setup `v0.2.1` depuis https://github.com/lghio/lgo-sidian/releases/tag/v0.2.1 (désinstaller v0.2.0 d'abord, cassée), vérifier la présence de `lgo-sidian.exe` (~18 Mo) dans `%LOCALAPPDATA%\LGO Sidian\`, valider WebView2 puis publier une version ultérieure après approbation pour tester le cycle réel d’auto-update.

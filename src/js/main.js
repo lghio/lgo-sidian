@@ -4,7 +4,11 @@ import {
   createDefaultVault, createNote, deleteNote, getAppInfo,
   listNotes, loadPreferences, openServerVault, openVault, readNote,
   renderMarkdown, saveNote, savePreferences, searchNotes, reindexVault,
+  listBookmarks, toggleBookmark,
 } from './transport.js';
+import {
+  normalizeBookmarkList, isBookmarked, bookmarkedNotes,
+} from './bookmarks.js';
 import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js';
 import { normalizeMode, nextMode } from './modes.js';
 import { createEditor } from './editor.js';
@@ -28,7 +32,10 @@ const state = {
   saveTimer: null,
   previewTimer: null,
   filter: '',
-  view: localStorage.getItem('sidebarView') === 'recent' ? 'recent' : 'files',
+  view: ['files', 'recent', 'bookmarks'].includes(localStorage.getItem('sidebarView'))
+    ? localStorage.getItem('sidebarView')
+    : 'files',
+  bookmarks: [],
 };
 
 const RECENT_LIMIT = 20;
@@ -167,7 +174,37 @@ function renderTreeFolder(folder, forceExpand) {
   return li;
 }
 
-function renderTreeItem(note) {
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// Icône marque-page construite par DOM (jamais de HTML injecté dans les listes).
+function bookmarkSvgNode() {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', 'm19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z');
+  svg.appendChild(path);
+  return svg;
+}
+
+function renderBookmarkButton(note) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'note-bookmark';
+  const active = isBookmarked(state.bookmarks, note.relativePath);
+  btn.setAttribute('aria-pressed', String(active));
+  btn.setAttribute('aria-label', t(active ? 'bookmarkRemove' : 'bookmarkAdd'));
+  btn.title = t(active ? 'bookmarkRemove' : 'bookmarkAdd');
+  btn.appendChild(bookmarkSvgNode());
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    void toggleBookmarkNote(note.relativePath);
+  });
+  return btn;
+}
+
+// Item de note commun aux 3 vues : bouton d'ouverture + favori au survol.
+function renderNoteItem(note, subText) {
   const li = document.createElement('li');
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -177,11 +214,41 @@ function renderTreeItem(note) {
   btn.textContent = note.name;
   const sub = document.createElement('span');
   sub.className = 'note-sub';
-  sub.textContent = formatDate(note.modifiedAt);
+  sub.textContent = subText;
   btn.appendChild(sub);
   btn.addEventListener('click', () => selectNote(note.relativePath));
-  li.appendChild(btn);
+  li.append(btn, renderBookmarkButton(note));
   return li;
+}
+
+function renderTreeItem(note) {
+  return renderNoteItem(note, formatDate(note.modifiedAt));
+}
+
+async function toggleBookmarkNote(relativePath) {
+  const epoch = state.vaultEpoch;
+  const rootPath = state.rootPath;
+  try {
+    const next = await toggleBookmark(relativePath, rootPath);
+    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    state.bookmarks = normalizeBookmarkList(next);
+    renderNoteList();
+  } catch (error) {
+    showToast(String(error));
+  }
+}
+
+async function loadBookmarksForVault() {
+  const epoch = state.vaultEpoch;
+  const rootPath = state.rootPath;
+  try {
+    const list = await listBookmarks(rootPath);
+    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    state.bookmarks = normalizeBookmarkList(list);
+    renderNoteList();
+  } catch {
+    // Favoris indisponibles : liste vide, non bloquant pour l'édition.
+  }
 }
 
 function renderNoteList() {
@@ -189,6 +256,7 @@ function renderNoteList() {
   const filterActive = Boolean(q);
   const visible = state.notes.filter((n) => !filterActive || n.relativePath.toLowerCase().includes(q));
   if (state.view === 'recent') renderRecentList(visible);
+  else if (state.view === 'bookmarks') renderBookmarkList(visible);
   else renderTreeList(visible, filterActive);
   $('deleteNoteBtn').disabled = state.vaultTransition || !state.current;
   $('newNoteBtn').disabled = state.vaultTransition || (!state.notes.length && !$('vaultName').textContent);
@@ -220,31 +288,37 @@ function renderRecentList(visible) {
   const sorted = [...visible].sort((a, b) =>
     (Date.parse(b.modifiedAt) || 0) - (Date.parse(a.modifiedAt) || 0));
   for (const note of sorted.slice(0, RECENT_LIMIT)) {
-    const li = document.createElement('li');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'note-item';
-    btn.title = note.relativePath;
-    btn.setAttribute('aria-current', String(state.current?.relativePath === note.relativePath));
-    btn.textContent = note.name;
-    const sub = document.createElement('span');
-    sub.className = 'note-sub';
     const dt = formatDateTime(note.modifiedAt);
-    sub.textContent = note.relativePath.includes('/')
+    const subText = note.relativePath.includes('/')
       ? `${note.relativePath.split('/').slice(0, -1).join('/')} · ${dt}`
       : dt;
-    btn.appendChild(sub);
-    btn.addEventListener('click', () => selectNote(note.relativePath));
-    li.appendChild(btn);
-    list.appendChild(li);
+    list.appendChild(renderNoteItem(note, subText));
+  }
+}
+
+// Vue « Bookmarks » : notes favorites du vault (fichier .lgo-sidian/bookmarks.json).
+function renderBookmarkList(visible) {
+  const list = $('noteList');
+  list.innerHTML = '';
+  const favorites = bookmarkedNotes(visible, state.bookmarks);
+  if (!favorites.length) {
+    const empty = document.createElement('li');
+    empty.className = 'note-list-empty';
+    empty.textContent = t('bookmarksEmpty');
+    list.appendChild(empty);
+    return;
+  }
+  for (const note of favorites) {
+    list.appendChild(renderNoteItem(note, note.relativePath));
   }
 }
 
 function applySidebarView(view) {
-  state.view = view === 'recent' ? 'recent' : 'files';
+  state.view = ['files', 'recent', 'bookmarks'].includes(view) ? view : 'files';
   localStorage.setItem('sidebarView', state.view);
   $('viewFilesBtn').setAttribute('aria-pressed', String(state.view === 'files'));
   $('viewRecentBtn').setAttribute('aria-pressed', String(state.view === 'recent'));
+  $('viewBookmarksBtn').setAttribute('aria-pressed', String(state.view === 'bookmarks'));
   renderNoteList();
 }
 
@@ -275,6 +349,7 @@ function setVault(info) {
   selectToken += 1;
   state.rootPath = info.rootPath;
   state.notes = info.notes;
+  state.bookmarks = [];
   state.current = null;
   state.dirty = false;
   localStorage.setItem('vaultPath', info.rootPath);
@@ -285,6 +360,7 @@ function setVault(info) {
   setStatus('noNote');
   showWelcome(false);
   renderNoteList();
+  void loadBookmarksForVault();
 }
 
 function schedulePreview() {
@@ -534,6 +610,8 @@ async function init() {
   });
   $('viewFilesBtn').addEventListener('click', () => applySidebarView('files'));
   $('viewRecentBtn').addEventListener('click', () => applySidebarView('recent'));
+  $('viewBookmarksBtn').addEventListener('click', () => applySidebarView('bookmarks'));
+  applySidebarView(state.view);
   $('newNoteBtn').addEventListener('click', () => {
     if (state.vaultTransition) return;
     const dialog = $('newNoteDialog');
@@ -580,6 +658,8 @@ async function init() {
     try {
       await deleteNote(rel, rootPath);
       if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+      // Le backend a déjà retiré la note du fichier de favoris.
+      state.bookmarks = state.bookmarks.filter((p) => p.toLowerCase() !== rel.toLowerCase());
       state.current = null;
       state.dirty = false;
       editor.setValue('');

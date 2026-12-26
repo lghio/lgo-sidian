@@ -12,14 +12,17 @@ mod desktop {
 
     use tauri::{AppHandle, Manager, State};
 
-    use crate::core::note::{create_note, delete_note, read_note, save_note};
+    use crate::core::bookmarks::{
+        delete_note_and_bookmark, load_bookmarks, toggle_bookmark,
+    };
+    use crate::core::note::{create_note, read_note, save_note};
     use crate::core::preferences::{
         load_preferences as load_preferences_file, save_preferences as save_preferences_file,
         Preferences,
     };
     use crate::core::render::render_markdown;
     use crate::core::search::{ReindexStatus, SearchIndex, SearchResponse};
-    use crate::core::types::{AppInfo, NoteContent, NoteMeta, VaultInfo};
+    use crate::core::types::{AppInfo, BookmarkList, NoteContent, NoteMeta, VaultInfo};
     use crate::core::vault::{
         default_vault_path, display_path, ensure_expected_root, list_notes, validate_root,
     };
@@ -185,11 +188,36 @@ mod desktop {
         state: State<AppState>,
     ) -> Result<(), String> {
         state.with_root(expected_root.as_deref(), |root| {
-            delete_note(root, &relative_path)?;
+            delete_note_and_bookmark(root, &relative_path)?;
             update_search_delete(&state, &relative_path);
             Ok(())
         })?;
         Ok(())
+    }
+
+    #[tauri::command]
+    fn list_bookmarks_cmd(
+        expected_root: Option<String>,
+        state: State<AppState>,
+    ) -> Result<BookmarkList, String> {
+        state.with_root(expected_root.as_deref(), |root| {
+            Ok(BookmarkList {
+                bookmarks: load_bookmarks(root)?,
+            })
+        })
+    }
+
+    #[tauri::command]
+    fn toggle_bookmark_cmd(
+        relative_path: String,
+        expected_root: Option<String>,
+        state: State<AppState>,
+    ) -> Result<BookmarkList, String> {
+        state.with_root(expected_root.as_deref(), |root| {
+            Ok(BookmarkList {
+                bookmarks: toggle_bookmark(root, &relative_path)?,
+            })
+        })
     }
 
     #[tauri::command]
@@ -285,6 +313,8 @@ mod desktop {
                 create_note_cmd,
                 save_note_cmd,
                 delete_note_cmd,
+                list_bookmarks_cmd,
+                toggle_bookmark_cmd,
                 render_markdown_cmd,
                 load_preferences_cmd,
                 save_preferences_cmd,

@@ -41,9 +41,18 @@
             <input id="noteFilter" type="search" data-i18n-placeholder="filterNotes" placeholder="Filtrer les notes…" aria-label="Filtrer les notes" />
             <button id="newNoteBtn" class="btn btn-primary btn-icon" type="button" data-i18n-title="newNote" title="Nouvelle note">+</button>
           </div>
-          <div class="sidebar-tabs" role="group" aria-label="Vue du vault">
-            <button id="viewFilesBtn" class="sidebar-tab" type="button" data-i18n="viewFiles" aria-pressed="true">Fichiers</button>
-            <button id="viewRecentBtn" class="sidebar-tab" type="button" data-i18n="viewRecent" aria-pressed="false">Récents</button>
+          <div class="workspace-tabs" role="toolbar" data-i18n-aria-label="vaultViewsLabel" aria-label="Vues du vault">
+            <div class="workspace-tab-header-container">
+              <button id="viewFilesBtn" class="view-tool" type="button" data-i18n-title="viewFilesTooltip" data-i18n-aria-label="viewFilesTooltip" title="Explorateur de fichiers" aria-label="Explorateur de fichiers" aria-pressed="true">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+              </button>
+              <button id="viewRecentBtn" class="view-tool" type="button" data-i18n-title="viewRecentTooltip" data-i18n-aria-label="viewRecentTooltip" title="Fichiers récents" aria-label="Fichiers récents" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              </button>
+              <button id="viewBookmarksBtn" class="view-tool" type="button" data-i18n-title="viewBookmarksTooltip" data-i18n-aria-label="viewBookmarksTooltip" title="Bookmarks" aria-label="Bookmarks" aria-pressed="false">
+                <svg class="bookmark-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
+              </button>
+            </div>
           </div>
           <ul id="noteList" class="note-list"></ul>
           <div class="sidebar-foot">

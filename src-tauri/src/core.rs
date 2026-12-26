@@ -1,4 +1,5 @@
 //! Cœur métier indépendant de Tauri : réutilisable par le desktop et par un futur serveur HTTP.
+pub mod bookmarks;
 pub mod note;
 pub mod preferences;
 pub mod render;

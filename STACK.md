@@ -124,6 +124,8 @@
 | Native menu language | `set_menu_language` | `language: String` (`"en"` \| `"fr"`) | `Result<(), String>` |
 | Load global preferences | `load_preferences_cmd` | None | `Result<Preferences, String>` ; défaut si absent/corrompu |
 | Save global preferences | `save_preferences_cmd` | `preferences: { sidebarWidth: integer 160..480 }` | `Result<Preferences, String>` ; `app_config_dir()/preferences.json`, écriture atomique |
+| List bookmarks | `list_bookmarks_cmd` | `expectedRoot: Option<String>` | `Result<BookmarkList, String>` ; `<vault>/.lgo-sidian/bookmarks.json`, défaut si absent/corrompu |
+| Toggle bookmark | `toggle_bookmark_cmd` | `relativePath: String, expectedRoot: Option<String>` | `Result<BookmarkList, String>` ; note `.md` existante requise, écriture atomique |
 
 ### 4.2 Tauri Events (`emit` / `listen`)
 
@@ -140,6 +142,15 @@
 | :--- | :--- | :--- |
 | `GET /api/preferences` | `{ sidebarWidth }` ou défaut | Fichier de l'identité authentifiée ; `403 identity_required` sans token configuré |
 | `PUT /api/preferences` | `{ sidebarWidth: integer 160..480 }`, `deny_unknown_fields` | Écriture atomique `<64hex>.json` dans `LGO_SIDIAN_CONFIG_DIR` (`/app/config` par défaut) |
+
+### 4.4 HTTP API — favoris (bookmarks)
+
+| Méthode & chemin | Contrat | Persistance |
+| :--- | :--- | :--- |
+| `GET /api/bookmarks` | `{ bookmarks: string[] }` (chemins relatifs `.md`, triés, dédupliqués) | `<vault>/.lgo-sidian/bookmarks.json` ; liste vide si absent/corrompu |
+| `POST /api/bookmarks/toggle` | `{ relativePath }` → `{ bookmarks: string[] }` à jour | Ajoute/retire le favori ; `404` si la note n'existe pas ; écriture atomique |
+
+Le dossier `.lgo-sidian/` est ignoré par `list_notes` (comme `.obsidian/`, `.git/`, `.trash/`) : le fichier de favoris ne pollue jamais l'explorateur et se synchronise avec le vault (Syncthing). La suppression d'une note retire aussi son favori (`delete_note_and_bookmark`, cleanup best-effort).
 
 `LGO_SIDIAN_TOKEN` et `LGO_SIDIAN_TOKENS` (liste virgule de tokens distincts à haute entropie) forment une union. Seul le SHA-256 est conservé dans `ServerState` ; l'identité est injectée dans les extensions Axum après authentification. L'ancien token global reste une identité partagée. Le répertoire de configuration est refusé s'il est dans le vault. Sans identité, les autres routes restent ouvertes mais aucune préférence anonyme n'est lue/créée. La migration vers des tokens individuels est non destructive et ne copie aucun réglage automatiquement.
 
@@ -198,7 +209,7 @@ lgo-sidian/
 │   ├── capabilities/default.json      # Permissions least-privilege
 │   ├── icons/
 │   └── src/
-│       ├── core.rs / core/{types,vault,note,preferences,render}.rs  # Cœur sans Tauri
+│       ├── core.rs / core/{types,vault,note,preferences,render,bookmarks,search}.rs  # Cœur sans Tauri
 │       ├── main.rs / lib.rs / logger.rs                # Shell Tauri (feature desktop)
 │       └── bin/server.rs                              # Shell HTTP axum (--no-default-features)
 ├── Dockerfile                         # Build Rust -> debian-slim, lgo-sidian-server
