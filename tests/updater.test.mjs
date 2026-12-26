@@ -7,6 +7,7 @@ import {
   getUpdateDialogModel,
   interpolate,
   normalizeUpdate,
+  UPDATE_CHECK_TIMEOUT_MS,
 } from '../src/js/updater.js';
 import { MESSAGES } from '../src/js/messages.js';
 
@@ -276,6 +277,31 @@ test('manual check exposes no-update and error states; startup errors stay non-b
     assert.equal(dom.elements.updateStatus.hidden, true);
     assert.equal(dom.elements.checkUpdatesBtn.disabled, false);
   });
+});
+
+test('update check is bounded by a timeout so a stalled network re-enables the button', async () => {
+  const dom = createFakeUpdaterDom();
+  const calls = [];
+  const controller = createTestController({
+    dom,
+    isDirty: () => false,
+    saveCurrent: async () => true,
+    loadUpdater: async () => ({
+      check: async (options) => {
+        calls.push(options);
+        assert.equal(dom.elements.checkUpdatesBtn.disabled, true);
+        throw new Error('timeout');
+      },
+    }),
+    loadProcess: async () => ({ relaunch: async () => {} }),
+    consoleRef: { warn: () => {}, error: () => {} },
+  });
+
+  assert.equal(UPDATE_CHECK_TIMEOUT_MS, 15000);
+  assert.equal(await controller.checkForUpdates({ startup: true }), null);
+  assert.deepEqual(calls, [{ timeout: UPDATE_CHECK_TIMEOUT_MS }]);
+  assert.equal(dom.elements.checkUpdatesBtn.disabled, false);
+  assert.equal(dom.elements.updateDialog.open, false);
 });
 
 test('all updater labels and manual states exist in French and English', () => {

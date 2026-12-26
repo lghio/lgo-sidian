@@ -2,6 +2,8 @@ import { ensureNoteSaved } from './utils.js';
 
 export { ensureNoteSaved };
 
+export const UPDATE_CHECK_TIMEOUT_MS = 15000;
+
 export function formatUpdateVersion(version) {
   if (typeof version !== 'string' || !version.trim()) return '';
   const trimmed = version.trim();
@@ -112,8 +114,9 @@ export function createUpdaterController({
 
     try {
       // Import dynamique par défaut : aucun appel updater n'est chargé ni exécuté sur le web.
+      // Timeout borné : un réseau lent/bloqué ne doit pas laisser le bouton désactivé indéfiniment.
       const { check } = await loadUpdater();
-      const available = await check();
+      const available = await check({ timeout: UPDATE_CHECK_TIMEOUT_MS });
       if (!normalizeUpdate(available)) {
         if (!startup) setStatus('updateNone', 'none');
         return null;
