@@ -23,7 +23,7 @@ $env:LGO_SIDIAN_TEST_TOKEN = '<token-jetable>'; $env:LGO_SIDIAN_TEST_URL = 'http
 
 # Étapes isolées
 npm run build                  # Vite -> src-tauri/target/frontend-dist/
-npm run test:js                # node --test tests/
+npm run test:js                # node --test "tests/*.test.mjs" (compatible Node 22)
 npm run test:rust              # cargo test --manifest-path src-tauri/Cargo.toml --lib
 cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 # Release desktop : npm run tauri build avec la clé de signature fournie hors du repo
