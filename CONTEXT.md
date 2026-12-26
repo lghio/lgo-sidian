@@ -16,7 +16,7 @@ The UI is available in French (default) and English via the language selector (`
 - **Recherche lexicale floue sans IA** dans titres/contenus : panneau `Ctrl/Cmd+K`, normalisation Unicode, distance OSA bornée, multi-mots classés, extraits sûrs et index SQLite FTS5 persistant hors vault. Ce n'est pas un RAG génératif.
 - Déploiement **Docker local opérationnel** sur **http://localhost:3038** (`.\rebuild_local_docker.ps1`), volumes séparés pour le vault, les préférences (`/app/config`) et l'index (`/app/index`), sans Syncthing : accessible depuis Android via `http://192.168.1.14:3038` (Wi-Fi) ou `http://100.94.5.19:3038` (Tailscale).
 - Dépôt publié sur **https://github.com/lghio/lgo-sidian** (branche `main`, commit initial `a3756dd`).
-- Dernière TNR exécutée le 2026-12-26 : build Vite, **66 tests JS réussis + 1 test HTTP ignoré** (faute de `LGO_SIDIAN_TEST_URL`), **25 tests Rust lib**, puis **6/6 tests du binaire serveur**. Le build Tauri signé local (`setup.exe` + `.sig`) et `cargo check --all-targets` sont validés ; l’installation réelle, le cycle de mise à jour et la publication restent à effectuer.
+- Dernière TNR exécutée le 2026-12-26 : build Vite, **66 tests JS réussis + 1 test HTTP ignoré** (faute de `LGO_SIDIAN_TEST_URL`), **27 tests Rust lib**, puis **6/6 tests du binaire serveur**. Le build Tauri signé local (`setup.exe` + `.sig`) et `cargo check --all-targets` sont validés ; l’installation réelle, le cycle de mise à jour et la publication restent à effectuer.
 
 ## Stack
 
@@ -123,7 +123,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - **Source de vérité ouverte** : les `.md` restent la seule source des notes. L'index SQLite FTS5 est une donnée dérivée et reconstruisable, stockée hors vault ; il ne remplace jamais les fichiers Markdown. Les préférences JSON sont également hors vault.
 - **Fenêtre & chemins Windows** : normalisation `\\?\` pour les chemins > 260 caractères (`normalize_path`), affichage sans préfixe (`dunce::simplified`). Les dossiers `.obsidian/`, `.git/` et `.trash/` sont ignorés par défaut et jamais modifiés.
 - **Capacités least-privilege** : `src-tauri/capabilities/default.json` n'accorde que les permissions nécessaires (`dialog`, `opener`, `process`, `updater`, fenêtre) ; pas d'accès filesystem sans mesure.
-- **Validation stricte côté Rust** : chemins relatifs au vault, taille de note et noms de fichiers validés dans le backend ; ne jamais faire confiance au frontend.
+- **Validation stricte côté Rust** : chemins relatifs au vault, taille de note et noms de fichiers validés dans le backend ; ne jamais faire confiance au frontend. `canonicalize_target` résout les ancêtres existants avant d'ajouter un suffixe inexistant, évitant les chemins absolus invalides et les créations précoces dans le vault sur les alias Windows.
 - **Secrets** : jamais lire ou afficher `.env`, `TAURI_SIGNING_PRIVATE_KEY` ou `*.key` ; jamais transmettre le contenu de vaults personnelles en dehors de fixtures isolées.
 
 ### Desktop signé & sauvegarde avant navigation/update
@@ -245,7 +245,7 @@ $env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
 - ✅ Serveur HTTP `axum` + Docker local opérationnel sur **http://localhost:3038** (LAN `192.168.1.14:3038`, Tailscale `100.94.5.19:3038`), volumes séparés pour vault, préférences et index
 - ✅ Dépôt GitHub public : https://github.com/lghio/lgo-sidian (`main` @ `a3756dd`), `.gitignore` vérifié
 - ✅ Recherche lexicale floue desktop/HTTP : panneau dédié `Ctrl/Cmd+K`, FTS5 persistant hors vault, fautes/variantes et multi-mots classés, extraits sûrs FR/EN
-- ✅ Porte TNR locale : 66 tests JS réussis + 1 ignoré, 25 tests Rust lib et 6/6 tests serveur ; validation navigateur/WebView2 restante
+- ✅ Porte TNR locale : 66 tests JS réussis + 1 ignoré, 27 tests Rust lib et 6/6 tests serveur ; validation navigateur/WebView2 restante
 - 🚧 Desktop signé : configuration NSIS/updater, dialogue et workflow Windows x64 ; build local `setup.exe` + `.sig` validé, installation réelle, cycle de mise à jour et publication à effectuer
 
 ## Next steps

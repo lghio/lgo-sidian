@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::note::replace_file;
+use super::vault::canonicalize_target;
 
 pub const DEFAULT_SIDEBAR_WIDTH: u32 = 260;
 pub const MIN_SIDEBAR_WIDTH: u32 = 160;
@@ -124,13 +125,7 @@ pub fn save_preferences(path: &Path, preferences: &Preferences) -> Result<(), St
 pub fn ensure_config_dir(config_dir: &Path, vault_root: &Path) -> Result<PathBuf, String> {
     let vault =
         dunce::canonicalize(vault_root).map_err(|error| format!("Vault inaccessible : {error}"))?;
-    let absolute = if config_dir.is_absolute() {
-        config_dir.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|error| format!("Répertoire courant indisponible : {error}"))?
-            .join(config_dir)
-    };
+    let absolute = canonicalize_target(config_dir)?;
     // Refus précoce sans effet de bord pour les chemins directement situés dans le vault.
     if absolute.starts_with(&vault) {
         return Err("Le répertoire de configuration doit être hors du vault.".into());

@@ -42,6 +42,38 @@ pub fn validate_root(raw: &str) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
+/// Canonicalise une cible, y compris si son fichier ou ses derniers dossiers
+/// n'existent pas encore. Les ancêtres existants sont résolus avant d'ajouter
+/// le suffixe, ce qui évite les faux chemins absolus avec les alias Windows.
+pub fn canonicalize_target(path: &Path) -> Result<PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("Répertoire courant indisponible : {error}"))?
+            .join(path)
+    };
+    let mut ancestor = absolute.as_path();
+    let mut suffix = Vec::new();
+    loop {
+        if ancestor.exists() {
+            let mut resolved = dunce::canonicalize(ancestor)
+                .map_err(|error| format!("Chemin inaccessible : {error}"))?;
+            for part in suffix.iter().rev() {
+                resolved.push(part);
+            }
+            return Ok(resolved);
+        }
+        let name = ancestor
+            .file_name()
+            .ok_or_else(|| "Chemin de cible invalide.".to_string())?;
+        suffix.push(name.to_os_string());
+        ancestor = ancestor
+            .parent()
+            .ok_or_else(|| "Chemin de cible invalide.".to_string())?;
+    }
+}
+
 /// Refuse une opération commencée dans un autre vault que celui actuellement actif.
 pub fn ensure_expected_root(root: &Path, expected_root: Option<&str>) -> Result<(), String> {
     if let Some(raw_expected) = expected_root {
@@ -175,6 +207,24 @@ mod tests {
         assert_eq!(notes[0].name, "B");
         assert_eq!(notes[1].name, "A");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn canonicalizes_missing_target_from_existing_ancestor() {
+        let base = std::env::temp_dir().join(format!("lgo-sidian-target-{}", std::process::id()));
+        let existing = base.join("existing");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&existing).unwrap();
+        let target = existing.join("child").join("note.md");
+
+        let resolved = canonicalize_target(&target).unwrap();
+        let expected = dunce::canonicalize(&existing)
+            .unwrap()
+            .join("child")
+            .join("note.md");
+        assert_eq!(resolved, expected);
+        assert!(!target.exists(), "la canonicalisation ne doit rien créer");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

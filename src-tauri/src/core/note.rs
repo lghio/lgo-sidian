@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::types::NoteContent;
-use super::vault::display_path;
+use super::vault::{canonicalize_target, display_path};
 
 pub fn modified_at(path: &Path) -> Result<String, String> {
     let modified = fs::metadata(path)
@@ -150,10 +150,13 @@ fn validate_title(title: &str) -> Result<String, String> {
     Ok(t.to_string())
 }
 
-fn relative_to_display(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .map(display_path)
-        .unwrap_or_else(|_| display_path(path))
+fn relative_to_display(root: &Path, path: &Path) -> Result<String, String> {
+    let canonical_root = canonicalize_target(root)?;
+    let canonical_path = canonicalize_target(path)?;
+    let relative = canonical_path
+        .strip_prefix(&canonical_root)
+        .map_err(|_| "Chemin de note en dehors du vault.".to_string())?;
+    Ok(display_path(relative))
 }
 
 pub fn create_note(root: &Path, folder: Option<&str>, title: &str) -> Result<NoteContent, String> {
@@ -185,7 +188,7 @@ pub fn create_note(root: &Path, folder: Option<&str>, title: &str) -> Result<Not
         }
         target = dir.join(format!("{} ({}).md", title, i));
     }
-    let rel = relative_to_display(root, &target);
+    let rel = relative_to_display(root, &target)?;
     let body = format!("# {}\n\n", title);
     save_note(root, &rel, &body, None)
 }
@@ -242,6 +245,20 @@ mod tests {
         let second = create_note(&root, None, "Première").unwrap();
         assert_eq!(second.relative_path, "Première (2).md");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_note_returns_relative_path_with_noncanonical_root() {
+        let base = std::env::temp_dir().join(format!("lgo-sidian-alias-{}", std::process::id()));
+        let root = base.join("vault");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&root).unwrap();
+        let alias = root.join("..").join("vault");
+
+        let note = create_note(&alias, None, "Relative").unwrap();
+        assert_eq!(note.relative_path, "Relative.md");
+        assert!(root.join("Relative.md").is_file());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
