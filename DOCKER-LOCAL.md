@@ -8,7 +8,7 @@ Exécuter **le même cœur Rust et le même frontend** que l'application desktop
 
 | Fichier | Rôle |
 |---|---|
-| `Dockerfile` | Image Rust multi-stage : `cargo build --release --no-default-features --bin lgo-sidian-server` → `debian:bookworm-slim`, écoute sur `[IP_ADDRESS]:8000` |
+| `Dockerfile` | Image Rust multi-stage : `cargo build --release --no-default-features --features server --bin lgo-sidian-server` → `debian:bookworm-slim`, écoute sur `[IP_ADDRESS]:8000` |
 | `frontend/Dockerfile` | Multi-stage Node 22 (`npm ci && npm run build`) → `nginx:1.29-alpine` |
 | `frontend/nginx.conf` | SPA + proxy `/api/` vers `app:8000` |
 | `docker-compose.yml` | Build local, services `app` + `frontend`, port `${LGO_SIDIAN_PORT:-3038}:80`, volumes vault et `lgo-sidian-config:/app/config` |
@@ -78,13 +78,58 @@ En Compose local, sans aucun token et avec `LGO_SIDIAN_REQUIRE_AUTH=false`, les 
 | `POST /api/notes` | `create_note_cmd` | Création (`{ title, folder? }`) |
 | `PUT /api/notes/{*path}` | `save_note_cmd` | Écriture atomique (`{ content, expectedModifiedAt? }`) |
 | `DELETE /api/notes/{*path}` | `delete_note_cmd` | Suppression vers la Corbeille / corbeille du système |
-| `POST /api/render` | `render_markdown_cmd` | Rendu HTML (`{ content }`) |
+| `POST /api/render` | `render_markdown_cmd` | `{ content, sourcePath? }` → `{ html }` ; `sourcePath` active le rendu des embeds de notes |
+| `GET /api/links/backlinks?target=…` | `get_backlinks_cmd` | `[{ source, line, alias? }]` ; `[]` sans résultat, `404 note_not_found`, `400 invalid_link_target` |
+| `GET /api/vault/events?since=N` | `vault://event` | Long-poll authentifiable → `{ cursor, events: [{ kind, path, rootPath }], resync }` |
 | `GET /api/preferences` | `load_preferences_cmd` | `{ sidebarWidth }` pour l'identité authentifiée, défaut si absent/corrompu ; `403 identity_required` sans identité |
 | `PUT /api/preferences` | `save_preferences_cmd` | Validation stricte de `{ sidebarWidth }` (160..480) et écriture atomique `<64hex>.json` |
 | `POST /api/search` | `search_notes_cmd` | `{ query, limit? }` ; recherche lexicale floue bornée, résultats et extraits structurés, authentification Bearer réutilisée |
+| `POST /api/tasks/query` | `query_tasks_cmd` | `{ query }` → résultats Tasks ; la surveillance du vault tient le cache à jour |
 | `POST /api/reindex` | `reindex_vault_cmd` | Reconstruction manuelle de l’index dérivé ; `{ notesIndexed, indexedAt }` |
 | `GET /api/bookmarks` | `list_bookmarks_cmd` | `{ bookmarks: string[] }` ; favoris persistés dans `<vault>/.lgo-sidian/bookmarks.json` |
 | `POST /api/bookmarks/toggle` | `toggle_bookmark_cmd` | Bascule un favori (`{ relativePath }`) et retourne `{ bookmarks }` ; `404` si la note n’existe pas |
+
+Les nouvelles routes V2 sont disponibles dans le code local, pas dans la release v0.2.4. Aucune nouvelle variable Compose n'est requise. Pour le long-poll, réutiliser le `cursor` côté client et relister si `resync` vaut `true`. Ne pas mettre `/api/vault/events` en cache ; la même politique Bearer que pour les notes s'applique. Les notifications dépendent du système de fichiers : lorsqu'un montage ne propage pas un événement natif, le parcours périodique n'observe que les changements de métadonnées.
+
+## TNR HTTP sur fixture isolée
+
+Ces tests provoquent des créations, modifications et suppressions sur disque. Les lancer avec le binaire **serveur natif**, pas contre le Docker local habituel. `tests/api.test.mjs` vérifie, avant toute mutation, l'origine loopback numérique, l'authentification et l'égalité entre la racine renvoyée par le serveur et le vault temporaire vide.
+
+Dans un terminal PowerShell jetable, compiler le serveur puis démarrer une fixture neuve sous le répertoire temporaire système :
+
+```powershell
+cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features server --bin lgo-sidian-server
+if ($LASTEXITCODE -ne 0) { throw 'Compilation du serveur en échec' }
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ("lgo-sidian-http-" + [Guid]::NewGuid().ToString('N'))
+$env:LGO_SIDIAN_VAULT = Join-Path $fixture 'vault'
+$env:LGO_SIDIAN_CONFIG_DIR = Join-Path $fixture 'preferences'
+$env:LGO_SIDIAN_INDEX_DIR = Join-Path $fixture 'index'
+$env:LGO_SIDIAN_BIND = '127.0.0.1:18000' # Choisir un port libre.
+$env:LGO_SIDIAN_REQUIRE_AUTH = '1'
+$env:LGO_SIDIAN_TOKENS = ''
+$env:LGO_SIDIAN_TOKEN = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+$env:LGO_SIDIAN_TEST_TOKEN = $env:LGO_SIDIAN_TOKEN
+$env:LGO_SIDIAN_TEST_URL = "http://$env:LGO_SIDIAN_BIND"
+$server = Start-Process -FilePath '.\src-tauri\target\debug\lgo-sidian-server.exe' -PassThru -NoNewWindow
+try {
+    $healthy = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        if ($server.HasExited) { throw 'Serveur de fixture arrêté' }
+        try {
+            $health = Invoke-RestMethod "$env:LGO_SIDIAN_TEST_URL/api/health" -TimeoutSec 1
+            if ($health.status -eq 'ok') { $healthy = $true; break }
+        } catch { Start-Sleep -Milliseconds 200 }
+    }
+    if (!$healthy -or $server.HasExited) { throw 'Fixture HTTP indisponible' }
+    $env:LGO_SIDIAN_TEST_VAULT = (Resolve-Path -LiteralPath $env:LGO_SIDIAN_VAULT).Path
+    node --test tests/api.test.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'TNR HTTP en échec' }
+} finally {
+    if (!$server.HasExited) { Stop-Process -Id $server.Id }
+}
+```
+
+Fermer le terminal de test et nettoyer uniquement le répertoire temporaire de cette fixture. Sans `LGO_SIDIAN_TEST_URL`, les scénarios HTTP sont ignorés par `npm test`.
 
 ## Sécurité
 

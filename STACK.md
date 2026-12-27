@@ -78,7 +78,7 @@
   - `@tauri-apps/plugin-dialog` (sélection de dossier de vault via `open({ directory: true })` dans `main.js`).
   - `@tauri-apps/plugin-opener` (ouverture d'éléments externes).
   - `@tauri-apps/plugin-updater` & `@tauri-apps/plugin-process` (imports dynamiques desktop uniquement, vérification/téléchargement/installation/redémarrage).
-- **Modules JS**: `main.js` (orchestration, états, vues), `transport.js` (dual invoke/fetch), `editor.js`, `formatting.js`, `livePreview.js`, `modes.js`, `sidebar.js`, `search.js`, `bookmarks.js`, `noteSelection.js`, `vaultTransition.js`, `updater.js`, `i18n.js`, `messages.js`, `utils.js`.
+- **Modules JS**: `main.js` (orchestration, états, vues), `transport.js` (invoke, événements Tauri, fetch et long-poll HTTP), `editor.js`, `formatting.js`, `livePreview.js`, `modes.js`, `sidebar.js`, `search.js`, `bookmarks.js`, `noteSelection.js`, `vaultTransition.js`, `updater.js`, `i18n.js`, `messages.js`, `utils.js`. Le lot V2 local ajoute `backlinks.js`, `embeds.js`, `quickSwitcher.js`, `vaultWatcher.js` et `nativeMenu.js`.
 
 ### 3.2 Backend Layer (`src-tauri/`)
 - **Framework**: **Tauri v2** (`tauri = { version = "2" }`, feature `desktop` par défaut) + serveur **axum 0.8** (feature `server`, binaire séparé `lgo-sidian-server`).
@@ -87,6 +87,7 @@
   - `sha2` — empreintes SHA-256 des tokens et noms de fichiers de préférences `<64hex>.json`, sans conserver les tokens bruts.
   - `tokio` (full) — runtime async du serveur HTTP et des commandes Tauri non bloquantes (`spawn_blocking`).
   - `walkdir` — parcours récursif du vault.
+  - `notify` — surveillance native du vault et réconciliation de l'arborescence ; activé par `desktop` et `server`.
   - `comrak` — rendu Markdown (GFM : tables, tasklists, strikethrough, autolink) vers HTML sain (`unsafe_ = false`, HTML brut désactivé).
   - `regex` — détection/transformation des `[[wiki-links]]` et `![[embeds]]`.
   - `percent-encoding` — encodage des cibles `vault-note:` / `vault-asset:`.
@@ -98,23 +99,22 @@
   - `axum` — routes HTTP `/api/*` du serveur Docker/NAS.
   - `windows-sys` (cible Windows uniquement) — `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` pour l'écriture atomique.
   - `tauri-plugin-dialog`, `tauri-plugin-opener`, `tauri-plugin-updater`, `tauri-plugin-process` (dépendances optionnelles desktop).
-- **Non utilisés** : pas de `serde_yaml` (le frontmatter n'est pas parsé, seulement retiré du rendu), pas de `notify` (aucun watcher de fichiers), pas de `normalize-path` (remplacé par `vault::normalize_path`).
+- **Non utilisés** : pas de `serde_yaml` (le frontmatter n'est pas parsé, seulement retiré du rendu), pas de `normalize-path` (remplacé par `vault::normalize_path`).
 
 ### 3.3 Data & Storage Architecture
 - **Source de vérité** : uniquement les fichiers `.md` du vault utilisateur. Les index SQLite FTS5 (`app_data_dir()/search-indexes/<sha256>.sqlite3` sur desktop, `LGO_SIDIAN_INDEX_DIR` ou `/app/index` sur serveur) sont des **caches dérivés** : ils peuvent être reconstruits à tout moment (`reindex_vault_cmd` / `POST /api/reindex`) sans perte de données ni modification des `.md`. Un index corrompu est mis en quarantaine puis reconstruit.
 - **Écriture atomique** : `save_note` écrit dans `<name>.tmp.md` dans le même dossier, puis remplace atomiquement la cible (`MoveFileExW` sur Windows, `rename` sur Unix) ; en cas d'échec, le temporaire est supprimé. Limite de taille : 10 Mo.
 - **Conflits de sauvegarde** : `save_note` accepte `expectedModifiedAt` ; si la date de modification réelle diffère, l'enregistrement est refusé avec `CONFLICT:` et le frontend propose de recharger ou conserver les modifications.
 - **Préférences hors vault** : `core/preferences.rs` valide strictement `{ sidebarWidth }` (160..480, défaut 260), recharge le défaut sur absence/corruption et utilise une écriture atomique avec nettoyage du temporaire. Desktop utilise `app_config_dir()/preferences.json` ; le serveur utilise `<SHA-256>.json` par identité dans `LGO_SIDIAN_CONFIG_DIR` (`/app/config` par défaut). Le répertoire de configuration est refusé s'il est dans le vault.
-- **Compatibilité Obsidian** : frontmatter YAML retiré à l'affichage, `[[Note]]`, `[[Note|Alias]]`, `[[Note#Section]]` (cible encodée `vault-note:`), `![[Image.png]]` (cible encodée `vault-asset:`), dossiers `.obsidian`, `.git`, `.trash` et `.lgo-sidian` ignorés par l'explorateur.
-- **Garde multi-vault** : toutes les commandes desktop prennent `expectedRoot: Option<String>` et échouent (`VAULT_CHANGED:`) si le vault actif a changé ; l'index de recherche n'est installé que si la racine correspond encore (`AppState::install_search_if_root`).
+- **Compatibilité Obsidian** : frontmatter YAML retiré à l'affichage, `[[Note]]`, `[[Note|Alias]]`, `[[Note#Section]]` (cible encodée `vault-note:`), `![[Image.png]]` (cible encodée `vault-asset:`). `![[Note]]` seul sur une ligne et hors code/frontmatter produit un bloc de note en rendu scôpé ; un embed de note inline reste littéral. La résolution des liens et embeds s'appuie sur le catalogue des `.md` visibles.
+- **Garde multi-vault** : les commandes desktop dépendant du vault acceptent `expectedRoot: Option<String>` et échouent (`VAULT_CHANGED:`) si le vault actif a changé. Le verrou de session protège la racine et `VaultIndexes` sérialise CRUD, watcher et réindexation.
+- **Surveillance** : le watcher partage les filtres du listing (notamment `.obsidian`, `.git`, `.trash`, `.lgo-sidian`, `*.tmp.md`, liens symboliques exclus). Il regroupe les indices natifs, compare les instantanés et adapte Recherche/Tasks avant notification. Parcours de contrôle toutes les 15 s ; repli sur les métadonnées toutes les 2 s si l'observation native ne démarre pas.
 
 ### 3.4 Non implémenté (roadmap / cible)
-- **File watcher** (`notify`) : aucune détection d'édition externe en temps réel ; les événements `vault://event` / `vault://progress` n'existent pas. Les conflits externes ne sont détectés qu'au moment de l'enregistrement (`expectedModifiedAt`).
 - **Renommage / déplacement** (`rename_note`) et mise à jour automatique des wiki-links.
-- **Backlinks / liens sortants / liens non résolus** (`get_backlinks`, `resolve_link`) et vue graphe.
-- **Commandes Tauri** : `browse_vault_directory` (le picker est fait côté frontend via `@tauri-apps/plugin-dialog`), `get_recent_notes` (les récents sont calculés côté frontend à partir de `listNotes` trié par `modifiedAt`), `get_latest_release_info` (l'updater passe par `@tauri-apps/plugin-updater`), `set_menu_language`, événements `menu://action`.
-- **Parsing YAML du frontmatter** (aujourd'hui uniquement retiré du rendu) et command palette.
-- **Dossier `PLAN/`** (roadmaps versionnées) non créé.
+- **Panneaux de liens sortants / liens non résolus** et vue graphe ; seuls les liens entrants ont un panneau.
+- **Commandes dédiées non ajoutées** : `browse_vault_directory` (le picker reste dans le plugin dialog), `get_recent_notes` (tri frontend), `get_latest_release_info` (plugin updater). Pas d'événement `vault://progress`.
+- **Parsing YAML du frontmatter** (aujourd'hui uniquement retiré du rendu) et intégrations Excalidraw/draw.io.
 
 ---
 
@@ -122,7 +122,7 @@
 
 ### 4.1 Tauri Commands (`invoke`)
 
-`invoke_handler` enregistre exactement ces 16 commandes (`src-tauri/src/lib.rs`) :
+Commandes enregistrées par `invoke_handler` (`src-tauri/src/lib.rs`) :
 
 | Feature | Tauri Command (`#[tauri::command]`) | Arguments | Return Type |
 | :--- | :--- | :--- | :--- |
@@ -134,22 +134,25 @@
 | Create a note | `create_note_cmd` | `folder: Option<String>, title: String, expectedRoot: Option<String>` | `NoteContent` (suffixe ` (2)`… en cas de collision) |
 | Save a note (atomic) | `save_note_cmd` | `relativePath: String, content: String, expectedModifiedAt: Option<String>, expectedRoot: Option<String>` | `NoteContent` (`CONFLICT:` si modifiée ailleurs) |
 | Delete to Recycle Bin | `delete_note_cmd` | `relativePath: String, expectedRoot: Option<String>` | `Result<(), String>` (`trash::delete` + cleanup favori + index) |
-| Render Markdown | `render_markdown_cmd` | `content: String` | `String` (HTML) |
+| Render Markdown | `render_markdown_cmd` | `content: String, sourcePath?: String, expectedRoot?: String` | `String` (HTML) ; sans `sourcePath`, aucun embed de note n'est transclus |
+| Liens entrants | `get_backlinks_cmd` | `target: String, expectedRoot?: String` | `Vec<Backlink { source, line, alias? }>` ; chemins relatifs, ligne à partir de 1 |
 | Full-text fuzzy lexical search | `search_notes_cmd` | `query: String, limit: Option<u32>, expectedRoot: Option<String>` | `SearchResponse { results, truncated }` (FTS5 + index `terms` + OSA) |
-| Requête de tâches `tasks` | `query_tasks_cmd` | `query: String, expectedRoot: Option<String>` | `TaskQueryResult { groups, tasks, total, totalBeforeLimit, shown, truncated, showGroupCount, warnings, explanation? }` ; erreurs lisibles avec `ligne N`, cache dérivé mis à jour au CRUD |
+| Requête de tâches `tasks` | `query_tasks_cmd` | `query: String, expectedRoot: Option<String>` | `TaskQueryResult { groups, tasks, total, totalBeforeLimit, shown, truncated, showGroupCount, warnings, explanation? }` ; erreurs lisibles avec `ligne N`, cache dérivé mis à jour au CRUD et par le watcher |
 | Rebuild index | `reindex_vault_cmd` | `expectedRoot: Option<String>` | `ReindexStatus { notesIndexed, indexedAt }` (reconstruit aussi l'index des tâches) |
 | Load global preferences | `load_preferences_cmd` | `app` (injecté) | `Result<Preferences, String>` ; défaut si absent/corrompu |
 | Save global preferences | `save_preferences_cmd` | `preferences: { sidebarWidth: integer 160..480 }` | `Result<Preferences, String>` ; `app_config_dir()/preferences.json`, écriture atomique |
 | List bookmarks | `list_bookmarks_cmd` | `expectedRoot: Option<String>` | `Result<BookmarkList { bookmarks }, String>` ; `<vault>/.lgo-sidian/bookmarks.json`, défaut si absent/corrompu |
 | Toggle bookmark | `toggle_bookmark_cmd` | `relativePath: String, expectedRoot: Option<String>` | `Result<BookmarkList, String>` ; note `.md` existante requise, écriture atomique |
+| État du menu natif | `set_menu_state_cmd` | `language: "fr" / "en", mode: "edit" / "live" / "split" / "view"` | `Result<(), String>` ; libellés et coche du mode courant |
+| Quitter | `quit_app_cmd` | Aucun | Ferme l'application ; l'UI l'appelle uniquement après la garde de sauvegarde |
 
 ### 4.2 Tauri Events (`emit`)
 
 | Event Name | Payload Structure | Statut |
 | :--- | :--- | :--- |
 | `server://log` | `{ level: "INFO" \| "ERROR" \| "PROGRESS" \| "SUCCESS", msg: String }` | Émis par `src-tauri/src/logger.rs` |
-
-Les événements `vault://event`, `vault://progress` et `menu://action` sont des cibles roadmap, non émis actuellement.
+| `vault://event` | `{ kind: "create" \| "update" \| "delete", path, rootPath }` | `.md` du vault, caches réconciliés avant émission |
+| `menu://action` | Chaîne : `new-note`, `open-vault`, `mode-edit`, `mode-live`, `mode-split`, `mode-view`, `preferences`, `quit` | Windows, action à exécuter dans l'UI |
 
 ### 4.3 HTTP API (serveur `axum`)
 
@@ -164,9 +167,11 @@ Toutes les routes sauf `GET /api/health` (publique) passent par le middleware `a
 | `GET /api/notes/{*path}` | `NoteContent` |
 | `PUT /api/notes/{*path}` | `{ content, expectedModifiedAt? }` → `NoteContent` |
 | `DELETE /api/notes/{*path}` | `204` (Corbeille) |
-| `POST /api/render` | `{ content }` → `{ html }` |
+| `POST /api/render` | `{ content, sourcePath? }` → `{ html }` ; `sourcePath` désigne le contexte relatif du texte, éventuellement non sauvegardé |
+| `GET /api/links/backlinks?target=…` | `[{ source, line, alias? }]` ou `[]` ; `404 note_not_found` ou `400 invalid_link_target` (`{ error, code }`) |
+| `GET /api/vault/events?since=N` | `{ cursor, events, resync }`, même payload d'événement qu'en Tauri ; `since` est facultatif |
 | `POST /api/search` | `{ query, limit? }` → `SearchResponse` (`400 invalid_query` / `400 invalid_limit`) |
-| `POST /api/tasks/query` | `{ query }` → `TaskQueryResult` ; `400 { error, code: "invalid_task_query", line }` sur requête invalide, cache des tâches mis à jour au CRUD |
+| `POST /api/tasks/query` | `{ query }` → `TaskQueryResult` ; `400 { error, code: "invalid_task_query", line }` sur requête invalide, cache des tâches mis à jour au CRUD et par le watcher |
 | `POST /api/reindex` | `{}` → `ReindexStatus` (reconstruit aussi l'index des tâches) |
 | `GET /api/preferences` | `{ sidebarWidth }` ou défaut ; `403 identity_required` sans token configuré |
 | `PUT /api/preferences` | `{ sidebarWidth: integer 160..480 }`, `deny_unknown_fields`, écriture atomique `<64hex>.json` dans `LGO_SIDIAN_CONFIG_DIR` |
@@ -174,6 +179,8 @@ Toutes les routes sauf `GET /api/health` (publique) passent par le middleware `a
 | `POST /api/bookmarks/toggle` | `{ relativePath }` → `{ bookmarks: string[] }` à jour ; `404` si la note n'existe pas ; écriture atomique |
 
 Variables d'environnement du serveur : `LGO_SIDIAN_VAULT` (`/app/vault`), `LGO_SIDIAN_CONFIG_DIR` (`/app/config`), `LGO_SIDIAN_INDEX_DIR` (`/app/index`), `LGO_SIDIAN_BIND` (`127.0.0.1:8000`), `LGO_SIDIAN_TOKEN`, `LGO_SIDIAN_TOKENS`, `LGO_SIDIAN_REQUIRE_AUTH`.
+
+En web, réutiliser `cursor` comme `since` au prochain appel (long-poll d'environ 1 s au plus). `resync: true` au premier appel et lorsque le curseur n'est plus couvert par l'historique (256 événements) ou que le watcher a perdu la continuité. Dans ce cas, refaire le listing. Ne pas mettre cette route en cache dans le proxy.
 
 Le dossier `.lgo-sidian/` est ignoré par `list_notes` (comme `.obsidian/`, `.git/`, `.trash/`) : le fichier de favoris ne pollue jamais l'explorateur et se synchronise avec le vault (Syncthing). La suppression d'une note retire aussi son favori (`delete_note_and_bookmark`, cleanup best-effort).
 
@@ -217,7 +224,8 @@ lgo-sidian/
 │   └── gen-icons.mjs                  # Icônes PNG/ICO du bundle
 ├── tests/                             # node --test + fixtures autonomes hors vault
 │   ├── fixtures/live-preview.md
-│   ├── api.test.mjs                   # TNR HTTP sur fixture isolée (LGO_SIDIAN_TEST_URL)
+│   ├── api.test.mjs                   # TNR HTTP sur fixture locale et authentifiée uniquement
+│   ├── backlinks.test.mjs / quickSwitcher.test.mjs / vaultWatcher.test.mjs / nativeMenu.test.mjs
 │   ├── bookmarks.test.mjs
 │   ├── formatting.test.mjs
 │   ├── i18n.test.mjs
@@ -242,6 +250,7 @@ lgo-sidian/
 │       ├── formatting.js / livePreview.js  # Helpers de formatage + plugin Live Preview
 │       ├── sidebar.js                 # Split bar verticale, clamp pur et préférences
 │       ├── search.js                  # Panneau Ctrl/Cmd+K, debounce, extraits text/mark
+│       ├── backlinks.js / embeds.js / quickSwitcher.js / vaultWatcher.js / nativeMenu.js
 │       ├── bookmarks.js               # Helpers purs favoris
 │       └── modes.js / i18n.js / messages.js / utils.js
 ├── src-tauri/                         # Rust : cœur partagé + 2 shells
@@ -250,7 +259,8 @@ lgo-sidian/
 │   ├── icons/
 │   └── src/
 │       ├── core.rs / core/{types,vault,note,preferences,render,bookmarks,search}.rs  # Cœur sans Tauri
-│       ├── main.rs / lib.rs / logger.rs                # Shell Tauri (feature desktop)
+│       ├── core/{links,indexes,watch}.rs               # Résolution des notes, index dérivés et watcher
+│       ├── main.rs / lib.rs / logger.rs / native_menu.rs  # Shell Tauri (feature desktop)
 │       └── bin/server.rs                              # Shell HTTP axum (feature server)
 ├── Dockerfile                         # Build Rust -> debian-slim, lgo-sidian-server
 ├── frontend/Dockerfile / nginx.conf   # Build Vite -> nginx, proxy /api/

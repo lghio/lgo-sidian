@@ -3,11 +3,11 @@
 //! incrémentale note par note sur les CRUD.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 use super::extract::extract_note;
 use super::model::NoteTasks;
+use crate::core::note::{read_public_note, MAX_NOTE_BYTES};
 use crate::core::vault::list_notes;
 
 #[derive(Debug, Clone, Default)]
@@ -23,16 +23,12 @@ impl TaskIndex {
         let metas = list_notes(root)?;
         let mut notes = BTreeMap::new();
         for meta in metas {
-            let path = root.join(&meta.relative_path);
-            // Octets puis conversion lossy : une note en encodage invalide ne
-            // doit jamais faire échouer l'index entier.
-            let content = fs::read(&path)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_default();
-            notes.insert(
-                meta.relative_path.clone(),
-                extract_note(&meta.relative_path, &content),
-            );
+            if let Ok(Some(note)) = read_public_note(root, &meta.relative_path, MAX_NOTE_BYTES) {
+                notes.insert(
+                    meta.relative_path.clone(),
+                    extract_note(&meta.relative_path, &note.content),
+                );
+            }
         }
         Ok(TaskIndex { notes })
     }
@@ -64,13 +60,15 @@ mod tests {
     use super::*;
     use crate::core::tasks::{query_tasks, today_local};
     use chrono::NaiveDate;
+    use std::fs;
 
     fn fixture_root() -> std::path::PathBuf {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("lgo-sidian-tasks-{}-{unique}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("lgo-sidian-tasks-{}-{unique}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("Work")).unwrap();
         fs::create_dir_all(root.join(".obsidian")).unwrap();
@@ -89,8 +87,14 @@ mod tests {
     fn builds_updates_and_removes_notes() {
         let root = fixture_root();
         let mut index = TaskIndex::build(&root).unwrap();
-        assert_eq!(index.task_count(), 4, "A: 2 tâches, B: 1, C: 1, .obsidian ignoré");
-        assert!(!index.notes().any(|n| n.relative_path.starts_with(".obsidian")));
+        assert_eq!(
+            index.task_count(),
+            4,
+            "A: 2 tâches, B: 1, C: 1, .obsidian ignoré"
+        );
+        assert!(!index
+            .notes()
+            .any(|n| n.relative_path.starts_with(".obsidian")));
 
         // Mise à jour incrémentale d'une note.
         index.upsert_note("Work/B.md", "- [ ] nouvelle unique\n");

@@ -1,26 +1,68 @@
-import test from 'node:test';
+import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, readdir, realpath, rename, unlink, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
 
+// Start a native fixture server with auth required and separate temp config/index
+// dirs. Pass its numeric loopback origin, disposable bearer, and the same fresh
+// mkdtemp(<os.tmpdir()>/lgo-sidian-http-)/vault directory to this process.
 const BASE = process.env.LGO_SIDIAN_TEST_URL || '';
 const TOKEN = process.env.LGO_SIDIAN_TEST_TOKEN || '';
+const FIXTURE = process.env.LGO_SIDIAN_TEST_VAULT || '';
+const skip = !BASE ? 'Requires LGO_SIDIAN_TEST_URL, LGO_SIDIAN_TEST_VAULT and a disposable test token' : false;
+const fixture = {};
 
-async function api(method, path, body) {
+async function api(method, path, body, authenticated = true) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
+  if (authenticated && TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
   const res = await fetch(`${BASE}${path}`, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    redirect: 'error',
+    signal: AbortSignal.timeout(5_000),
   });
   const data = res.status === 204 ? null : await res.json().catch(() => ({}));
   return { status: res.status, data };
 }
 
-test('HTTP API TNR: health, CRUD, atomic conflict, render and trash deletion', {
-  skip: !BASE ? 'Set LGO_SIDIAN_TEST_URL=http://localhost:3038 to run the Docker API TNR' : false,
-}, async () => {
-  const health = await api('GET', '/api/health');
+function pathKey(path) {
+  const absolute = resolve(path);
+  return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+}
+
+before(async () => {
+  if (!BASE) return;
+  const url = URL.canParse(BASE) ? new URL(BASE) : null;
+  assert.ok(url?.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname)
+    && url.port && BASE === url.origin, 'Use a numeric HTTP loopback origin and explicit port');
+  assert.ok(TOKEN.length > 0, 'LGO_SIDIAN_TEST_TOKEN must contain a disposable token');
+  assert.ok(isAbsolute(FIXTURE), 'LGO_SIDIAN_TEST_VAULT must be an absolute fixture path');
+  const local = await realpath(FIXTURE);
+  const temp = await realpath(tmpdir());
+  assert.ok(pathKey(local) === pathKey(FIXTURE)
+    && basename(local) === 'vault'
+    && /^lgo-sidian-http-[a-z0-9-]+$/i.test(basename(dirname(local)))
+    && pathKey(dirname(dirname(local))) === pathKey(temp),
+    'Fixture must be a canonical vault directory in a dedicated lgo-sidian-http-* temp directory');
+  assert.equal((await readdir(local)).length, 0, 'Start with an empty fixture vault');
+
+  // Runs once, before any HTTP CRUD or direct filesystem mutation.
+  assert.equal((await api('GET', '/api/notes', undefined, false)).status, 401, 'Fixture must require auth');
+  const listed = await api('GET', '/api/notes');
+  assert.equal(listed.status, 200, 'Disposable token must authenticate on the fixture');
+  const { rootPath, notes } = listed.data;
+  assert.ok(typeof rootPath === 'string' && isAbsolute(rootPath) && pathKey(rootPath) === pathKey(local),
+    'Server vault does not match LGO_SIDIAN_TEST_VAULT; refusing all mutations');
+  assert.ok(Array.isArray(notes) && notes.length === 0, 'Server fixture vault must be empty');
+  Object.assign(fixture, { local, rootPath });
+});
+
+test('HTTP API TNR: health, CRUD, atomic conflict, render and trash deletion', { skip }, async () => {
+  const health = await api('GET', '/api/health', undefined, false);
   assert.equal(health.status, 200);
   assert.equal(health.data.status, 'ok');
   assert.equal(health.data.service, 'lgo-sidian');
@@ -61,9 +103,7 @@ test('HTTP API TNR: health, CRUD, atomic conflict, render and trash deletion', {
   assert.equal(gone.status, 404);
 });
 
-test('HTTP API TNR: bookmarks list, toggle and cleanup on delete', {
-  skip: !BASE ? 'Set LGO_SIDIAN_TEST_URL=http://localhost:3038 to run the Docker API TNR' : false,
-}, async () => {
+test('HTTP API TNR: bookmarks list, toggle and cleanup on delete', { skip }, async () => {
   const title = `TNR_BM_${Date.now()}`;
   const created = await api('POST', '/api/notes', { title, folder: null });
   assert.equal(created.status, 201);
@@ -88,9 +128,7 @@ test('HTTP API TNR: bookmarks list, toggle and cleanup on delete', {
   assert.ok(!afterDelete.data.bookmarks.some((p) => p.toLowerCase() === rel.toLowerCase()));
 });
 
-test('HTTP API TNR: tasks queries with grouping, errors and CRUD refresh', {
-  skip: !BASE ? 'Set LGO_SIDIAN_TEST_URL=http://localhost:3038 to run the Docker API TNR' : false,
-}, async () => {
+test('HTTP API TNR: tasks queries with grouping, errors and CRUD refresh', { skip }, async () => {
   const title = `TNR_TASKS_${Date.now()}`;
   const created = await api('POST', '/api/notes', { title, folder: null });
   assert.equal(created.status, 201);
@@ -130,4 +168,214 @@ test('HTTP API TNR: tasks queries with grouping, errors and CRUD refresh', {
   const after = await api('POST', '/api/tasks/query', { query: `path includes ${title}` });
   assert.equal(after.status, 200);
   assert.equal(after.data.total, 0);
+});
+
+function fixturePath(relative) {
+  return join(fixture.local, relative);
+}
+
+function writeNew(relative, content) {
+  return writeFile(fixturePath(relative), content, { flag: 'wx' });
+}
+
+test('HTTP API V2: authenticated backlinks with source, line, alias and stable error codes', { skip }, async () => {
+  const route = '/api/links/backlinks?target=Links%2FTarget.md';
+  assert.equal((await api('GET', route, undefined, false)).status, 401);
+
+  await mkdir(fixturePath('Links'));
+  await writeNew('Links/Target.md', '# Target\n');
+  await writeNew('Links/Orphan.md', '# Orphan\n');
+  await writeNew('Links/Source.md', [
+    '---', 'hidden: "[[Target]]"', '---', '', '[[Target#Section|Label]]',
+    '`[[Target]]`', '![[Target]]', '',
+  ].join('\n'));
+
+  assert.deepEqual(await api('GET', route), {
+    status: 200,
+    data: [
+      { source: 'Links/Source.md', line: 5, alias: 'Label' },
+      { source: 'Links/Source.md', line: 7 },
+    ],
+  });
+  assert.deepEqual(await api('GET', '/api/links/backlinks?target=Links%2FOrphan.md'), { status: 200, data: [] });
+
+  for (const [target, status, code] of [['Links/Missing.md', 404, 'note_not_found'], ['', 400, 'invalid_link_target']]) {
+    const reply = await api('GET', `/api/links/backlinks?target=${encodeURIComponent(target)}`);
+    assert.equal(reply.status, status);
+    assert.equal(reply.data.code, code);
+    assert.equal(reply.data.error, code);
+  }
+});
+
+test('HTTP API V2: render with and without sourcePath, nested embeds, frontmatter and missing embed', { skip }, async () => {
+  const content = '![[Excerpt|Display label]]\n\n![[Missing]]\n\nInline ![[Excerpt]] stays literal.';
+  assert.equal((await api('POST', '/api/render', { content }, false)).status, 401);
+
+  await mkdir(fixturePath('Render'));
+  await writeNew('Render/Source.md', '# Source\n');
+  await writeNew('Excerpt.md', 'Root copy must not render.\n');
+  await writeNew('Render/Excerpt.md', '---\nprivate-marker: remove me\n---\n\n**Local excerpt**\n\n![[Nested]]\n');
+  await writeNew('Render/Nested.md', '# Nested excerpt\n');
+
+  const unscoped = await api('POST', '/api/render', { content });
+  assert.equal(unscoped.status, 200);
+  assert.match(unscoped.data.html, /href="vault-note:Excerpt"/);
+  assert.doesNotMatch(unscoped.data.html, /class="note-embed"/);
+
+  const scoped = await api('POST', '/api/render', { content, sourcePath: 'Render/Source.md' });
+  assert.equal(scoped.status, 200);
+  assert.match(scoped.data.html, /class="note-embed"><a href="vault-note:Render\/Excerpt\.md">Display label<\/a>/);
+  assert.match(scoped.data.html, /<strong>Local excerpt<\/strong>/);
+  assert.match(scoped.data.html, /class="note-embed"><a href="vault-note:Render\/Nested\.md"/);
+  assert.match(scoped.data.html, /<h1>Nested excerpt<\/h1>/);
+  assert.match(scoped.data.html, /class="note-embed" data-embed-error="missing"/);
+  assert.match(scoped.data.html, /Inline !\[\[Excerpt\]\] stays literal\./);
+  assert.doesNotMatch(scoped.data.html, /private-marker|Root copy must not render/);
+});
+
+const eventsRoute = '/api/vault/events';
+
+async function eventPage(since) {
+  const reply = await api('GET', since === undefined ? eventsRoute : `${eventsRoute}?since=${since}`);
+  assert.equal(reply.status, 200);
+  const page = reply.data;
+  assert.ok(Number.isSafeInteger(page.cursor) && page.cursor >= 0, 'Expected a safe numeric cursor');
+  assert.equal(typeof page.resync, 'boolean');
+  assert.ok(Array.isArray(page.events));
+  for (const event of page.events) {
+    assert.ok(['create', 'update', 'delete'].includes(event.kind), 'Expected a note event kind');
+    assert.equal(typeof event.path, 'string');
+    assert.equal(event.rootPath, fixture.rootPath);
+  }
+  return page;
+}
+
+async function beginEvents() {
+  const page = await eventPage();
+  assert.equal(page.resync, true);
+  assert.deepEqual(page.events, []);
+  return page.cursor;
+}
+
+async function pollEvents(cursor, until, label, inspect = () => {}) {
+  const deadline = performance.now() + 10_000;
+  do {
+    const page = await eventPage(cursor);
+    assert.equal(page.resync, false, `Unexpected resync while waiting for ${label}`);
+    assert.ok(page.cursor >= cursor && (page.events.length === 0 || page.cursor > cursor),
+      'Event cursor must advance when returning events');
+    cursor = page.cursor;
+    inspect(page.events);
+    if (until(page.events)) return cursor;
+  } while (performance.now() < deadline);
+  assert.fail(`Watcher did not report ${label} within the polling budget`);
+}
+
+function waitForEvent(cursor, kind, path, inspect) {
+  return pollEvents(cursor, (events) => events.some((event) => event.kind === kind && event.path === path),
+    `${kind} ${path}`, inspect);
+}
+
+async function assertIndexes(term, paths) {
+  const [search, tasks] = await Promise.all([
+    api('POST', '/api/search', { query: term }),
+    api('POST', '/api/tasks/query', { query: `description includes ${term}` }),
+  ]);
+  assert.equal(search.status, 200, `Search for ${term}`);
+  assert.equal(tasks.status, 200, `Tasks for ${term}`);
+  assert.deepEqual(search.data.results.map((result) => result.relativePath), paths, `Search paths for ${term}`);
+  assert.equal(tasks.data.total, paths.length, `Tasks count for ${term}`);
+  assert.deepEqual(tasks.data.tasks.map((task) => task.relativePath), paths, `Tasks paths for ${term}`);
+}
+
+async function assertNote(relative, content) {
+  const [listed, read] = await Promise.all([
+    api('GET', '/api/notes'),
+    api('GET', `/api/notes/${encodeURIComponent(relative)}`),
+  ]);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.data.notes.some((note) => note.relativePath === relative), content !== undefined);
+  assert.equal(read.status, content === undefined ? 404 : 200);
+  if (content === undefined) return;
+  assert.equal(read.data.content, content);
+  return read.data.modifiedAt;
+}
+
+test('HTTP API V2: external create, atomic edit and delete update notes and both indexes before events', {
+  skip, timeout: 60_000,
+}, async () => {
+  assert.equal((await api('GET', `${eventsRoute}?since=0`, undefined, false)).status, 401);
+  let cursor = await beginEvents();
+  const invalidCursor = await eventPage(cursor + 1_000);
+  assert.equal(invalidCursor.resync, true);
+  assert.deepEqual(invalidCursor.events, []);
+
+  const relative = 'WatchLifecycle.md';
+  const temporary = 'WatchLifecycle.tmp.md';
+  const first = '- [ ] blackcurrant\n';
+  const second = '- [ ] astrophysics revision\n';
+  // Prime both indexes before editing from a different process than the server.
+  await assertIndexes('blackcurrant', []);
+  await assertIndexes('astrophysics', []);
+  await assertNote(relative);
+
+  await writeNew(temporary, first);
+  // Keep the first revision distinct even on filesystems with coarse mtimes.
+  const older = new Date('2020-01-01T00:00:00Z');
+  await utimes(fixturePath(temporary), older, older);
+  await rename(fixturePath(temporary), fixturePath(relative));
+  cursor = await waitForEvent(cursor, 'create', relative);
+  const [, previousStamp] = await Promise.all([assertIndexes('blackcurrant', [relative]), assertNote(relative, first)]);
+  assert.equal(typeof previousStamp, 'string');
+
+  await writeNew(temporary, second);
+  await rename(fixturePath(temporary), fixturePath(relative));
+  cursor = await waitForEvent(cursor, 'update', relative);
+  await Promise.all([
+    assertIndexes('blackcurrant', []), assertIndexes('astrophysics', [relative]), assertNote(relative, second),
+  ]);
+  const conflict = await api('PUT', `/api/notes/${encodeURIComponent(relative)}`, {
+    content: first,
+    expectedModifiedAt: previousStamp,
+  });
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.data.error, /^CONFLICT:/);
+  await assertNote(relative, second);
+
+  await unlink(fixturePath(relative)); // Only this test's file in the verified isolated fixture.
+  await waitForEvent(cursor, 'delete', relative);
+  await Promise.all([assertIndexes('astrophysics', []), assertNote(relative)]);
+});
+
+test('HTTP API V2: watcher, note list and caches ignore tmp notes and special directories', {
+  skip, timeout: 45_000,
+}, async () => {
+  const cursor = await beginEvents();
+  const tempNote = 'WatchIgnored.tmp.md';
+  const directories = ['.obsidian', '.git', '.trash', '.lgo-sidian'];
+  const term = 'sarsaparilla';
+  await assertIndexes(term, []);
+
+  await writeNew(tempNote, `- [ ] ${term}\n`);
+  for (const dir of directories) {
+    await mkdir(fixturePath(dir), { recursive: true });
+    await writeNew(`${dir}/WatchIgnored.md`, `- [ ] ${term}\n`);
+  }
+  const marker = 'WatchBarrier.md';
+  await writeNew(marker, '# Visible marker\n');
+
+  const ignored = (path) => path.toLowerCase().split('/').some((part) =>
+    part.endsWith('.tmp.md') || directories.includes(part));
+  const noIgnoredEvents = (events) => {
+    for (const event of events) assert.ok(!ignored(event.path), `Unexpected watcher event: ${event.path}`);
+  };
+  const markerCursor = await waitForEvent(cursor, 'create', marker, noIgnoredEvents);
+  // Drain until a long poll yields no more events, checking all pages on the way.
+  await pollEvents(markerCursor, (events) => events.length === 0, 'watcher idle after marker', noIgnoredEvents);
+
+  const listed = await api('GET', '/api/notes');
+  assert.equal(listed.status, 200);
+  assert.ok(listed.data.notes.some((note) => note.relativePath === marker));
+  assert.ok(listed.data.notes.every((note) => !ignored(note.relativePath)));
+  await assertIndexes(term, []);
 });

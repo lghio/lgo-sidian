@@ -3,38 +3,36 @@
 //! nginx reverse proxy derrière Cloudflare) sans Syncthing ni copie des fichiers.
 
 use axum::{
-    extract::{rejection::JsonRejection, Extension, Path, Request, State},
+    extract::{rejection::JsonRejection, Extension, Path, Query, Request, State},
     http::{header::AUTHORIZATION, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
-use lgo_sidian_lib::core::bookmarks::{
-    delete_note_and_bookmark, load_bookmarks, toggle_bookmark,
-};
+use lgo_sidian_lib::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
+use lgo_sidian_lib::core::indexes::VaultIndexes;
+use lgo_sidian_lib::core::links::backlinks;
 use lgo_sidian_lib::core::note::{create_note, read_note, save_note};
 use lgo_sidian_lib::core::preferences::{
     ensure_config_dir, load_preferences, save_preferences, PreferenceIdentity, Preferences,
 };
-use lgo_sidian_lib::core::render::render_markdown;
-use lgo_sidian_lib::core::search::SearchIndex;
-use lgo_sidian_lib::core::tasks::{query_tasks, today_local, TaskIndex};
-use lgo_sidian_lib::core::types::{AppInfo, BookmarkList, NoteContent, VaultInfo};
+use lgo_sidian_lib::core::render::{render_markdown, render_note_markdown};
+use lgo_sidian_lib::core::tasks::{query_tasks, today_local};
+use lgo_sidian_lib::core::types::{AppInfo, BookmarkList, VaultInfo};
 use lgo_sidian_lib::core::vault::{display_path, list_notes, validate_root};
+use lgo_sidian_lib::core::watch::{EventPage, EventStream, VaultWatcher};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::Ordering, Arc, Mutex};
 
 struct ServerState {
     root: PathBuf,
     config_dir: PathBuf,
-    index_path: Option<PathBuf>,
-    search: Mutex<Option<SearchIndex>>,
-    /// Cache des tâches pour `POST /api/tasks/query` (construction paresseuse).
-    tasks: Mutex<Option<TaskIndex>>,
+    indexes: Mutex<VaultIndexes>,
+    events: EventStream,
     // Uniquement des empreintes SHA-256 et les identités dérivées, jamais les tokens bruts.
     identities: HashMap<String, PreferenceIdentity>,
 }
@@ -72,55 +70,84 @@ fn search_error(error: String) -> Response {
     preferences_error(StatusCode::INTERNAL_SERVER_ERROR, "search_unavailable")
 }
 
-fn with_search<R>(
-    st: &Arc<ServerState>,
-    operation: impl FnOnce(&mut SearchIndex, &FsPath) -> Result<R, String>,
+fn with_indexes<R>(
+    st: &ServerState,
+    operation: impl FnOnce(&mut VaultIndexes, &FsPath) -> Result<R, String>,
 ) -> Result<R, String> {
-    let path = st
-        .index_path
-        .clone()
-        .ok_or_else(|| "search_unavailable".to_string())?;
     let mut guard = st
-        .search
+        .indexes
         .lock()
-        .map_err(|_| "search_unavailable".to_string())?;
-    if guard.is_none() {
-        let (index, _) = SearchIndex::open_or_reconcile(&path, &st.root)?;
-        *guard = Some(index);
-    }
-    operation(guard.as_mut().expect("index initialized"), &st.root)
+        .map_err(|_| "vault_unavailable".to_string())?;
+    operation(&mut guard, &st.root)
 }
 
-fn update_search_note(st: &Arc<ServerState>, note: &NoteContent) {
-    if let Ok(mut guard) = st.search.lock() {
-        if let Some(index) = guard.as_mut() {
-            let _ = index.upsert_note(note);
-        }
+fn start_watcher(st: &Arc<ServerState>) -> Result<VaultWatcher, String> {
+    let active = Arc::downgrade(st);
+    VaultWatcher::start(st.root.clone(), move |cancelled, scan| {
+        let Some(st) = active.upgrade() else {
+            return Ok(());
+        };
+        with_indexes(&st, |indexes, _| {
+            if !cancelled.load(Ordering::Acquire) {
+                st.events.publish(scan.apply(indexes)?);
+            }
+            Ok(())
+        })
+    })
+    .map(|(watcher, _)| watcher)
+}
+
+async fn indexed_mutation<T: Send + 'static>(
+    st: Arc<ServerState>,
+    operation: impl FnOnce(&mut VaultIndexes, &FsPath) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(move || with_indexes(&st, operation))
+        .await
+        .map_err(|_| "vault_unavailable".to_string())?
+}
+
+fn link_error(code: &'static str) -> Response {
+    let status = match code {
+        "note_not_found" => StatusCode::NOT_FOUND,
+        "invalid_link_target" => StatusCode::BAD_REQUEST,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": code, "code": code })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct BacklinkQuery {
+    target: String,
+}
+
+async fn get_backlinks(
+    State(st): State<Arc<ServerState>>,
+    query: Result<Query<BacklinkQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return link_error("invalid_link_target");
+    };
+    match tokio::task::spawn_blocking(move || backlinks(&st.root, &query.target)).await {
+        Ok(Ok(links)) => Json(links).into_response(),
+        Ok(Err(code)) => link_error(code),
+        Err(_) => link_error("vault_unavailable"),
     }
 }
 
-fn update_search_delete(st: &Arc<ServerState>, relative_path: &str) {
-    if let Ok(mut guard) = st.search.lock() {
-        if let Some(index) = guard.as_mut() {
-            let _ = index.remove_note(relative_path);
-        }
-    }
+#[derive(Deserialize)]
+struct EventsQuery {
+    since: Option<u64>,
 }
 
-fn update_tasks_note(st: &Arc<ServerState>, note: &NoteContent) {
-    if let Ok(mut guard) = st.tasks.lock() {
-        if let Some(index) = guard.as_mut() {
-            index.upsert_note(&note.relative_path, &note.content);
-        }
-    }
-}
-
-fn update_tasks_delete(st: &Arc<ServerState>, relative_path: &str) {
-    if let Ok(mut guard) = st.tasks.lock() {
-        if let Some(index) = guard.as_mut() {
-            index.remove_note(relative_path);
-        }
-    }
+async fn get_events(
+    State(st): State<Arc<ServerState>>,
+    Query(query): Query<EventsQuery>,
+) -> Json<EventPage> {
+    Json(st.events.poll(query.since).await)
 }
 
 fn prepare_index_path(
@@ -274,12 +301,14 @@ struct CreateBody {
 }
 
 async fn post_note(State(st): State<Arc<ServerState>>, Json(body): Json<CreateBody>) -> Response {
-    match create_note(&st.root, body.folder.as_deref(), &body.title) {
-        Ok(note) => {
-            update_search_note(&st, &note);
-            update_tasks_note(&st, &note);
-            (StatusCode::CREATED, Json(note)).into_response()
-        }
+    match indexed_mutation(st, move |indexes, root| {
+        let note = create_note(root, body.folder.as_deref(), &body.title)?;
+        indexes.record_write(root, &note);
+        Ok(note)
+    })
+    .await
+    {
+        Ok(note) => (StatusCode::CREATED, Json(note)).into_response(),
         Err(e) => api_error(e),
     }
 }
@@ -296,17 +325,19 @@ async fn put_note(
     Path(relative_path): Path<String>,
     Json(body): Json<SaveBody>,
 ) -> Response {
-    match save_note(
-        &st.root,
-        &relative_path,
-        &body.content,
-        body.expected_modified_at.as_deref(),
-    ) {
-        Ok(note) => {
-            update_search_note(&st, &note);
-            update_tasks_note(&st, &note);
-            Json(note).into_response()
-        }
+    match indexed_mutation(st, move |indexes, root| {
+        let note = save_note(
+            root,
+            &relative_path,
+            &body.content,
+            body.expected_modified_at.as_deref(),
+        )?;
+        indexes.record_write(root, &note);
+        Ok(note)
+    })
+    .await
+    {
+        Ok(note) => Json(note).into_response(),
         Err(e) => api_error(e),
     }
 }
@@ -315,12 +346,14 @@ async fn remove_note(
     State(st): State<Arc<ServerState>>,
     Path(relative_path): Path<String>,
 ) -> Response {
-    match delete_note_and_bookmark(&st.root, &relative_path) {
-        Ok(()) => {
-            update_search_delete(&st, &relative_path);
-            update_tasks_delete(&st, &relative_path);
-            StatusCode::NO_CONTENT.into_response()
-        }
+    match indexed_mutation(st, move |indexes, root| {
+        delete_note_and_bookmark(root, &relative_path)?;
+        indexes.remove(&relative_path.replace('\\', "/"));
+        Ok(())
+    })
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => api_error(e),
     }
 }
@@ -349,12 +382,23 @@ async fn post_bookmark_toggle(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RenderBody {
     content: String,
+    source_path: Option<String>,
 }
 
-async fn render(Json(body): Json<RenderBody>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "html": render_markdown(&body.content) }))
+async fn render(State(st): State<Arc<ServerState>>, Json(body): Json<RenderBody>) -> Response {
+    let rendered = tokio::task::spawn_blocking(move || match body.source_path {
+        Some(source) => render_note_markdown(&st.root, &body.content, &source),
+        None => Ok(render_markdown(&body.content)),
+    })
+    .await;
+    match rendered {
+        Ok(Ok(html)) => Json(serde_json::json!({ "html": html })).into_response(),
+        Ok(Err(code)) => link_error(code),
+        Err(_) => link_error("vault_unavailable"),
+    }
 }
 
 async fn get_preferences(
@@ -404,43 +448,21 @@ async fn search(
         Ok(body) => body,
         Err(_) => return preferences_error(StatusCode::BAD_REQUEST, "invalid_query"),
     };
-    let task = tokio::task::spawn_blocking(move || {
-        with_search(&st, |index, root| {
-            index.search(root, &body.query, body.limit)
-        })
+    match indexed_mutation(st, move |indexes, root| {
+        indexes.search(root)?.search(root, &body.query, body.limit)
     })
-    .await;
-    match task {
-        Ok(Ok(response)) => Json(response).into_response(),
-        Ok(Err(error)) => search_error(error),
-        Err(_) => preferences_error(StatusCode::INTERNAL_SERVER_ERROR, "search_unavailable"),
+    .await
+    {
+        Ok(response) => Json(response).into_response(),
+        Err(error) => search_error(error),
     }
 }
 
 async fn reindex(State(st): State<Arc<ServerState>>) -> Response {
-    let search_state = st.clone();
-    let task = tokio::task::spawn_blocking(move || {
-        with_search(&search_state, |index, root| index.rebuild(root))
-    })
-    .await;
-    let response = match task {
-        Ok(Ok(status)) => Json(status).into_response(),
-        Ok(Err(error)) => search_error(error),
-        Err(_) => preferences_error(StatusCode::INTERNAL_SERVER_ERROR, "search_unavailable"),
-    };
-    // Réindexation des tâches : la réponse attend l'index pour rester
-    // déterministe dans les tests ; en cas d'échec le cache est vidé.
-    let tasks_state = st.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Ok(mut guard) = tasks_state.tasks.lock() {
-            match TaskIndex::build(&tasks_state.root) {
-                Ok(index) => *guard = Some(index),
-                Err(_) => *guard = None,
-            }
-        }
-    })
-    .await;
-    response
+    match indexed_mutation(st, |indexes, root| indexes.reindex(root)).await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => search_error(error),
+    }
 }
 
 #[derive(Deserialize)]
@@ -473,27 +495,22 @@ async fn tasks_query(
     if body.query.trim().is_empty() {
         return preferences_error(StatusCode::BAD_REQUEST, "invalid_task_query");
     }
-    let result = tokio::task::spawn_blocking(move || {
-        let mut guard = st
-            .tasks
-            .lock()
-            .map_err(|_| "tasks_unavailable".to_string())?;
-        if guard.is_none() {
-            *guard = Some(TaskIndex::build(&st.root)?);
-        }
-        let index = guard.as_ref().expect("index de tâches initialisé");
-        Ok::<_, String>(query_tasks(index, &body.query, today_local()))
+    let result = indexed_mutation(st, move |indexes, root| {
+        Ok(query_tasks(
+            indexes.tasks(root)?,
+            &body.query,
+            today_local(),
+        ))
     })
     .await;
     match result {
-        Ok(Ok(Ok(query_result))) => Json(query_result).into_response(),
-        Ok(Ok(Err(query_error))) => tasks_query_error(query_error),
-        Ok(Err(error)) => (
+        Ok(Ok(query_result)) => Json(query_result).into_response(),
+        Ok(Err(query_error)) => tasks_query_error(query_error),
+        Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": error, "code": "tasks_unavailable" })),
         )
             .into_response(),
-        Err(_) => preferences_error(StatusCode::INTERNAL_SERVER_ERROR, "tasks_unavailable"),
     }
 }
 
@@ -508,6 +525,8 @@ fn build_app(st: Arc<ServerState>) -> Router {
         )
         .route("/api/bookmarks", get(get_bookmarks))
         .route("/api/bookmarks/toggle", post(post_bookmark_toggle))
+        .route("/api/links/backlinks", get(get_backlinks))
+        .route("/api/vault/events", get(get_events))
         .route("/api/render", post(render))
         .route("/api/search", post(search))
         .route("/api/tasks/query", post(tasks_query))
@@ -556,11 +575,15 @@ async fn main() {
     let st = Arc::new(ServerState {
         root,
         config_dir,
-        index_path,
-        search: Mutex::new(None),
-        tasks: Mutex::new(None),
+        indexes: Mutex::new(VaultIndexes::new(index_path)),
+        events: EventStream::default(),
         identities,
     });
+    let _watcher = start_watcher(&st)
+        .map_err(|_| {
+            eprintln!("Watcher du vault indisponible ; édition des notes conservée");
+        })
+        .ok();
     let app = build_app(st.clone());
 
     println!(
@@ -573,11 +596,11 @@ async fn main() {
         .expect("Port indisponible");
     let index_state = st.clone();
     tokio::spawn(async move {
-        let result = tokio::task::spawn_blocking(move || {
-            with_search(&index_state, |index, root| index.reconcile(root))
+        let result = indexed_mutation(index_state, |indexes, root| {
+            indexes.search(root).map(|_| ())
         })
         .await;
-        if !matches!(result, Ok(Ok(_))) {
+        if result.is_err() {
             eprintln!("Index de recherche indisponible ; édition des notes conservée");
         }
     });
@@ -597,9 +620,8 @@ mod tests {
         Arc::new(ServerState {
             root: PathBuf::from("/lgo-sidian-test-unused"),
             config_dir: PathBuf::from("/lgo-sidian-test-unused"),
-            index_path: None,
-            search: Mutex::new(None),
-            tasks: Mutex::new(None),
+            indexes: Mutex::new(VaultIndexes::default()),
+            events: EventStream::default(),
             identities,
         })
     }
@@ -691,6 +713,259 @@ mod tests {
         serde_json::from_slice(&bytes).unwrap()
     }
 
+    #[tokio::test]
+    async fn backlinks_and_scoped_render_http_contract() {
+        let token = "test-links-http-token";
+        let (state, app, base) = search_fixture(token);
+        fs::create_dir(state.root.join("Sub")).unwrap();
+        fs::write(
+            state.root.join("Sub/Source.md"),
+            "---\nignored: [[Alpha]]\n---\n\n[[Alpha#Heading|Alias]]\n`[[Alpha]]`\n![[Alpha]]\n",
+        )
+        .unwrap();
+        fs::write(state.root.join("Empty.md"), "# Empty").unwrap();
+        let route = "/api/links/backlinks?target=Alpha.md";
+        assert_eq!(
+            send(app.clone(), Method::GET, route, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = send(app.clone(), Method::GET, route, Some(token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!([
+                {"source": "Sub/Source.md", "line": 5, "alias": "Alias"},
+                {"source": "Sub/Source.md", "line": 7},
+            ])
+        );
+        let response = send(
+            app.clone(),
+            Method::GET,
+            "/api/links/backlinks?target=Empty.md",
+            Some(token),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await, serde_json::json!([]));
+        for (query, status, code) in [
+            (
+                "?target=Gone%2FNote.md",
+                StatusCode::NOT_FOUND,
+                "note_not_found",
+            ),
+            (
+                "?target=..%2FAlpha.md",
+                StatusCode::BAD_REQUEST,
+                "invalid_link_target",
+            ),
+            (
+                "?target=.obsidian%2FA.md",
+                StatusCode::BAD_REQUEST,
+                "invalid_link_target",
+            ),
+            ("", StatusCode::BAD_REQUEST, "invalid_link_target"),
+        ] {
+            let response = send(
+                app.clone(),
+                Method::GET,
+                &format!("/api/links/backlinks{query}"),
+                Some(token),
+            )
+            .await;
+            assert_eq!(response.status(), status);
+            assert_eq!(json_body(response).await["code"], code);
+        }
+        for (body, expected) in [
+            (
+                serde_json::json!({"content":"![[Alpha]]"}),
+                "<a href=\"vault-note:Alpha\"",
+            ),
+            (
+                serde_json::json!({"content":"![[Alpha]]", "sourcePath":"Sub/Source.md"}),
+                "href=\"vault-note:Alpha.md\"",
+            ),
+            (
+                serde_json::json!({"content":"![[../Alpha]]", "sourcePath":"Sub/Source.md"}),
+                "data-embed-error=\"invalid\"",
+            ),
+        ] {
+            let response =
+                send_json(app.clone(), Method::POST, "/api/render", Some(token), body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let json = json_body(response).await;
+            assert!(json["html"].as_str().unwrap().contains(expected), "{json}");
+        }
+        let invalid = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/render",
+            Some(token),
+            serde_json::json!({"content":"![[Alpha]]", "sourcePath":"../outside.md"}),
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_body(invalid).await["code"], "invalid_link_target");
+        drop(app);
+        drop(state);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    async fn poll_for_event(
+        app: &Router,
+        token: &str,
+        cursor: &mut u64,
+        kind: &str,
+        path: &str,
+    ) -> serde_json::Value {
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            loop {
+                let response = send(
+                    app.clone(),
+                    Method::GET,
+                    &format!("/api/vault/events?since={cursor}"),
+                    Some(token),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let page = json_body(response).await;
+                assert_eq!(page["resync"], false, "{page}");
+                let next = page["cursor"].as_u64().unwrap();
+                assert!(next >= *cursor);
+                *cursor = next;
+                if page["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == kind && event["path"] == path)
+                {
+                    return page;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("watcher did not report {kind}: {path}"))
+    }
+
+    #[tokio::test]
+    async fn watcher_http_reports_external_changes_after_both_indexes_are_current() {
+        let token = "test-events-http-token";
+        let (state, app, base) = search_fixture(token);
+        let root = &state.root;
+        fs::create_dir(root.join("Old")).unwrap();
+        let file = root.join("Old/Tasks.md");
+        fs::write(&file, "- [ ] banana").unwrap();
+
+        let watcher = start_watcher(&state).unwrap();
+        let anonymous = send(app.clone(), Method::GET, "/api/vault/events?since=0", None).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let init =
+            json_body(send(app.clone(), Method::GET, "/api/vault/events", Some(token)).await).await;
+        assert_eq!(init["resync"], true);
+        assert_eq!(init["events"], serde_json::json!([]));
+        let mut cursor = init["cursor"].as_u64().unwrap();
+
+        // Initialize both caches before editing outside the application.
+        let tasks = |query| {
+            send_json(
+                app.clone(),
+                Method::POST,
+                "/api/tasks/query",
+                Some(token),
+                serde_json::json!({"query": query}),
+            )
+        };
+        let search = |query| {
+            send_json(
+                app.clone(),
+                Method::POST,
+                "/api/search",
+                Some(token),
+                serde_json::json!({"query": query}),
+            )
+        };
+        assert_eq!(
+            json_body(tasks("description includes banana").await).await["total"],
+            1
+        );
+        assert_eq!(
+            json_body(search("banana").await).await["results"][0]["relativePath"],
+            "Old/Tasks.md"
+        );
+
+        // Coarse metadata alone cannot detect this edit: the size and mtime are
+        // unchanged. A native hint must make both caches re-read the file.
+        let stamp = fs::metadata(&file).unwrap().modified().unwrap();
+        let temporary = root.join("Old/Tasks.tmp.md");
+        let mut atomic = fs::File::create(&temporary).unwrap();
+        std::io::Write::write_all(&mut atomic, b"- [ ] orchid").unwrap();
+        atomic.set_modified(stamp).unwrap();
+        drop(atomic);
+        fs::rename(temporary, &file).unwrap();
+        let page = poll_for_event(&app, token, &mut cursor, "update", "Old/Tasks.md").await;
+        assert!(
+            page["events"].as_array().unwrap().iter().all(|event| {
+                event["path"] != "Old/Tasks.tmp.md" && event["rootPath"] == display_path(root)
+            }),
+            "{page}"
+        );
+        assert_eq!(
+            json_body(tasks("description includes orchid").await).await["total"],
+            1
+        );
+        assert_eq!(
+            json_body(tasks("description includes banana").await).await["total"],
+            0
+        );
+        assert_eq!(
+            json_body(search("orchid").await).await["results"][0]["relativePath"],
+            "Old/Tasks.md"
+        );
+        assert_eq!(
+            json_body(search("banana").await).await["results"],
+            serde_json::json!([])
+        );
+
+        with_indexes(&state, |indexes, root| {
+            fs::rename(root.join("Old"), root.join("New")).unwrap();
+            // Ensure a native batch arriving during reindex isn't lost or
+            // applied to a replaced cache.
+            indexes.reindex(root).map(|_| ())
+        })
+        .unwrap();
+        let page = poll_for_event(&app, token, &mut cursor, "create", "New/Tasks.md").await;
+        assert!(
+            page["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| { event["kind"] == "delete" && event["path"] == "Old/Tasks.md" }),
+            "{page}"
+        );
+        assert_eq!(
+            json_body(search("orchid").await).await["results"][0]["relativePath"],
+            "New/Tasks.md"
+        );
+        assert_eq!(
+            json_body(tasks("description includes orchid").await).await["total"],
+            1
+        );
+
+        fs::remove_dir_all(root.join("New")).unwrap(); // isolated fixture only
+        poll_for_event(&app, token, &mut cursor, "delete", "New/Tasks.md").await;
+        assert_eq!(
+            json_body(tasks("description includes orchid").await).await["total"],
+            0
+        );
+        assert_eq!(
+            json_body(search("orchid").await).await["results"],
+            serde_json::json!([])
+        );
+        drop(watcher);
+        drop(app);
+        drop(state);
+        let _ = fs::remove_dir_all(base);
+    }
+
     fn search_fixture(token: &str) -> (Arc<ServerState>, Router, PathBuf) {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -707,14 +982,12 @@ mod tests {
         fs::create_dir_all(&config_dir).unwrap();
         fs::write(root.join("Alpha.md"), "# Alpha\ncontenu unique").unwrap();
         let index_path = prepare_index_path(&index_dir, &root, &config_dir).unwrap();
-        let (index, _) = SearchIndex::open_or_reconcile(&index_path, &root).unwrap();
         let identities = parse_identities(None, Some(token)).unwrap();
         let state = Arc::new(ServerState {
-            root,
+            root: validate_root(&display_path(&root)).unwrap(),
             config_dir,
-            index_path: Some(index_path),
-            search: Mutex::new(Some(index)),
-            tasks: Mutex::new(None),
+            indexes: Mutex::new(VaultIndexes::new(Some(index_path))),
+            events: EventStream::default(),
             identities,
         });
         let app = build_app(state.clone());
@@ -894,14 +1167,12 @@ mod tests {
         )
         .unwrap();
         let index_path = prepare_index_path(&index_dir, &root, &config_dir).unwrap();
-        let (index, _) = SearchIndex::open_or_reconcile(&index_path, &root).unwrap();
         let identities = parse_identities(None, Some(token)).unwrap();
         let state = Arc::new(ServerState {
-            root,
+            root: validate_root(&display_path(&root)).unwrap(),
             config_dir,
-            index_path: Some(index_path),
-            search: Mutex::new(Some(index)),
-            tasks: Mutex::new(None),
+            indexes: Mutex::new(VaultIndexes::new(Some(index_path))),
+            events: EventStream::default(),
             identities,
         });
         let app = build_app(state.clone());
@@ -927,7 +1198,10 @@ mod tests {
         // Requêtes invalides : 400 + code (ou erreur lisible), sans résultat partiel.
         for (payload, expects_query_error) in [
             (serde_json::json!({"query": ""}), false),
-            (serde_json::json!({"query": "not done", "unknown": 1}), false),
+            (
+                serde_json::json!({"query": "not done", "unknown": 1}),
+                false,
+            ),
             (serde_json::json!({}), false),
             (
                 serde_json::json!({"query": "not done\nn'importe quoi"}),
@@ -1008,7 +1282,10 @@ mod tests {
         .await;
         let after_save = json_body(response).await;
         assert_eq!(after_save["total"], 1);
-        assert_eq!(after_save["tasks"][0]["description"], "Nouvelle tâche #lgo #p1");
+        assert_eq!(
+            after_save["tasks"][0]["description"],
+            "Nouvelle tâche #lgo #p1"
+        );
 
         let deleted = send_json(
             app.clone(),

@@ -17,6 +17,14 @@ Le même cœur Rust et le même frontend sont exposés de deux façons :
 - **Sidebar redimensionnable** : poignée verticale souris/tactile et clavier (flèches, `Maj` + flèches, `Home`/`End`) ; `Entrée` ou double-clic réinitialise à 260 px. La préférence globale est synchronisée par identité/runtime, avec cache local de secours.
 - **Recherche lexicale floue** : panneau dédié (`Ctrl/Cmd+K`), titres et contenu, accents/casse, petites fautes OSA, requêtes multi-mots classées, boost phrase/titre et extraits surlignés sans injection HTML. Ce n’est **pas un RAG génératif** : aucun IA, embedding ou service externe.
 
+## Lot V2 — candidat v0.3.0, sans release
+
+- **Liens entrants** : le panneau de la note regroupe les `[[liens]]` et `![[embeds]]` qui la citent. Un clic ouvre la source à la ligne indiquée.
+- **Embeds de notes** : `![[Note|Alias]]` seul sur une ligne affiche le contenu sans frontmatter en édition en direct (hors curseur), split et lecture. Le titre ouvre la note embarquée. Les images intégrées restent prises en charge.
+- **Surveillance du vault** : les modifications externes mettent à jour l'explorateur, les récents, la recherche et les tâches. Si la note ouverte est modifiée localement, son texte est conservé.
+- **Palette `Ctrl/Cmd+P`** : recherchez une note ou une commande par correspondance floue ; choisissez au clavier ou à la souris.
+- **Menu natif Windows** : langue et mode suivent l'interface ; l'action Quitter est annulée si la note modifiée ne peut pas être sauvegardée. Le menu web ne change pas.
+
 ## Démarrage rapide — Docker local
 
 ```powershell
@@ -53,7 +61,7 @@ Sans token configuré et sans `LGO_SIDIAN_REQUIRE_AUTH=true` (mode local), les A
 - L’index SQLite FTS5 est un **cache dérivé reconstruisable**, jamais une seconde source de vérité. Il est réconcilié à l’ouverture et après create/save/delete ; le panneau permet aussi une reconstruction manuelle.
 - Sur desktop, une base par vault est placée dans `app_data_dir()/search-indexes/<SHA-256 du chemin>.sqlite3`. Sur serveur, `LGO_SIDIAN_INDEX_DIR` vaut `/app/index` et les Compose montent le volume dédié `lgo-sidian-index`, distinct de `/app/config` et du vault.
 - La recherche et `/api/reindex` réutilisent le middleware Bearer existant. L’index serveur est partagé par les identités autorisées du même vault et contient des dérivés potentiellement sensibles du contenu : il doit être protégé comme le vault.
-- Sans watcher, une modification externe pendant que l’application reste ouverte nécessite une réconciliation à la prochaine ouverture ou une reconstruction manuelle.
+- Dans le lot V2, les modifications externes détectées par le watcher mettent aussi à jour Recherche et Tasks. La reconstruction manuelle reste disponible.
 
 ## Développement desktop
 

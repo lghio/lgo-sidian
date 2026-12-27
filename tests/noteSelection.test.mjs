@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { selectNoteSafely } from '../src/js/noteSelection.js';
+import { navigateToNoteLine, selectNoteSafely } from '../src/js/noteSelection.js';
 
 test('note selection stops before read when saving fails or dirty remains true', async (t) => {
   for (const scenario of [
@@ -160,4 +160,31 @@ test('edits made during read are saved again or block selection', async (t) => {
     assert.equal(result, 'selected');
     assert.deepEqual(order, ['read', 'save', 'selected']);
   });
+});
+test('line navigation requires a successful selection AND the same path, token and epoch', async () => {
+  const path = 'nested/Source.md';
+  for (const [status, changes, expected] of [
+    ['selected', {}, [4]],
+    ['save-failed', {}, []],
+    ['read-failed', {}, []],
+    ['selected', { token: 2 }, []],
+    ['selected', { epoch: 2 }, []],
+    ['selected', { path: 'Wrong.md' }, []],
+    ['selected', { dirty: true }, []],
+  ]) {
+    let selection = { token: 1, epoch: 1, path, dirty: false };
+    const jumps = [];
+    await navigateToNoteLine({
+      path, line: 5,
+      selectNote: async () => {
+        await Promise.resolve();
+        selection = { ...selection, ...changes };
+        return status;
+      },
+      getSelection: () => selection,
+      moveToLine: (line) => jumps.push(line),
+      onError: (error) => assert.fail(String(error)),
+    });
+    assert.deepEqual(jumps, expected);
+  }
 });

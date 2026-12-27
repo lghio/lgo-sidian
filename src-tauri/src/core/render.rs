@@ -1,5 +1,15 @@
-use comrak::{markdown_to_html, Options};
+use std::{collections::BTreeMap, fmt::Write as _, io::Write as _, path::Path};
+
+use comrak::{
+    html::{format_node_default, ChildRendering},
+    nodes::NodeValue,
+    parse_document, Arena, Options,
+};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+
+use super::links::{extract_links, normalize_newlines, split_fragment, Link, NoteCatalog};
+use super::note::read_public_note;
+use super::vault::{normalize_public_note, public_note_path};
 
 /// Encode les liens internes tout en gardant `.`, `-`, `_`, `/` lisibles.
 const VAULT_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
@@ -7,8 +17,6 @@ const VAULT_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
     .remove(b'/');
-use regex::Regex;
-use std::sync::OnceLock;
 
 /// Supprime un éventuel frontmatter YAML en tête de note (`---` ... `---`).
 pub fn strip_frontmatter(input: &str) -> &str {
@@ -30,44 +38,7 @@ pub fn strip_frontmatter(input: &str) -> &str {
     body
 }
 
-fn wiki_link_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(!?)\[\[([^\]\|]+?)(?:\|([^\]]+))?\]\]").unwrap())
-}
-
-fn is_image(target: &str) -> bool {
-    let lower = target.to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-}
-
-/// Convertit `[[Note|Alias]]` et `![[Image.png]]` en liens Markdown internes.
-pub fn preprocess_wiki_links(input: &str) -> String {
-    wiki_link_re()
-        .replace_all(input, |caps: &regex::Captures| {
-            let bang = &caps[1];
-            let target = caps[2].trim();
-            let alias = caps
-                .get(3)
-                .map(|m| m.as_str().trim())
-                .filter(|s| !s.is_empty());
-            let encoded = utf8_percent_encode(target, VAULT_ENCODE).to_string();
-            if !bang.is_empty() && is_image(target) {
-                let label = alias.unwrap_or(target);
-                format!("![{}](vault-asset:{})", label.replace(']', ""), encoded)
-            } else {
-                let label = alias.unwrap_or(target).replace(']', "");
-                format!("[{}](vault-note:{})", label, encoded)
-            }
-        })
-        .into_owned()
-}
-
-/// Rendu Markdown (GFM) vers HTML sûr : HTML brut désactivé, frontmatter masqué.
-pub fn render_markdown(content: &str) -> String {
-    let body = strip_frontmatter(content);
-    let processed = preprocess_wiki_links(body);
+pub(crate) fn markdown_options() -> Options<'static> {
     let mut options = Options::default();
     options.extension.table = true;
     options.extension.tasklist = true;
@@ -75,12 +46,205 @@ pub fn render_markdown(content: &str) -> String {
     options.extension.autolink = true;
     options.parse.smart = false;
     options.render.unsafe_ = false;
-    markdown_to_html(&processed, &options)
+    options
+}
+
+const EMBED_MARKER: &str = "<!--lgo-note-embed-->";
+const MAX_EMBED_DEPTH: usize = 4;
+const MAX_EMBEDS: usize = 24;
+const MAX_EMBED_BYTES: usize = 1024 * 1024;
+
+comrak::create_formatter!(EmbedFormatter<BTreeMap<usize, String>>, {
+    NodeValue::HtmlBlock(ref block) => |context, node, entering| {
+        if entering && block.literal.trim() == EMBED_MARKER {
+            let line = node.data.borrow().sourcepos.start.line;
+            if let Some(html) = context.user.remove(&line) {
+                context.write_all(html.as_bytes())?;
+                return Ok(ChildRendering::HTML);
+            }
+        }
+        // Only generated blocks at recorded positions bypass raw HTML filtering.
+        return format_node_default(context, node, entering);
+    },
+});
+
+fn markdown_literal(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+fn html_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn append_link(out: &mut String, link: &Link, resolved: Option<&str>) {
+    let label = markdown_literal(link.alias.unwrap_or(link.target));
+    let image = link.is_image();
+    let target = if let Some(path) = resolved {
+        match split_fragment(link.target).1 {
+            Some(fragment) => format!("{path}#{fragment}"),
+            None => path.to_owned(),
+        }
+    } else {
+        link.target.to_owned()
+    };
+    let scheme = if image { "vault-asset" } else { "vault-note" };
+    if image {
+        out.push('!');
+    }
+    let _ = write!(
+        out,
+        "[{label}]({scheme}:{})",
+        utf8_percent_encode(&target, VAULT_ENCODE)
+    );
+}
+
+struct EmbedScope<'a> {
+    root: &'a Path,
+    catalog: NoteCatalog,
+    stack: Vec<String>,
+    remaining: usize,
+    bytes: usize,
+}
+
+impl EmbedScope<'_> {
+    fn resolve(&self, link: &Link) -> Result<Option<&str>, &'static str> {
+        self.catalog
+            .resolve(self.stack.last().unwrap(), link.target)
+            .map_err(|_| "invalid")
+    }
+
+    fn embed(&mut self, link: &Link) -> Result<String, &'static str> {
+        if self.remaining == 0 || self.bytes == 0 {
+            return Err("depth");
+        }
+        self.remaining -= 1;
+        let target = self.resolve(link)?.ok_or("missing")?.to_owned();
+        if self.stack.contains(&target) {
+            return Err("cycle");
+        }
+        if self.stack.len() > MAX_EMBED_DEPTH {
+            return Err("depth");
+        }
+        let note = read_public_note(self.root, &target, self.bytes)
+            .map_err(|error| match error {
+                "note_limit" => "depth",
+                _ => "invalid",
+            })?
+            .ok_or("missing")?;
+        self.bytes -= note.content.len();
+        let title = link.alias.unwrap_or_else(|| {
+            Path::new(&target)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or(&target)
+        });
+        self.stack.push(target.clone());
+        let nested = render(&note.content, Some(self));
+        self.stack.pop();
+        Ok(format!(
+            "<div class=\"note-embed\"><a href=\"vault-note:{}\">{}</a>\n{nested}</div>\n",
+            utf8_percent_encode(&target, VAULT_ENCODE),
+            html_text(title),
+        ))
+    }
+}
+
+fn render(content: &str, mut scope: Option<&mut EmbedScope<'_>>) -> String {
+    let normalized = normalize_newlines(content);
+    let body = strip_frontmatter(&normalized);
+    let links = extract_links(body);
+    let options = markdown_options();
+    let mut embeds = BTreeMap::new();
+    let mut processed = String::new();
+    let mut end = 0;
+    if !links.is_empty() {
+        for link in links {
+            processed.push_str(&body[end..link.start]);
+            let raw = &body[link.start..link.end];
+            if link.embed && !link.is_image() {
+                if !link.standalone {
+                    processed.push_str(&markdown_literal(raw));
+                } else if let Some(scope) = scope.as_deref_mut() {
+                    let html = scope.embed(&link).unwrap_or_else(|error| {
+                        format!(
+                            "<div class=\"note-embed\" data-embed-error=\"{error}\">{}</div>\n",
+                            html_text(raw)
+                        )
+                    });
+                    embeds.insert(link.line, html);
+                    // This CommonMark block can interrupt a paragraph; its source
+                    // line still matches the original document, with no added lines.
+                    processed.push_str(EMBED_MARKER);
+                } else {
+                    append_link(&mut processed, &link, None);
+                }
+            } else {
+                let resolved = if link.is_image() {
+                    None
+                } else {
+                    scope
+                        .as_ref()
+                        .and_then(|scope| scope.resolve(&link).ok().flatten())
+                };
+                append_link(&mut processed, &link, resolved);
+            }
+            end = link.end;
+        }
+        processed.push_str(&body[end..]);
+    }
+    let input = if end == 0 { body } else { &processed };
+    let arena = Arena::new();
+    let doc = parse_document(&arena, input, &options);
+    let mut output = Vec::new();
+    EmbedFormatter::format_document(doc, &options, &mut output, embeds)
+        .expect("formatting Markdown into a Vec cannot fail");
+    String::from_utf8(output).expect("Comrak output is UTF-8")
+}
+
+/// Unscoped Markdown. It never reads a vault or expands note embeds.
+pub fn render_markdown(content: &str) -> String {
+    render(content, None)
+}
+
+/// `source_path` identifies the note that contains the provided (possibly unsaved)
+/// text. Never read the source from disk in place of the text from the editor.
+pub fn render_note_markdown(
+    root: &Path,
+    content: &str,
+    source_path: &str,
+) -> Result<String, &'static str> {
+    let source = normalize_public_note(source_path)?;
+    public_note_path(root, &source)?;
+    if !content.contains("[[") {
+        return Ok(render_markdown(content));
+    }
+    let catalog = NoteCatalog::build(root)?;
+    let source = catalog.path(&source).unwrap_or(&source).to_owned();
+    Ok(render(
+        content,
+        Some(&mut EmbedScope {
+            root,
+            catalog,
+            stack: vec![source],
+            remaining: MAX_EMBEDS,
+            bytes: MAX_EMBED_BYTES,
+        }),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn strips_yaml_frontmatter() {
@@ -134,6 +298,102 @@ mod tests {
             html.contains("<pre><code class=\"language-tasks\">"),
             "got: {}",
             html
+        );
+    }
+
+    #[test]
+    fn scoped_embeds_render_only_on_their_own_line_and_cannot_inject_html() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir(root.join("Work")).unwrap();
+        fs::write(root.join("Target.md"), "# Wrong target").unwrap();
+        fs::write(
+            root.join("Work/Target.md"),
+            concat!(
+                "---\nsecret: hidden-frontmatter\n---\n",
+                "# Embedded\n\n<script>alert(1)</script>\n\n",
+                "[unsafe](javascript:alert%281%29)\n\n![[./Nested]]\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("Work/Nested.md"),
+            "```tasks\nnot done\n```\n\n![[./Source]]",
+        )
+        .unwrap();
+        let text = concat!(
+            "before\n![[./Target#Embedded|<b>Alias</b>]]\nafter\n\n",
+            "inline ![[Target]] and ![[photo.png]] and `![[Target]]`\n\n",
+            "![[Missing|<script>]]\n![[../Target]]\n\n",
+            "<!--lgo-note-embed-->\n"
+        );
+        let html = render_note_markdown(root, text, "Work/Source.md").unwrap();
+        assert!(html.contains("<p>before</p>"), "{html}");
+        assert!(html.contains("<p>after</p>"), "{html}");
+        assert!(
+            html.contains("href=\"vault-note:Work/Target.md\">&lt;b&gt;Alias&lt;/b&gt;"),
+            "{html}"
+        );
+        assert!(
+            html.contains("href=\"vault-note:Work/Nested.md\""),
+            "{html}"
+        );
+        assert!(html.contains("<h1>Embedded</h1>"), "{html}");
+        assert!(html.contains("class=\"language-tasks\""), "{html}");
+        assert!(html.contains("inline ![[Target]]"), "{html}");
+        assert!(html.contains("<code>![[Target]]</code>"), "{html}");
+        assert!(html.contains("src=\"vault-asset:photo.png\""), "{html}");
+        assert!(html.contains("data-embed-error=\"missing\""), "{html}");
+        assert!(html.contains("data-embed-error=\"invalid\""), "{html}");
+        for forbidden in [
+            "Wrong target",
+            "hidden-frontmatter",
+            "<b>Alias",
+            "<script>",
+            "href=\"javascript:",
+        ] {
+            assert!(!html.contains(forbidden), "{forbidden}: {html}");
+        }
+        assert_eq!(
+            html.matches("href=\"vault-note:Work/Target.md\"").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn scoped_embeds_guard_cycles_depth_total_count_and_bytes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::write(root.join("A.md"), "![[B]]").unwrap();
+        fs::write(root.join("B.md"), "![[A]]\n![[B]]").unwrap();
+        let html = render_note_markdown(root, "![[B]]", "A.md").unwrap();
+        assert_eq!(
+            html.matches("data-embed-error=\"cycle\"").count(),
+            2,
+            "{html}"
+        );
+        for index in 1..=MAX_EMBED_DEPTH + 1 {
+            fs::write(
+                root.join(format!("{index}.md")),
+                format!("![[{}]]", index + 1),
+            )
+            .unwrap();
+        }
+        let html = render_note_markdown(root, "![[1]]", "A.md").unwrap();
+        assert!(html.contains("data-embed-error=\"depth\""), "{html}");
+        fs::write(root.join("Leaf.md"), "leaf").unwrap();
+        let html =
+            render_note_markdown(root, &"![[Leaf]]\n".repeat(MAX_EMBEDS + 1), "A.md").unwrap();
+        assert_eq!(
+            html.matches("href=\"vault-note:Leaf.md\"").count(),
+            MAX_EMBEDS
+        );
+        fs::write(root.join("Big.md"), vec![b'a'; MAX_EMBED_BYTES + 1]).unwrap();
+        let html = render_note_markdown(root, "![[Big]]", "A.md").unwrap();
+        assert!(html.contains("data-embed-error=\"depth\""), "{html}");
+        assert_eq!(
+            render_note_markdown(root, "text", ".obsidian/A.md"),
+            Err("invalid_link_target")
         );
     }
 }

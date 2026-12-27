@@ -42,11 +42,40 @@ export const MESSAGES = {
   noVault: ['Aucun vault ouvert', 'No vault open'],
   noNote: ['Sélectionnez une note', 'Select a note'],
   noteNotFound: ['Note introuvable dans le vault', 'Note not found in vault'],
+  noteDeletedExternally: ['La note ouverte a été supprimée du vault.', 'The open note was deleted from the vault.'],
+  noteDeletedDirty: [
+    'Note supprimée du vault. L’enregistrement est bloqué ; vos modifications restent dans l’éditeur et peuvent être copiées.',
+    'Note deleted from the vault. Saving is blocked; your edits are still in the editor and can be copied.'
+  ],
   noteSaveRequired: [
     'Ouverture annulée : enregistrez d’abord la note courante ; vos modifications sont conservées.',
     'Open cancelled: save the current note first; your changes are preserved.'
   ],
   deleted: ['Note envoyée dans la Corbeille', 'Note moved to Recycle Bin'],
+  languagePreferences: ['Préférences de langue', 'Language preferences'],
+  quitSaveRequired: [
+    'Fermeture annulée : la note ouverte n’a pas pu être enregistrée.',
+    'Quit cancelled: the open note could not be saved.'
+  ],
+  quitFailed: ['Impossible de quitter l’application.', 'Could not quit the application.'],
+  backlinksTitle: ['Liens entrants', 'Backlinks'],
+  backlinksLoading: ['Recherche des liens entrants…', 'Loading backlinks…'],
+  backlinksEmpty: ['Aucun lien entrant pour cette note.', 'No backlinks to this note.'],
+  backlinksError: ['Impossible de charger les liens entrants.', 'Could not load backlinks.'],
+  backlinkLine: ['ligne', 'line'],
+  switcherTitle: ['Recherche rapide', 'Quick switcher'],
+  switcherLabel: ['Rechercher une note ou une commande', 'Find a note or command'],
+  switcherPlaceholder: ['Rechercher une note ou une commande…', 'Find a note or command…'],
+  switcherClose: ['Fermer la recherche rapide', 'Close quick switcher'],
+  switcherEmpty: ['Aucun résultat.', 'No matches.'],
+  switcherCommand: ['Commande', 'Command'],
+  switcherNextMode: ['Passer au mode suivant', 'Switch to next mode'],
+  embedLoading: ['Chargement de la note intégrée…', 'Loading embedded note…'],
+  embedMissing: ['Note intégrée introuvable.', 'Embedded note not found.'],
+  embedCycle: ['Inclusion circulaire de notes.', 'Circular note embed.'],
+  embedDepth: ['Imbrication de notes trop profonde.', 'Notes are embedded too deeply.'],
+  embedInvalid: ['Cible de note intégrée invalide.', 'Invalid embed target.'],
+  embedUnavailable: ['Impossible d’afficher la note intégrée.', 'Could not display the embedded note.'],
   preferencesSaveFailed: [
     'Largeur conservée localement, synchronisation des préférences indisponible.',
     'Width saved locally; preferences synchronization is unavailable.'

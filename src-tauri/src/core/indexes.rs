@@ -1,0 +1,111 @@
+//! The derived indexes share one serialization point per active vault. Both
+//! shells hold it across file mutations, lazy builds, reindexing and watcher updates.
+use std::path::{Path, PathBuf};
+
+use super::search::{ReindexStatus, SearchIndex};
+use super::tasks::TaskIndex;
+use super::types::NoteContent;
+use super::vault::{display_path, normalize_public_note, public_note_path};
+
+#[derive(Default)]
+pub struct VaultIndexes {
+    path: Option<PathBuf>,
+    search: Option<SearchIndex>,
+    tasks: Option<TaskIndex>,
+    rebuild_search: bool,
+}
+
+impl VaultIndexes {
+    pub fn new(path: Option<PathBuf>) -> Self {
+        Self {
+            path,
+            ..Self::default()
+        }
+    }
+
+    pub fn search(&mut self, root: &Path) -> Result<&mut SearchIndex, String> {
+        if self.search.is_none() {
+            let path = self.path.as_deref().ok_or("search_unavailable")?;
+            let (mut index, _) = SearchIndex::open_or_reconcile(path, root)?;
+            if self.rebuild_search {
+                index.rebuild(root)?;
+            }
+            self.search = Some(index);
+            self.rebuild_search = false;
+        }
+        Ok(self.search.as_mut().unwrap())
+    }
+
+    pub fn tasks(&mut self, root: &Path) -> Result<&TaskIndex, String> {
+        if self.tasks.is_none() {
+            self.tasks = Some(TaskIndex::build(root)?);
+        }
+        Ok(self.tasks.as_ref().unwrap())
+    }
+
+    pub fn reindex(&mut self, root: &Path) -> Result<ReindexStatus, String> {
+        let result = self.search(root).and_then(|index| index.rebuild(root));
+        if result.is_err() {
+            self.invalidate_search();
+        }
+        self.tasks = TaskIndex::build(root).ok();
+        result
+    }
+
+    pub fn invalidate_search(&mut self) {
+        self.search = None;
+        self.rebuild_search = true;
+    }
+
+    /// CRUD returns the input spelling of a path. Only index public files, using
+    /// the on-disk capitalization so watcher updates address the same cache key.
+    pub fn record_write(&mut self, root: &Path, note: &NoteContent) {
+        let Ok(Some(path)) = public_note_path(root, &note.relative_path) else {
+            return;
+        };
+        let Ok(canonical_root) = std::fs::canonicalize(root) else {
+            return;
+        };
+        let Ok(relative) = path.strip_prefix(canonical_root) else {
+            return;
+        };
+        let relative = display_path(relative);
+        if relative == note.relative_path {
+            self.upsert(note);
+        } else {
+            self.upsert(&NoteContent {
+                relative_path: relative,
+                ..note.clone()
+            });
+        }
+    }
+
+    pub fn upsert(&mut self, note: &NoteContent) {
+        if normalize_public_note(&note.relative_path).is_err() {
+            return;
+        }
+        if !self
+            .search
+            .as_mut()
+            .is_some_and(|index| index.upsert_note(note).is_ok())
+        {
+            self.invalidate_search();
+        }
+        if let Some(tasks) = self.tasks.as_mut() {
+            tasks.upsert_note(&note.relative_path, &note.content);
+        }
+    }
+
+    pub fn remove(&mut self, path: &str) {
+        if !self
+            .search
+            .as_mut()
+            .is_some_and(|index| index.remove_note(path).is_ok())
+        {
+            self.invalidate_search();
+        }
+        if let Some(tasks) = self.tasks.as_mut() {
+            tasks.remove_note(path);
+        }
+    }
+}

@@ -127,6 +127,7 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
   }
 
   function open() {
+    if (!dialog.open && document.querySelector('dialog[open]')) return;
     if (!dialog.open) dialog.showModal();
     input.focus();
     input.select();
@@ -142,9 +143,9 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
   });
   input.addEventListener('input', () => {
     clearTimeout(timer);
+    generation += 1;
     const query = input.value.trim();
     if (!query) {
-      generation += 1;
       results.replaceChildren();
       setStatus('searchEmpty');
       return;
@@ -188,6 +189,9 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
     open,
     close,
     runSearch,
+    refreshActive: () => {
+      if (dialog.open && input.value.trim() && !reindexButton.disabled) void runSearch();
+    },
     refreshStatus: () => setStatus(statusKey, statusDetail),
   };
 }

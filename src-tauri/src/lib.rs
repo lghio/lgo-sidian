@@ -1,98 +1,106 @@
 pub mod core;
 #[cfg(feature = "desktop")]
 mod logger;
+#[cfg(all(feature = "desktop", windows))]
+mod native_menu;
 
 pub use core::AppState;
 
 #[cfg(feature = "desktop")]
 mod desktop {
     use std::fs;
+    use std::io::Write;
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{atomic::Ordering, Arc, Mutex};
 
-    use tauri::{AppHandle, Manager, State};
+    use tauri::{AppHandle, Emitter, Manager, State};
 
-    use crate::core::bookmarks::{
-        delete_note_and_bookmark, load_bookmarks, toggle_bookmark,
-    };
+    use crate::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
+    use crate::core::indexes::VaultIndexes;
+    use crate::core::links::{backlinks, Backlink};
     use crate::core::note::{create_note, read_note, save_note};
     use crate::core::preferences::{
         load_preferences as load_preferences_file, save_preferences as save_preferences_file,
         Preferences,
     };
-    use crate::core::render::render_markdown;
+    use crate::core::render::{render_markdown, render_note_markdown};
     use crate::core::search::{ReindexStatus, SearchIndex, SearchResponse};
-    use crate::core::tasks::{today_local, query_tasks, TaskIndex, TaskQueryResult};
+    use crate::core::tasks::{query_tasks, today_local, TaskQueryResult};
     use crate::core::types::{AppInfo, BookmarkList, NoteContent, NoteMeta, VaultInfo};
-    use crate::core::vault::{
-        default_vault_path, display_path, ensure_expected_root, list_notes, validate_root,
-    };
-    use crate::core::AppState;
+    use crate::core::vault::{default_vault_path, display_path, list_notes, validate_root};
+    use crate::core::watch::VaultWatcher;
+    use crate::core::{AppState, VaultSession};
 
-    fn require_root(
-        state: &State<AppState>,
-        expected_root: Option<&str>,
-    ) -> Result<PathBuf, String> {
-        let root = state
-            .root()
-            .ok_or_else(|| "Aucun vault ouvert.".to_string())?;
-        ensure_expected_root(&root, expected_root)?;
-        Ok(root)
+    async fn blocking<T: Send + 'static>(
+        operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        tauri::async_runtime::spawn_blocking(operation)
+            .await
+            .map_err(|_| "vault_unavailable".to_string())?
     }
 
-    fn vault_info(root: &PathBuf) -> Result<VaultInfo, String> {
-        Ok(VaultInfo {
-            root_path: display_path(root),
-            notes: list_notes(root)?,
+    async fn vault_operation<T: Send + 'static>(
+        state: &State<'_, Arc<AppState>>,
+        expected_root: Option<String>,
+        operation: impl FnOnce(&Path, &mut VaultIndexes) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let state = state.inner().clone();
+        blocking(move || state.with_vault(expected_root.as_deref(), operation)).await
+    }
+
+    async fn vault_read<T: Send + 'static>(
+        state: &State<'_, Arc<AppState>>,
+        expected_root: Option<String>,
+        operation: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let state = state.inner().clone();
+        blocking(move || state.with_root(expected_root.as_deref(), operation)).await
+    }
+
+    fn activate_vault(
+        app: &AppHandle,
+        state: &Arc<AppState>,
+        root: PathBuf,
+    ) -> Result<VaultInfo, String> {
+        state.switch_vault(|| {
+            let root_path = display_path(&root);
+            let active = Arc::downgrade(state);
+            let event_app = app.clone();
+            let (watcher, notes) =
+                match VaultWatcher::start(root.clone(), move |cancelled, scan| {
+                    let Some(state) = active.upgrade() else {
+                        return Ok(());
+                    };
+                    state.with_vault(None, |_, indexes| {
+                        // Check under the session lock, even when reopening the same
+                        // path: a retired watcher must not mutate the new session.
+                        if !cancelled.load(Ordering::Acquire) {
+                            for event in scan.apply(indexes)?.events {
+                                let _ = event_app.emit_to("main", "vault://event", event);
+                            }
+                        }
+                        Ok(())
+                    })
+                }) {
+                    Ok((watcher, notes)) => (Some(watcher), notes),
+                    Err(_) => (None, list_notes(&root)?),
+                };
+            let index_path = app
+                .path()
+                .app_data_dir()
+                .ok()
+                .and_then(|dir| SearchIndex::index_path_for_vault(&dir, &root).ok());
+            let mut indexes = VaultIndexes::new(index_path);
+            let _ = indexes.search(&root);
+            Ok((
+                VaultSession {
+                    root,
+                    indexes: Mutex::new(indexes),
+                    watcher,
+                },
+                VaultInfo { root_path, notes },
+            ))
         })
-    }
-
-    fn search_index_path(app: &AppHandle, root: &Path) -> Result<PathBuf, String> {
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| format!("Répertoire de données indisponible : {error}"))?;
-        SearchIndex::index_path_for_vault(&data_dir, root)
-    }
-
-    fn initialize_search(app: &AppHandle, state: &State<AppState>, root: &Path) {
-        let initialized = search_index_path(app, root)
-            .and_then(|path| SearchIndex::open_or_reconcile(&path, root).map(|(index, _)| index));
-        if let Ok(index) = initialized {
-            state.install_search_if_root(&root, Arc::new(Mutex::new(index)));
-        }
-    }
-
-    fn update_search_note(state: &State<AppState>, note: &NoteContent) {
-        if let Some(handle) = state.search_handle() {
-            if let Ok(mut index) = handle.lock() {
-                let _ = index.upsert_note(note);
-            }
-        }
-    }
-
-    fn update_search_delete(state: &State<AppState>, relative_path: &str) {
-        if let Some(handle) = state.search_handle() {
-            if let Ok(mut index) = handle.lock() {
-                let _ = index.remove_note(relative_path);
-            }
-        }
-    }
-
-    fn update_task_note(state: &State<AppState>, note: &NoteContent) {
-        if let Some(handle) = state.task_handle() {
-            if let Ok(mut index) = handle.lock() {
-                index.upsert_note(&note.relative_path, &note.content);
-            }
-        }
-    }
-
-    fn update_task_delete(state: &State<AppState>, relative_path: &str) {
-        if let Some(handle) = state.task_handle() {
-            if let Ok(mut index) = handle.lock() {
-                index.remove_note(relative_path);
-            }
-        }
     }
 
     #[tauri::command]
@@ -104,145 +112,183 @@ mod desktop {
     }
 
     #[tauri::command]
-    fn create_default_vault(state: State<AppState>, app: AppHandle) -> Result<VaultInfo, String> {
-        let root = default_vault_path();
-        if !root.exists() {
-            fs::create_dir_all(&root)
-                .map_err(|e| format!("Création du vault impossible : {}", e))?;
-        }
-        let root = validate_root(&display_path(&root))?;
-        let welcome = root.join("Bienvenue.md");
-        if !welcome.exists() {
-            let content = concat!(
-                "# Bienvenue dans LGO Sidian\n\n",
-                "Vos notes sont des fichiers **Markdown** simples, stockés dans ce dossier.\n\n",
-                "- Passez en **Mode edit** pour écrire le texte brut.\n",
-                "- Passez en **Mode edit-preview** pour voir le rendu en direct à côté.\n",
-                "- Passez en **Mode view** pour lire sans distraction.\n\n",
-                "Essayez un lien interne : [[Ma première note]].\n"
-            );
-            let _ = fs::write(&welcome, content);
-        }
-        let info = vault_info(&root)?;
-        state.replace_root(root.clone());
-        initialize_search(&app, &state, &root);
-        Ok(info)
-    }
-
-    #[tauri::command]
-    fn open_vault(
-        path: String,
-        state: State<AppState>,
+    async fn create_default_vault(
+        state: State<'_, Arc<AppState>>,
         app: AppHandle,
     ) -> Result<VaultInfo, String> {
-        let root = validate_root(&path)?;
-        // Ne changer de vault qu'après une lecture réussie : en cas d'erreur, l'ancien
-        // contexte reste actif et une note ne peut pas être enregistrée au mauvais endroit.
-        let info = vault_info(&root)?;
-        state.replace_root(root.clone());
-        initialize_search(&app, &state, &root);
-        crate::logger::log(&app, "INFO", &format!("Vault ouvert : {}", info.root_path));
-        Ok(info)
+        let state = state.inner().clone();
+        blocking(move || {
+            let root = default_vault_path();
+            if !root.exists() {
+                fs::create_dir_all(&root)
+                    .map_err(|e| format!("Création du vault impossible : {e}"))?;
+            }
+            let root = validate_root(&display_path(&root))?;
+            let welcome = root.join("Bienvenue.md");
+            if !welcome.exists() {
+                let content = concat!(
+                    "# Bienvenue dans LGO Sidian\n\n",
+                    "Vos notes sont des fichiers **Markdown** simples, stockés dans ce dossier.\n\n",
+                    "- Passez en **Mode edit** pour écrire le texte brut.\n",
+                    "- Passez en **Mode edit-preview** pour voir le rendu en direct à côté.\n",
+                    "- Passez en **Mode view** pour lire sans distraction.\n\n",
+                    "Essayez un lien interne : [[Ma première note]].\n"
+                );
+                if let Ok(mut file) = fs::OpenOptions::new().write(true).create_new(true).open(&welcome) {
+                    let _ = file.write_all(content.as_bytes());
+                }
+            }
+            activate_vault(&app, &state, root)
+        }).await
     }
 
     #[tauri::command]
-    fn list_notes_cmd(
+    async fn open_vault(
+        path: String,
+        state: State<'_, Arc<AppState>>,
+        app: AppHandle,
+    ) -> Result<VaultInfo, String> {
+        let state = state.inner().clone();
+        blocking(move || {
+            let root = validate_root(&path)?;
+            let info = activate_vault(&app, &state, root)?;
+            crate::logger::log(&app, "INFO", "Vault ouvert.");
+            Ok(info)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn list_notes_cmd(
         expected_root: Option<String>,
-        state: State<AppState>,
+        state: State<'_, Arc<AppState>>,
     ) -> Result<Vec<NoteMeta>, String> {
-        state.with_root(expected_root.as_deref(), |root| list_notes(root))
+        vault_read(&state, expected_root, list_notes).await
     }
 
     #[tauri::command]
-    fn read_note_cmd(
+    async fn read_note_cmd(
         relative_path: String,
         expected_root: Option<String>,
-        state: State<AppState>,
+        state: State<'_, Arc<AppState>>,
     ) -> Result<NoteContent, String> {
-        state.with_root(expected_root.as_deref(), |root| read_note(root, &relative_path))
+        vault_read(&state, expected_root, move |root| {
+            read_note(root, &relative_path)
+        })
+        .await
     }
 
     #[tauri::command]
-    fn create_note_cmd(
+    async fn create_note_cmd(
         folder: Option<String>,
         title: String,
         expected_root: Option<String>,
-        state: State<AppState>,
+        state: State<'_, Arc<AppState>>,
     ) -> Result<NoteContent, String> {
-        let note = state.with_root(expected_root.as_deref(), |root| {
+        vault_operation(&state, expected_root, move |root, indexes| {
             let note = create_note(root, folder.as_deref(), &title)?;
-            update_search_note(&state, &note);
-            update_task_note(&state, &note);
+            indexes.record_write(root, &note);
             Ok(note)
-        })?;
-        Ok(note)
+        })
+        .await
     }
 
     #[tauri::command]
-    fn save_note_cmd(
+    async fn save_note_cmd(
         relative_path: String,
         content: String,
         expected_modified_at: Option<String>,
         expected_root: Option<String>,
-        state: State<AppState>,
+        state: State<'_, Arc<AppState>>,
     ) -> Result<NoteContent, String> {
-        let note = state.with_root(expected_root.as_deref(), |root| {
+        vault_operation(&state, expected_root, move |root, indexes| {
             let note = save_note(
                 root,
                 &relative_path,
                 &content,
                 expected_modified_at.as_deref(),
             )?;
-            update_search_note(&state, &note);
-            update_task_note(&state, &note);
+            indexes.record_write(root, &note);
             Ok(note)
-        })?;
-        Ok(note)
+        })
+        .await
     }
 
     #[tauri::command]
-    fn delete_note_cmd(
+    async fn delete_note_cmd(
         relative_path: String,
         expected_root: Option<String>,
-        state: State<AppState>,
+        state: State<'_, Arc<AppState>>,
     ) -> Result<(), String> {
-        state.with_root(expected_root.as_deref(), |root| {
+        vault_operation(&state, expected_root, move |root, indexes| {
             delete_note_and_bookmark(root, &relative_path)?;
-            update_search_delete(&state, &relative_path);
-            update_task_delete(&state, &relative_path);
+            indexes.remove(&relative_path.replace('\\', "/"));
             Ok(())
-        })?;
-        Ok(())
+        })
+        .await
     }
 
     #[tauri::command]
-    fn list_bookmarks_cmd(
+    async fn list_bookmarks_cmd(
         expected_root: Option<String>,
-        state: State<AppState>,
+        state: State<'_, Arc<AppState>>,
     ) -> Result<BookmarkList, String> {
-        state.with_root(expected_root.as_deref(), |root| {
+        vault_read(&state, expected_root, |root| {
             Ok(BookmarkList {
                 bookmarks: load_bookmarks(root)?,
             })
         })
+        .await
     }
 
     #[tauri::command]
-    fn toggle_bookmark_cmd(
+    async fn toggle_bookmark_cmd(
         relative_path: String,
         expected_root: Option<String>,
-        state: State<AppState>,
+        state: State<'_, Arc<AppState>>,
     ) -> Result<BookmarkList, String> {
-        state.with_root(expected_root.as_deref(), |root| {
+        vault_operation(&state, expected_root, move |root, _| {
             Ok(BookmarkList {
                 bookmarks: toggle_bookmark(root, &relative_path)?,
             })
         })
+        .await
     }
 
     #[tauri::command]
-    fn render_markdown_cmd(content: String) -> String {
-        render_markdown(&content)
+    async fn get_backlinks_cmd(
+        target: String,
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<Vec<Backlink>, String> {
+        vault_read(&state, expected_root, move |root| {
+            backlinks(root, &target).map_err(str::to_owned)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn render_markdown_cmd(
+        content: String,
+        source_path: Option<String>,
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<String, String> {
+        match source_path {
+            Some(source) => {
+                vault_read(&state, expected_root, move |root| {
+                    render_note_markdown(root, &content, &source).map_err(str::to_owned)
+                })
+                .await
+            }
+            None if expected_root.is_some() => {
+                vault_read(&state, expected_root, move |_| {
+                    Ok(render_markdown(&content))
+                })
+                .await
+            }
+            None => blocking(move || Ok(render_markdown(&content))).await,
+        }
     }
 
     #[tauri::command]
@@ -250,97 +296,33 @@ mod desktop {
         query: String,
         limit: Option<u32>,
         expected_root: Option<String>,
-        state: State<'_, AppState>,
+        state: State<'_, Arc<AppState>>,
     ) -> Result<SearchResponse, String> {
-        let root = require_root(&state, expected_root.as_deref())?;
-        let handle = state
-            .search_handle()
-            .ok_or_else(|| "search_unavailable".to_string())?;
-        tauri::async_runtime::spawn_blocking(move || {
-            let mut index = handle
-                .lock()
-                .map_err(|_| "search_unavailable".to_string())?;
-            index.search(&root, &query, limit)
+        vault_operation(&state, expected_root, move |root, indexes| {
+            indexes.search(root)?.search(root, &query, limit)
         })
         .await
-        .map_err(|error| error.to_string())?
     }
 
     #[tauri::command]
     async fn query_tasks_cmd(
         query: String,
         expected_root: Option<String>,
-        state: State<'_, AppState>,
+        state: State<'_, Arc<AppState>>,
     ) -> Result<TaskQueryResult, String> {
-        let root = require_root(&state, expected_root.as_deref())?;
-        let handle = match state.task_handle() {
-            Some(handle) => handle,
-            None => {
-                // Construction paresseuse au premier usage (ouverture de vault).
-                let root_at_start = root.clone();
-                let built = tauri::async_runtime::spawn_blocking(move || TaskIndex::build(&root))
-                    .await
-                    .map_err(|error| error.to_string())??;
-                let handle = Arc::new(Mutex::new(built));
-                if !state.install_task_index_if_root(&root_at_start, handle.clone()) {
-                    // Le vault a changé pendant la construction : on interroge
-                    // quand même l'index fraîchement construit pour ce vault.
-                    return Err("VAULT_CHANGED: l'opération appartient à un autre vault.".into());
-                }
-                handle
-            }
-        };
-        let today = today_local();
-        let result = tauri::async_runtime::spawn_blocking(move || {
-            let index = handle
-                .lock()
-                .map_err(|_| "tasks_unavailable".to_string())?;
-            query_tasks(&index, &query, today)
+        vault_operation(&state, expected_root, move |root, indexes| {
+            query_tasks(indexes.tasks(root)?, &query, today_local())
+                .map_err(|error| error.display())
         })
         .await
-        .map_err(|error| error.to_string())?;
-        result.map_err(|error| error.display())
     }
 
     #[tauri::command]
     async fn reindex_vault_cmd(
-        app: AppHandle,
         expected_root: Option<String>,
-        state: State<'_, AppState>,
+        state: State<'_, Arc<AppState>>,
     ) -> Result<ReindexStatus, String> {
-        let root = require_root(&state, expected_root.as_deref())?;
-        let root_at_start = root.clone();
-        let path = search_index_path(&app, &root)?;
-        // Toujours construire un NOUVEL handle : un handle installé entre-temps pour
-        // un autre vault ne peut jamais être réutilisé ni muté par cette réindexation.
-        let (handle, status) = tauri::async_runtime::spawn_blocking(move || {
-            let (index, _) = SearchIndex::open_or_reconcile(&path, &root)?;
-            let handle = Arc::new(Mutex::new(index));
-            let status = {
-                let mut index = handle
-                    .lock()
-                    .map_err(|_| "search_unavailable".to_string())?;
-                index.rebuild(&root)?
-            };
-            Ok::<_, String>((handle, status))
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-        state.install_search_if_root(&root_at_start, handle);
-
-        // Réindexation des tâches : nouvel index complet, installé seulement si
-        // la racine n'a pas changé (même discipline que la recherche).
-        let tasks_root = root_at_start.clone();
-        let rebuilt = tauri::async_runtime::spawn_blocking(move || TaskIndex::build(&tasks_root))
-            .await
-            .map_err(|error| error.to_string());
-        match rebuilt {
-            Ok(Ok(index)) => {
-                state.install_task_index_if_root(&root_at_start, Arc::new(Mutex::new(index)));
-            }
-            _ => state.clear_tasks(),
-        }
-        Ok(status)
+        vault_operation(&state, expected_root, |root, indexes| indexes.reindex(root)).await
     }
 
     fn preferences_file(app: &AppHandle) -> Result<PathBuf, String> {
@@ -365,14 +347,35 @@ mod desktop {
         Ok(preferences)
     }
 
+    #[tauri::command]
+    fn set_menu_state_cmd(app: AppHandle, language: String, mode: String) -> Result<(), String> {
+        #[cfg(windows)]
+        return crate::native_menu::set_state(&app, &language, &mode);
+        #[cfg(not(windows))]
+        {
+            let _ = (app, language, mode);
+            Ok(())
+        }
+    }
+
+    #[tauri::command]
+    fn quit_app_cmd(app: AppHandle) {
+        app.exit(0);
+    }
+
     #[cfg_attr(mobile, tauri::mobile_entry_point)]
     pub fn run() {
-        tauri::Builder::default()
+        let builder = tauri::Builder::default()
             .plugin(tauri_plugin_dialog::init())
             .plugin(tauri_plugin_opener::init())
             .plugin(tauri_plugin_process::init())
             .plugin(tauri_plugin_updater::Builder::new().build())
-            .manage(AppState::default())
+            .manage(Arc::new(AppState::default()));
+        #[cfg(windows)]
+        let builder = builder
+            .menu(|app| crate::native_menu::build(app, false, "edit"))
+            .on_menu_event(crate::native_menu::on_action);
+        builder
             .invoke_handler(tauri::generate_handler![
                 get_app_info,
                 create_default_vault,
@@ -384,15 +387,23 @@ mod desktop {
                 delete_note_cmd,
                 list_bookmarks_cmd,
                 toggle_bookmark_cmd,
+                get_backlinks_cmd,
                 render_markdown_cmd,
                 load_preferences_cmd,
                 save_preferences_cmd,
                 search_notes_cmd,
                 query_tasks_cmd,
-                reindex_vault_cmd
+                reindex_vault_cmd,
+                set_menu_state_cmd,
+                quit_app_cmd
             ])
-            .run(tauri::generate_context!())
-            .expect("error while running tauri application");
+            .build(tauri::generate_context!())
+            .expect("error while building tauri application")
+            .run(|app, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    app.state::<Arc<AppState>>().stop_watcher();
+                }
+            });
     }
 }
 

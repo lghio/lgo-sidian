@@ -228,6 +228,24 @@ pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: 
 .markdown-body th, .markdown-body td { border: 1px solid var(--border); padding: 6px 10px; }
 .markdown-body a { color: var(--accent); }
 .markdown-body img { max-width: 100%; }
+.note-embed {
+  margin: 6px 0; padding: 8px 12px; border-inline-start: 3px solid var(--accent);
+  background: var(--bg-alt); overflow-wrap: anywhere;
+}
+.markdown-body.lp-embed { max-width: none; padding: 0; }
+[data-embed-error] { color: var(--danger); }
+
+.backlinks-panel {
+  flex-shrink: 0; max-height: 24vh; overflow: auto; padding: 6px 14px 8px;
+  border-top: 1px solid var(--border); background: var(--bg-alt);
+}
+.backlinks-panel summary { cursor: pointer; font-weight: 600; }
+.backlinks-panel ul { padding: 0 2px; margin: 4px 0 0; list-style: none; }
+.backlinks-panel ul:empty, .backlinks-panel p:empty { display: none; }
+.backlinks-panel button {
+  color: var(--accent); background: transparent; border: 0; cursor: pointer;
+  text-align: left; padding: 4px 6px; text-decoration: underline; overflow-wrap: anywhere;
+}
 
 .dialog { border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; width: min(400px, 90vw); }
 .dialog::backdrop { background: rgba(20, 22, 34, 0.45); }
@@ -265,6 +283,12 @@ pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: 
 .search-result-path { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .search-result-snippet { line-height: 1.45; overflow-wrap: anywhere; }
 .search-result-snippet mark { background: #fff0a8; color: inherit; }
+.switcher-dialog ul { list-style: none; margin: 0; padding: 2px; }
+.switcher-dialog input { margin-block: 8px; }
+.switcher-dialog [aria-selected="true"] {
+  background: var(--bg-alt); outline: 2px solid var(--focus); outline-offset: -2px;
+}
+.switcher-dialog #switcherStatus:empty { display: none; }
 
 @media (max-width: 900px) {
   .vault-name { display: none; }

@@ -29,7 +29,7 @@
             <button class="mode-btn" type="button" data-mode="split" data-i18n="modeSplit">Édition + aperçu</button>
             <button class="mode-btn" type="button" data-mode="view" data-i18n="modeView">Lecture</button>
           </div>
-          <select id="languageSelect" class="lang-select" aria-label="Langue">
+          <select id="languageSelect" class="lang-select" aria-label="Langue" data-i18n-aria-label="languagePreferences">
             <option value="fr">FR</option>
             <option value="en">EN</option>
           </select>
@@ -112,10 +112,15 @@
               <div id="editorPane" class="pane pane-edit">
                 <div id="cmHost" class="cm-host"></div>
               </div>
-              <div id="previewPane" class="pane pane-preview">
+              <div id="previewPane" class="pane pane-preview" tabindex="-1">
                 <article id="preview" class="markdown-body"></article>
               </div>
             </div>
+            <details id="backlinksPanel" class="backlinks-panel" hidden open>
+              <summary data-i18n="backlinksTitle">Liens entrants</summary>
+              <p id="backlinksStatus" class="hint" role="status"></p>
+              <ul id="backlinksList"></ul>
+            </details>
           </section>
         </main>
       </div>
@@ -168,6 +173,19 @@
         <button id="reindexBtn" class="btn" type="button" data-i18n="reindex">Reconstruire l’index</button>
       </div>
       <div id="searchResults" class="search-results"></div>
+    </dialog>
+
+    <dialog id="switcherDialog" class="dialog search-dialog switcher-dialog" aria-labelledby="switcherTitle">
+      <div class="search-dialog-head">
+        <h2 id="switcherTitle" data-i18n="switcherTitle">Recherche rapide</h2>
+        <button id="switcherCloseBtn" class="btn btn-icon" type="button" data-i18n-aria-label="switcherClose" aria-label="Fermer la recherche rapide">×</button>
+      </div>
+      <input id="switcherInput" type="text" role="combobox" aria-haspopup="listbox" aria-controls="switcherList"
+        aria-expanded="false" aria-autocomplete="list" autocomplete="off" maxlength="200"
+        aria-label="Rechercher une note ou une commande" data-i18n-aria-label="switcherLabel"
+        placeholder="Rechercher une note ou une commande…" data-i18n-placeholder="switcherPlaceholder" />
+      <p id="switcherStatus" class="hint" role="status"></p>
+      <ul id="switcherList" class="search-results" role="listbox" aria-labelledby="switcherTitle"></ul>
     </dialog>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

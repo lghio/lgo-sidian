@@ -1,0 +1,42 @@
+import { t } from './i18n.js';
+
+const IMAGE = /\.(?:png|jpe?g|gif|webp|svg|bmp)$/i;
+const EMBED = /^!\[\[([^\[\]|\r\n]+)(?:\|[^\[\]\r\n]*)?\]\]$/;
+
+export function isNoteEmbed(text) {
+  const target = EMBED.exec(text)?.[1];
+  return Boolean(target?.trim() && !IMAGE.test(target.trim()));
+}
+
+export function isBlockNoteEmbed(line) {
+  // Four spaces/a tab at the start is Markdown indented code.
+  return /^ {0,3}!/.test(line) && isNoteEmbed(line.trim());
+}
+
+const ERROR_LABELS = new Map([
+  ['missing', 'embedMissing'],
+  ['cycle', 'embedCycle'],
+  ['depth', 'embedDepth'],
+  ['invalid', 'embedInvalid'],
+]);
+
+export function translateEmbedErrors(root, translate = t) {
+  for (const el of root.querySelectorAll('[data-embed-error]')) {
+    const key = ERROR_LABELS.get(el.dataset.embedError);
+    if (key) el.textContent = translate(key);
+  }
+}
+
+/** Scoped to one note/vault/render revision. Share duplicate requests and cursor toggles. */
+export function memoizeEmbedRenderer(render) {
+  const cache = new Map();
+  return (line) => {
+    if (!cache.has(line)) {
+      if (cache.size >= 64) cache.delete(cache.keys().next().value);
+      const result = Promise.resolve().then(() => render(line));
+      cache.set(line, result);
+      void result.catch(() => { if (cache.get(line) === result) cache.delete(line); });
+    }
+    return cache.get(line);
+  };
+}

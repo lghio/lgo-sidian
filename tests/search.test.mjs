@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendSnippet, isSearchShortcut, SEARCH_DEBOUNCE_MS, SEARCH_RESULT_LIMIT } from '../src/js/search.js';
+import { appendSnippet, initSearch, isSearchShortcut, SEARCH_DEBOUNCE_MS, SEARCH_RESULT_LIMIT } from '../src/js/search.js';
 import { MESSAGES } from '../src/js/messages.js';
 
 test('search shortcut supports Ctrl and Cmd without Alt', () => {
@@ -47,4 +47,51 @@ test('search panel messages exist in French and English', () => {
     assert.ok(MESSAGES[key][0].length > 0, key);
     assert.ok(MESSAGES[key][1].length > 0, key);
   }
+});
+
+test('watch refreshes only the active nonempty search and a superseded result cannot replace it', async (t) => {
+  const element = (extra = {}) => ({
+    addEventListener() {}, replaceChildren() {}, querySelectorAll: () => [],
+    ...extra,
+  });
+  const dialog = element({ open: false });
+  const input = element({ value: '' });
+  const status = element();
+  const reindex = element({ disabled: false });
+  const elements = {
+    searchDialog: dialog, searchInput: input, searchStatus: status, reindexBtn: reindex,
+    searchBtn: element(), searchCloseBtn: element(), searchResults: element(),
+  };
+  for (const [name, value] of [
+    ['document', { getElementById: (id) => elements[id] }],
+    ['window', element()],
+  ]) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, name, original);
+      else delete globalThis[name];
+    });
+  }
+  const requests = [];
+  const search = initSearch({
+    searchNotes: (query) => new Promise((resolve, reject) => requests.push({ query, resolve, reject })),
+  });
+  search.refreshActive();
+  dialog.open = true;
+  search.refreshActive();
+  assert.equal(requests.length, 0);
+  input.value = 'active query';
+  const old = search.runSearch();
+  reindex.disabled = true;
+  search.refreshActive();
+  assert.equal(requests.length, 1);
+  reindex.disabled = false;
+  search.refreshActive();
+  assert.deepEqual(requests.map(({ query }) => query), ['active query', 'active query']);
+  requests[1].resolve({ results: [] });
+  await Promise.resolve();
+  requests[0].reject(new Error('stale request'));
+  await old;
+  assert.equal(status.textContent, 'Aucun résultat');
 });

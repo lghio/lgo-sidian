@@ -1,17 +1,23 @@
 use chrono::{DateTime, SecondsFormat, Utc};
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fs, io::Read};
 
 use super::types::NoteContent;
-use super::vault::{canonicalize_target, display_path};
+use super::vault::{canonicalize_target, display_path, public_note_path};
 
 pub fn modified_at(path: &Path) -> Result<String, String> {
     let modified = fs::metadata(path)
         .and_then(|m| m.modified())
         .map_err(|e| format!("Date de modification indisponible : {}", e))?;
-    let dt: DateTime<Utc> = modified.into();
-    Ok(dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+    Ok(format_modified_at(modified))
 }
+
+pub(crate) fn format_modified_at(modified: std::time::SystemTime) -> String {
+    let dt: DateTime<Utc> = modified.into();
+    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+pub(crate) const MAX_NOTE_BYTES: usize = 10 * 1024 * 1024;
 
 pub(crate) fn is_safe_relative(rel: &str) -> bool {
     if rel.trim().is_empty() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
@@ -34,10 +40,11 @@ pub fn resolve_note_path(root: &Path, relative_path: &str) -> Result<PathBuf, St
     if !ext.eq_ignore_ascii_case("md") {
         return Err("Seuls les fichiers .md sontacceptés.".into());
     }
-    let root_canon =
-        dunce::canonicalize(root).map_err(|e| format!("Vault inaccessible : {}", e))?;
+    // Keep both sides in the same canonical form on Windows, even when a
+    // descendant exceeds MAX_PATH but its vault root does not.
+    let root_canon = fs::canonicalize(root).map_err(|e| format!("Vault inaccessible : {}", e))?;
     let parent = path.parent().unwrap_or(root);
-    let parent_canon = dunce::canonicalize(parent)
+    let parent_canon = fs::canonicalize(parent)
         .map_err(|e| format!("Dossier de destination introuvable : {}", e))?;
     if !parent_canon.starts_with(&root_canon) {
         return Err("Chemin en dehors du vault.".into());
@@ -45,12 +52,12 @@ pub fn resolve_note_path(root: &Path, relative_path: &str) -> Result<PathBuf, St
     let final_path = parent_canon.join(path.file_name().ok_or("Nom de fichier invalide.")?);
     if final_path.exists() {
         let target_canon =
-            dunce::canonicalize(&final_path).map_err(|e| format!("Note inaccessible : {}", e))?;
+            fs::canonicalize(&final_path).map_err(|e| format!("Note inaccessible : {}", e))?;
         if !target_canon.starts_with(&root_canon) {
             return Err("Lien symbolique sortant du vault refusé.".into());
         }
     }
-    Ok(final_path)
+    Ok(dunce::simplified(&final_path).to_owned())
 }
 
 /// Écriture atomique : `<name>.tmp.md` puis remplacement de la cible.
@@ -107,13 +114,44 @@ pub fn read_note(root: &Path, relative_path: &str) -> Result<NoteContent, String
     })
 }
 
+/// Read only public notes, with an allocation limit even if a file grows while read.
+pub(crate) fn read_public_note(
+    root: &Path,
+    relative: &str,
+    max_bytes: usize,
+) -> Result<Option<NoteContent>, &'static str> {
+    let Some(path) = public_note_path(root, relative)? else {
+        return Ok(None);
+    };
+    let file = fs::File::open(path).map_err(|_| "note_unreadable")?;
+    let meta = file.metadata().map_err(|_| "note_unreadable")?;
+    if !meta.is_file() {
+        return Err("note_unreadable");
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err("note_limit");
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "note_unreadable")?;
+    if bytes.len() > max_bytes {
+        return Err("note_limit");
+    }
+    Ok(Some(NoteContent {
+        relative_path: relative.to_owned(),
+        content: String::from_utf8(bytes).map_err(|_| "note_encoding")?,
+        modified_at: format_modified_at(meta.modified().map_err(|_| "note_unreadable")?),
+    }))
+}
+
 pub fn save_note(
     root: &Path,
     relative_path: &str,
     content: &str,
     expected_modified_at: Option<&str>,
 ) -> Result<NoteContent, String> {
-    if content.len() > 10 * 1024 * 1024 {
+    if content.len() > MAX_NOTE_BYTES {
         return Err("Note trop volumineuse (limite : 10 Mo).".into());
     }
     let path = resolve_note_path(root, relative_path)?;

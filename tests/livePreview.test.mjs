@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { EditorState, EditorSelection } from '@codemirror/state';
-import { livePreviewPlugin, livePreviewBlockField } from '../src/js/livePreview.js';
+import { markdown } from '@codemirror/lang-markdown';
+import { livePreviewPlugin, livePreviewBlockField, liveEmbedContext } from '../src/js/livePreview.js';
+import { memoizeEmbedRenderer, translateEmbedErrors } from '../src/js/embeds.js';
+import { externalDocumentChange } from '../src/js/editor.js';
 
 // CodeMirror normalise les fins de ligne : faire de même pour garder les offsets
 // identiques sur un checkout LF local et un checkout CRLF Windows/CI.
@@ -98,4 +101,102 @@ test('list markers stay visible: bullet widget for unordered items, number kept 
   // Items de tâche : toujours la case à cocher, pas de puce en plus.
   const taskLines = decos.filter((d) => d.widget === 'CheckboxWidget').map((d) => d.line).sort((a, b) => a - b);
   assert.deepEqual(taskLines, [42, 43]);
+});
+
+test('note embeds are block decorations only: active source, images, inline text and code stay out of the field', () => {
+  const doc = [
+    '---', '![[FromFrontmatter]]', '---', '# Start', '',
+    '![[folder/Note|Alias]]', '![[Other]]', 'Some ![[Inline|raw]] text.',
+    '![[photo.PNG|Image]]', '', '    ![[IndentedCode]]', '',
+    '````md', '```', '![[LongFence]]', '````', '',
+    '`code spans', '![[MultilineCode]]', 'more than one line`', '',
+    '<!--', '![[InComment]]', '-->', '',
+  ].join('\n');
+  const context = {};
+  const state = EditorState.create({
+    doc, selection: { anchor: doc.indexOf('![[Other]]') },
+    extensions: [markdown(), liveEmbedContext.of(context), livePreviewBlockField],
+  });
+  const widgets = (current) => {
+    const blocks = [];
+    current.field(livePreviewBlockField).between(0, doc.length, (from, to, deco) => {
+      if (deco.widget.constructor.name === 'EmbedWidget') {
+        assert.equal(deco.spec.block, true);
+        assert.equal(deco.widget.context, context);
+        blocks.push(doc.slice(from, to));
+      }
+    });
+    return blocks;
+  };
+  assert.deepEqual(widgets(state), ['![[folder/Note|Alias]]']);
+  assert.deepEqual(widgets(state.update({ selection: { anchor: doc.indexOf('![[folder/') } }).state), ['![[Other]]']);
+
+  const plugin = livePreviewPlugin.create({ state, visibleRanges: [{ from: 0, to: doc.length }] });
+  plugin.decorations.between(0, doc.length, (from, to, deco) => {
+    assert.ok(to <= state.doc.lineAt(from).to);
+    assert.notEqual(deco.widget?.constructor.name, 'EmbedWidget');
+    assert.notEqual(state.doc.lineAt(from).number, 8, 'inline note embed must stay literal');
+  });
+});
+
+test('embed widget requests the raw block line, translates errors and opens canonical link', async () => {
+  const calls = [];
+  const error = { dataset: { embedError: 'cycle' } };
+  const link = { getAttribute: () => 'vault-note:folder/Foo.md' };
+  let onClick;
+  let html = '';
+  const node = {
+    isConnected: true,
+    set innerHTML(value) { html = value; },
+    addEventListener(_, listener) { onClick = listener; },
+    querySelectorAll: () => [error],
+  };
+  const context = {
+    render: async (line) => { calls.push(line); return '<div class="note-embed"></div>'; },
+    isCurrent: () => true,
+    openLink: (anchor) => calls.push(anchor.getAttribute('href')),
+  };
+  const state = EditorState.create({
+    doc: '# Parent\n![[Foo]]',
+    extensions: [liveEmbedContext.of(context), livePreviewBlockField],
+  });
+  state.field(livePreviewBlockField).between(0, state.doc.length, (_, __, deco) => {
+    deco.widget.toDOM({
+      dom: { ownerDocument: { createElement: () => node } },
+      requestMeasure: () => calls.push('measure'),
+    });
+  });
+  await Promise.resolve();
+  assert.equal(html, '<div class="note-embed"></div>');
+  assert.equal(error.textContent, 'Inclusion circulaire de notes.');
+  onClick({ target: { closest: () => link }, preventDefault: () => calls.push('prevent') });
+  assert.deepEqual(calls, ['![[Foo]]', 'measure', 'prevent', 'vault-note:folder/Foo.md']);
+});
+
+test('embed errors are localized using only text and memoized requests can retry failures', async () => {
+  const nodes = ['missing', 'cycle', 'depth', 'invalid', 'other'].map((embedError) => ({ dataset: { embedError } }));
+  translateEmbedErrors({ querySelectorAll: () => nodes }, (key) => `<${key}>`);
+  assert.deepEqual(nodes.map((node) => node.textContent), [
+    '<embedMissing>', '<embedCycle>', '<embedDepth>', '<embedInvalid>', undefined,
+  ]);
+  let calls = 0;
+  const render = memoizeEmbedRenderer(async (line) => {
+    if (++calls === 1) throw new Error('offline');
+    return line;
+  });
+  const first = render('![[A]]');
+  assert.equal(render('![[A]]'), first);
+  await assert.rejects(first, /offline/);
+  assert.equal(await render('![[A]]'), '![[A]]');
+  assert.equal(await render('![[A]]'), '![[A]]');
+  assert.equal(calls, 2);
+});
+
+test('external edits preserve selection positions outside the changed span', () => {
+  const before = 'First\nSecond\nThird';
+  const after = 'First\nReplaced\nThird';
+  const state = EditorState.create({ doc: before, selection: { anchor: before.indexOf('Third') + 2 } });
+  const next = state.update({ changes: externalDocumentChange(before, after) }).state;
+  assert.equal(next.doc.toString(), after);
+  assert.equal(next.selection.main.head, after.indexOf('Third') + 2);
 });

@@ -153,32 +153,15 @@ test('Tauri saveNote sends the expected vault root with the save contract', asyn
 });
 
 test('Tauri queryTasks invokes query_tasks_cmd with the vault root', async (t) => {
-  const names = ['window', 'localStorage'];
-  const originals = new Map(names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
-  t.after(() => {
-    for (const [name, descriptor] of originals) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else delete globalThis[name];
-    }
-  });
-
   const calls = [];
-  Object.defineProperty(globalThis, 'window', {
-    value: {
-      __TAURI_INTERNALS__: {
-        invoke: async (cmd, args) => {
-          calls.push({ cmd, args });
-          return { total: 1, tasks: [], groups: [] };
-        },
+  runtime(t, {
+    __TAURI_INTERNALS__: {
+      invoke: async (cmd, args) => {
+        calls.push({ cmd, args });
+        return { total: 1, tasks: [], groups: [] };
       },
     },
-    configurable: true,
   });
-  Object.defineProperty(globalThis, 'localStorage', {
-    value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-    configurable: true,
-  });
-
   const transport = await import(`../src/js/transport.js?tauri-tasks=${Date.now()}`);
   assert.equal(transport.IS_TAURI, true);
   const query = 'group by path\nnot done';
@@ -187,4 +170,124 @@ test('Tauri queryTasks invokes query_tasks_cmd with the vault root', async (t) =
     cmd: 'query_tasks_cmd',
     args: { query, expectedRoot: 'C:/Vault' },
   }]);
+});
+
+function runtime(t, window, fetch) {
+  for (const [name, value] of Object.entries({
+    window, fetch, localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, name, original);
+      else delete globalThis[name];
+    });
+  }
+}
+
+test('web render preserves its HTML contract with optional sourcePath and backlinks encode the target', async (t) => {
+  const calls = [];
+  runtime(t, {}, async (path, options) => {
+    calls.push({ path, options });
+    const result = path === '/api/render' ? { html: '<p>ok</p>' } : [{ source: 'B.md', line: 2 }];
+    return { status: 200, ok: true, json: async () => result };
+  });
+  const transport = await import('../src/js/transport.js?v2-render-web');
+  transport.setWebToken('fixture-token');
+  assert.equal(await transport.renderMarkdown('![[B]]', 'a/A.md', '/ignored'), '<p>ok</p>');
+  assert.equal(await transport.renderMarkdown('unscoped'), '<p>ok</p>');
+  assert.deepEqual(await transport.getBacklinks('a/À & B.md', '/ignored'), [{ source: 'B.md', line: 2 }]);
+  assert.equal(calls[0].path, '/api/render');
+  assert.deepEqual(JSON.parse(calls[0].options.body), { content: '![[B]]', sourcePath: 'a/A.md' });
+  assert.deepEqual(JSON.parse(calls[1].options.body), { content: 'unscoped' });
+  const backlinks = new URL(calls[2].path, 'http://localhost');
+  assert.equal(backlinks.pathname, '/api/links/backlinks');
+  assert.equal(backlinks.searchParams.get('target'), 'a/À & B.md');
+  assert.equal(calls[2].options.method, 'GET');
+  assert.equal(calls[2].options.headers.Authorization, 'Bearer fixture-token');
+});
+
+test('watch polling starts without a cursor, backs off on failure, handles resync and aborts in flight', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const calls = [];
+  const events = [{ kind: 'update', path: 'A.md', rootPath: '/test' }];
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  runtime(t, {}, async (path, options) => {
+    calls.push({ path, options });
+    if (calls.length === 2) throw new Error('offline');
+    if (calls.length >= 4) {
+      return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+    }
+    const data = calls.length === 1 ? { cursor: 4, events: [] } : { cursor: 7, events, resync: true };
+    return { status: 200, ok: true, json: async () => data };
+  });
+  const transport = await import('../src/js/transport.js?v2-watch-web');
+  transport.setWebToken('fixture-token');
+  const batches = [];
+  transport.subscribeVaultEvents((batch) => batches.push(batch), controller.signal);
+  const settle = () => new Promise(setImmediate);
+  await settle();
+  assert.equal(calls[0].path, '/api/vault/events');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer fixture-token');
+  assert.equal(calls[0].options.cache, 'no-store');
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(warn.mock.callCount(), 1);
+  t.mock.timers.tick(1999);
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(calls.map((call) => call.path), [
+    '/api/vault/events', '/api/vault/events?since=4', '/api/vault/events?since=4',
+  ]);
+  assert.deepEqual(batches, [{ events: [], resync: true }, { events, resync: true }]);
+  t.mock.timers.tick(1000);
+  assert.equal(calls[3].path, '/api/vault/events?since=7');
+  controller.abort();
+  assert.equal(calls[3].options.signal.aborted, true);
+  await settle();
+  t.mock.timers.tick(60_000);
+  assert.equal(calls.length, 4);
+  assert.equal(warn.mock.callCount(), 1);
+});
+
+test('Tauri uses the scoped embed/backlink and native menu command contracts', async (t) => {
+  const calls = [];
+  const handlers = [];
+  runtime(t, {
+    __TAURI_INTERNALS__: {
+      invoke: async (cmd, args) => { calls.push([cmd, args]); return 1; },
+      transformCallback: (handler) => handlers.push(handler),
+    },
+    __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+  });
+  const transport = await import('../src/js/transport.js?v2-desktop');
+  await transport.renderMarkdown('![[B]]', 'A.md', 'C:/Test');
+  await transport.getBacklinks('A.md', 'C:/Test');
+  await transport.setMenuState('en', 'live');
+  await transport.quitApp();
+  assert.deepEqual(calls.splice(0), [
+    ['render_markdown_cmd', { content: '![[B]]', sourcePath: 'A.md', expectedRoot: 'C:/Test' }],
+    ['get_backlinks_cmd', { target: 'A.md', expectedRoot: 'C:/Test' }],
+    ['set_menu_state_cmd', { language: 'en', mode: 'live' }],
+    ['quit_app_cmd', {}],
+  ]);
+  const controller = new AbortController();
+  const received = [];
+  await transport.subscribeMenuActions((action) => received.push(action), controller.signal);
+  await transport.subscribeVaultEvents((batch) => received.push(batch), controller.signal);
+  const event = { kind: 'delete', path: 'A.md', rootPath: 'C:/Test' };
+  handlers[0]({ payload: 'mode-split' });
+  handlers[1]({ payload: event });
+  controller.abort();
+  handlers[0]({ payload: 'quit' });
+  assert.deepEqual(received, [{ resync: true }, 'mode-split', { events: [event] }]);
+  assert.deepEqual(calls.map(([cmd, args]) => [cmd, args.event]), [
+    ['plugin:event|listen', 'menu://action'],
+    ['plugin:event|listen', 'vault://event'],
+    ['plugin:event|unlisten', 'menu://action'],
+    ['plugin:event|unlisten', 'vault://event'],
+  ]);
 });

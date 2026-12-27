@@ -1,5 +1,8 @@
 import { Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
-import { StateField } from '@codemirror/state';
+import { Facet, StateField } from '@codemirror/state';
+import { syntaxTree } from '@codemirror/language';
+import { isBlockNoteEmbed, isNoteEmbed, translateEmbedErrors } from './embeds.js';
+import { t } from './i18n.js';
 
 // Rendu « Live Preview » façon VS Code / Obsidian :
 // - le document reste du Markdown brut ;
@@ -9,6 +12,45 @@ const hide = Decoration.replace({});
 const mark = (cls) => Decoration.mark({ class: cls });
 
 const INLINE = /(\*\*([^*]+)\*\*)|(__([^_]+)__)|(`([^`]+)`)|(\[([^\]]+)\]\(([^)]+)\))|(!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\])|(\*([^*]+)\*)|(_([^_]+)_)|(~~([^~]+)~~)/g;
+
+export const liveEmbedContext = Facet.define({ combine: (values) => values[0] });
+
+class EmbedWidget extends WidgetType {
+  constructor(line, context) {
+    super();
+    this.line = line;
+    this.context = context;
+  }
+  eq(other) {
+    return this.line === other.line && this.context === other.context;
+  }
+  toDOM(view) {
+    const el = view.dom.ownerDocument.createElement('div');
+    el.className = 'lp-embed markdown-body';
+    el.textContent = t('embedLoading');
+    const { render, isCurrent, openLink } = this.context;
+    el.addEventListener('click', (event) => {
+      const link = event.target.closest('a[href^="vault-note:"]');
+      if (!link) return;
+      event.preventDefault();
+      if (isCurrent()) openLink(link);
+    });
+    void (async () => {
+      try {
+        const html = await render(this.line);
+        if (!el.isConnected || !isCurrent()) return;
+        // Only HTML from the same safe Rust renderer as the full preview.
+        el.innerHTML = html;
+        translateEmbedErrors(el);
+      } catch {
+        if (!el.isConnected || !isCurrent()) return;
+        el.textContent = t('embedUnavailable');
+      }
+      view.requestMeasure();
+    })();
+    return el;
+  }
+}
 
 class HtmlWidget extends WidgetType {
   constructor(tag, className, text) {
@@ -148,6 +190,7 @@ class CheckboxWidget extends WidgetType {
     input.setAttribute('aria-label', this.checked ? 'Marquer comme non fait' : 'Marquer comme fait');
     input.addEventListener('click', (e) => {
       e.preventDefault();
+      if (view.state.readOnly) return;
       view.dispatch({ changes: { from: this.from, to: this.to, insert: this.checked ? '[ ]' : '[x]' } });
     });
     return input;
@@ -184,6 +227,7 @@ function inlineDecorations(line, out) {
       addDeco(out, line.from + m.index + 1, labelEnd, mark('lp-link'));
       addDeco(out, labelEnd, end, hide);
     } else if (m[10]) {
+      if (isNoteEmbed(m[10])) continue; // Inline note embeds stay literal in V1.
       const openLen = m[10].startsWith('!') ? 3 : 2;
       const label = m[12] || m[11];
       const labelStart = line.from + m.index + openLen;
@@ -261,7 +305,23 @@ function isTableSeparator(line) {
 }
 
 function isBlockStart(text) {
-  return /^\s*(#{1,6}\s|```|~~~|\||>|[-*+]\s|\d+\.\s|---\s*$)/.test(text);
+  return isBlockNoteEmbed(text) || /^\s*(#{1,6}\s|```|~~~|\||>|[-*+]\s|\d+\.\s|---\s*$)/.test(text);
+}
+
+function findFenceEnd(lines, from, token) {
+  const closer = new RegExp(`^\\s*${token[0]}{${token.length},}[ \\t]*$`);
+  let j = from + 1;
+  while (j < lines.length && !closer.test(lines[j].text)) j++;
+  return j;
+}
+
+const EMBED_EXCLUDED_NODES = new Set(['InlineCode', 'CodeBlock', 'FencedCode', 'HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock']);
+
+function isInExcludedMarkdown(state, pos) {
+  for (let node = syntaxTree(state).resolve(pos, 1); node; node = node.parent) {
+    if (EMBED_EXCLUDED_NODES.has(node.name)) return true;
+  }
+  return false;
 }
 
 // Lignes « actives » (bloc contenant le(s) curseur(s)), avec extension du bloc :
@@ -279,13 +339,10 @@ function activeLines(doc, selection) {
 
   for (const n of [...active]) {
     let i = n - 1;
-    const fence = /^\s*(```|~~~)/.exec(lines[i].text);
+    const fence = /^\s*(`{3,}|~{3,})/.exec(lines[i].text);
     if (fence) {
-      const token = fence[1];
-      for (let j = i + 1; j < lines.length; j++) {
-        active.add(j + 1);
-        if (j > i && lines[j].text.trim().startsWith(token)) break;
-      }
+      const end = Math.min(findFenceEnd(lines, i, fence[1]), lines.length - 1);
+      for (let j = i + 1; j <= end; j++) active.add(j + 1);
       continue;
     }
     if (lines[i].text.trim().startsWith('|')) {
@@ -325,6 +382,7 @@ function sortedCleanSet(ranges) {
 function blockRanges(state) {
   const { active, lines } = activeLines(state.doc, state.selection);
   const ranges = [];
+  const context = state.facet(liveEmbedContext);
 
   // Frontmatter YAML : résumé hors curseur.
   let startIndex = 0;
@@ -351,15 +409,14 @@ function blockRanges(state) {
   let i = startIndex;
   while (i < lines.length) {
     const line = lines[i];
-    const fence = /^\s*(```|~~~)(.*)$/.exec(line.text);
+    const fence = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.text);
     if (fence) {
       const token = fence[1];
       const lang = fence[2].trim();
-      let j = i + 1;
-      while (j < lines.length && !lines[j].text.trim().startsWith(token)) j++;
+      const j = findFenceEnd(lines, i, token);
       const end = Math.min(j, lines.length - 1);
-      if (!active.has(i + 1)) {
-        const inner = lines.slice(i + 1, end).map((l) => l.text);
+      if (!lines.slice(i, end + 1).some((l) => active.has(l.number))) {
+        const inner = lines.slice(i + 1, j).map((l) => l.text);
         ranges.push(Decoration.replace({
           widget: new CodeBlockWidget(inner, lang),
         }).range(line.from, lines[end].to));
@@ -378,6 +435,13 @@ function blockRanges(state) {
       i = j;
       continue;
     }
+    if (context && !active.has(line.number) && isBlockNoteEmbed(line.text) &&
+        !isInExcludedMarkdown(state, line.from + line.text.indexOf('!'))) {
+      ranges.push(Decoration.replace({
+        block: true,
+        widget: new EmbedWidget(line.text, context),
+      }).range(line.from, line.to));
+    }
     i++;
   }
 
@@ -387,7 +451,9 @@ function blockRanges(state) {
 export const livePreviewBlockField = StateField.define({
   create: blockRanges,
   update(value, tr) {
-    if (!tr.docChanged && !tr.selection) return value;
+    if (!tr.docChanged && !tr.selection &&
+        tr.startState.facet(liveEmbedContext) === tr.state.facet(liveEmbedContext) &&
+        syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
     return blockRanges(tr.state);
   },
 });
@@ -424,12 +490,10 @@ export const livePreviewPlugin = ViewPlugin.fromClass(class {
     let i = startIndex;
     while (i < lines.length) {
       const line = lines[i];
-      const fence = /^\s*(```|~~~)(.*)$/.exec(line.text);
+      const fence = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.text);
       if (fence) {
         // Bloc de code : rendu par livePreviewBlockField, on saute ses lignes.
-        const token = fence[1];
-        let j = i + 1;
-        while (j < lines.length && !lines[j].text.trim().startsWith(token)) j++;
+        const j = findFenceEnd(lines, i, fence[1]);
         i = Math.min(j, lines.length - 1) + 1;
         continue;
       }

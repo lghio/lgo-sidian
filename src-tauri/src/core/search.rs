@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
-use super::note::read_note;
+use super::note::{read_public_note, MAX_NOTE_BYTES};
 use super::types::NoteContent;
 use super::vault::list_notes;
 
@@ -313,8 +313,10 @@ impl SearchIndex {
             tx.execute_batch("DELETE FROM terms; DELETE FROM notes_fts; DELETE FROM notes;")
                 .map_err(|error| error.to_string())?;
             for meta in &notes {
-                let note = read_note(root, &meta.relative_path)?;
-                upsert_tx(&tx, &note)?;
+                if let Ok(Some(note)) = read_public_note(root, &meta.relative_path, MAX_NOTE_BYTES)
+                {
+                    upsert_tx(&tx, &note)?;
+                }
             }
             tx.commit().map_err(|error| error.to_string())?;
             Ok(())
@@ -371,8 +373,10 @@ impl SearchIndex {
                 .map(|(_, modified)| modified == &meta.modified_at)
                 .unwrap_or(false);
             if !unchanged {
-                let note = read_note(root, &meta.relative_path)?;
-                self.upsert_note(&note)?;
+                match read_public_note(root, &meta.relative_path, MAX_NOTE_BYTES) {
+                    Ok(Some(note)) => self.upsert_note(&note)?,
+                    _ => self.remove_note(&meta.relative_path)?,
+                }
             }
         }
         self.dirty = false;
@@ -557,11 +561,11 @@ impl SearchIndex {
 
         let mut results = Vec::new();
         for candidate in candidates {
-            let note = read_note(root, &candidate.relative_path).ok();
-            let mut snippet = note
-                .as_ref()
-                .map(|note| build_snippet(&note.content, &terms, SNIPPET_CHARS))
-                .unwrap_or_default();
+            let Ok(Some(note)) = read_public_note(root, &candidate.relative_path, MAX_NOTE_BYTES)
+            else {
+                continue;
+            };
+            let mut snippet = build_snippet(&note.content, &terms, SNIPPET_CHARS);
             if snippet.iter().all(|segment| !segment.matched) {
                 snippet = build_snippet(&candidate.title, &terms, SNIPPET_CHARS);
             }

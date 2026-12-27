@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 export const IS_TAURI = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -18,7 +19,7 @@ function encodeRelativePath(relativePath) {
   return relativePath.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
 }
 
-export async function request(method, path, body) {
+export async function request(method, path, body, { signal, cache } = {}) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (webToken) headers.Authorization = `Bearer ${webToken}`;
@@ -26,6 +27,8 @@ export async function request(method, path, body) {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
+    cache,
   });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
@@ -60,12 +63,16 @@ export async function openVault(path) {
 }
 
 export async function listNotes(expectedRoot) {
-  if (!IS_TAURI) return (await request('GET', '/api/notes')).notes;
+  if (!IS_TAURI) {
+    const info = await request('GET', '/api/notes', undefined, { cache: 'no-store' });
+    if (expectedRoot && info.rootPath !== expectedRoot) throw new Error('VAULT_CHANGED');
+    return info.notes;
+  }
   return invoke('list_notes_cmd', { expectedRoot });
 }
 
 export async function readNote(relativePath, expectedRoot) {
-  if (!IS_TAURI) return request('GET', `/api/notes/${encodeRelativePath(relativePath)}`);
+  if (!IS_TAURI) return request('GET', `/api/notes/${encodeRelativePath(relativePath)}`, undefined, { cache: 'no-store' });
   return invoke('read_note_cmd', { relativePath, expectedRoot });
 }
 
@@ -89,9 +96,85 @@ export async function deleteNote(relativePath, expectedRoot) {
   return invoke('delete_note_cmd', { relativePath, expectedRoot });
 }
 
-export async function renderMarkdown(content) {
-  if (!IS_TAURI) return (await request('POST', '/api/render', { content })).html;
-  return invoke('render_markdown_cmd', { content });
+export async function renderMarkdown(content, sourcePath, expectedRoot) {
+  if (!IS_TAURI) return (await request('POST', '/api/render', { content, sourcePath })).html;
+  return invoke('render_markdown_cmd', { content, sourcePath, expectedRoot });
+}
+
+export async function getBacklinks(target, expectedRoot) {
+  return IS_TAURI
+    ? invoke('get_backlinks_cmd', { target, expectedRoot })
+    : request('GET', `/api/links/backlinks?${new URLSearchParams({ target })}`, undefined, { cache: 'no-store' });
+}
+
+async function listenScoped(name, receive, signal) {
+  if (signal.aborted) return;
+  const unlisten = await listen(name, ({ payload }) => {
+    if (!signal.aborted) receive(payload);
+  });
+  const stop = () => {
+    void unlisten().catch(() => console.warn('Could not remove desktop event listener.'));
+  };
+  if (signal.aborted) stop();
+  else signal.addEventListener('abort', stop, { once: true });
+}
+
+export function subscribeMenuActions(receive, signal) {
+  if (IS_TAURI) return listenScoped('menu://action', receive, signal);
+}
+
+export function setMenuState(language, mode) {
+  if (IS_TAURI) return invoke('set_menu_state_cmd', { language, mode });
+}
+
+export function quitApp() {
+  if (IS_TAURI) return invoke('quit_app_cmd');
+}
+
+// One request at a time. Back off on errors (including auth) without blocking editing.
+export function subscribeVaultEvents(receive, signal, { interval = 1000 } = {}) {
+  if (IS_TAURI) {
+    return listenScoped('vault://event', (event) => receive({ events: [event] }), signal)
+      .then(() => { if (!signal.aborted) receive({ resync: true }); });
+  }
+  let cursor;
+  let delay = interval;
+  let timer;
+  let requestController;
+  if (signal.aborted) return;
+  signal.addEventListener('abort', () => {
+    clearTimeout(timer);
+    requestController?.abort();
+  }, { once: true });
+
+  async function poll() {
+    if (signal.aborted) return;
+    const query = cursor === undefined ? '' : `?since=${cursor}`;
+    requestController = new AbortController();
+    const timeout = setTimeout(() => requestController.abort(), Math.max(5000, interval * 5));
+    try {
+      const data = await request('GET', `/api/vault/events${query}`, undefined, {
+        signal: requestController.signal,
+        cache: 'no-store',
+      });
+      if (signal.aborted || requestController.signal.aborted) return;
+      if (!Number.isSafeInteger(data?.cursor) || data.cursor < 0 || !Array.isArray(data.events)) {
+        throw new Error('Invalid vault event batch');
+      }
+      // Bridge the gap between listing the vault and acquiring the initial cursor.
+      receive({ events: data.events, resync: cursor === undefined || Boolean(data.resync) || data.cursor < cursor });
+      cursor = data.cursor;
+      delay = interval;
+    } catch {
+      if (!signal.aborted && delay === interval) console.warn('Vault event polling failed; retrying.');
+      delay = Math.min(delay * 2, 30_000);
+    } finally {
+      clearTimeout(timeout);
+      requestController = null;
+      if (!signal.aborted) timer = setTimeout(poll, delay);
+    }
+  }
+  void poll();
 }
 
 export async function loadPreferences() {

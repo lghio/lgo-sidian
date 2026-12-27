@@ -38,3 +38,16 @@ export async function selectNoteSafely({
   onSelected(note);
   return 'selected';
 }
+
+export async function navigateToNoteLine({ path, line, selectNote, getSelection, moveToLine, onError }) {
+  try {
+    const selection = selectNote(path);
+    const { token, epoch } = getSelection();
+    if (await selection !== 'selected') return;
+    const latest = getSelection();
+    if (latest.token !== token || latest.epoch !== epoch || latest.path !== path || latest.dirty) return;
+    moveToLine(Math.max(0, Math.trunc(Number(line) || 1) - 1));
+  } catch (error) {
+    onError(error);
+  }
+}

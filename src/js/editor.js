@@ -1,4 +1,4 @@
-import { Compartment, EditorState, Prec } from '@codemirror/state';
+import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, drawSelection, highlightActiveLine } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
@@ -6,7 +6,7 @@ import { syntaxHighlighting, HighlightStyle, indentUnit } from '@codemirror/lang
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, startCompletion } from '@codemirror/autocomplete';
 import { searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
 import { tags } from '@lezer/highlight';
-import { livePreviewPlugin, livePreviewBlockField } from './livePreview.js';
+import { livePreviewPlugin, livePreviewBlockField, liveEmbedContext } from './livePreview.js';
 import { wrapSelection, toggleLinePrefix, insertSnippet, continueList, wikiLinkContext } from './formatting.js';
 
 const highlight = HighlightStyle.define([
@@ -18,10 +18,24 @@ const highlight = HighlightStyle.define([
   { tag: tags.quote, color: '#4b5268', fontStyle: 'italic' },
 ]);
 
+/** Keep stable offsets on both sides of an external edit; leave viewport mapping to CM. */
+export function externalDocumentChange(before, after) {
+  let from = 0;
+  while (from < before.length && before[from] === after[from]) from++;
+  let to = before.length;
+  let end = after.length;
+  while (to > from && end > from && before[to - 1] === after[end - 1]) {
+    to--;
+    end--;
+  }
+  return { from, to, insert: after.slice(from, end) };
+}
+
 export function createEditor(host, { onChange, onSave, onScroll, getNotes = () => [] }) {
   let suppressChange = false;
   const liveCompartment = new Compartment();
   const editableCompartment = new Compartment();
+  const embedCompartment = new Compartment();
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged && !suppressChange) onChange?.(update.state.doc.toString());
   });
@@ -31,11 +45,11 @@ export function createEditor(host, { onChange, onSave, onScroll, getNotes = () =
   }
 
   const formattingKeys = Prec.high(keymap.of([
-    { key: 'Mod-b', run: (v) => wrapSelection(v, '**') },
-    { key: 'Mod-i', run: (v) => wrapSelection(v, '*') },
-    { key: 'Mod-Shift-x', run: (v) => wrapSelection(v, '~~') },
-    { key: 'Mod-`', run: (v) => wrapSelection(v, '`') },
-    { key: 'Enter', run: continueList },
+    { key: 'Mod-b', run: (v) => !v.state.readOnly && wrapSelection(v, '**') },
+    { key: 'Mod-i', run: (v) => !v.state.readOnly && wrapSelection(v, '*') },
+    { key: 'Mod-Shift-x', run: (v) => !v.state.readOnly && wrapSelection(v, '~~') },
+    { key: 'Mod-`', run: (v) => !v.state.readOnly && wrapSelection(v, '`') },
+    { key: 'Enter', run: (v) => !v.state.readOnly && continueList(v) },
     { key: 'Mod-f', run: (v) => { openSearchPanel(v); return true; } },
     indentWithTab,
   ]));
@@ -60,6 +74,7 @@ export function createEditor(host, { onChange, onSave, onScroll, getNotes = () =
         keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
         updateListener,
         liveCompartment.of([]),
+        embedCompartment.of([]),
         editableCompartment.of([]),
       ],
     }),
@@ -93,10 +108,35 @@ export function createEditor(host, { onChange, onSave, onScroll, getNotes = () =
 
   return {
     getValue: () => view.state.doc.toString(),
-    setValue(text) {
+    setValue(text, context) {
       suppressChange = true;
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
-      suppressChange = false;
+      try {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: text },
+          effects: embedCompartment.reconfigure(context ? liveEmbedContext.of(context) : []),
+        });
+      } finally {
+        suppressChange = false;
+      }
+    },
+    reloadValue(text) {
+      const next = text.replace(/\r\n?/g, '\n');
+      const before = view.state.doc.toString();
+      if (before === next) return;
+      const changes = view.state.changes(externalDocumentChange(before, next));
+      suppressChange = true;
+      try {
+        view.dispatch({
+          changes,
+          effects: view.scrollSnapshot().map(changes),
+          annotations: Transaction.addToHistory.of(false),
+        });
+      } finally {
+        suppressChange = false;
+      }
+    },
+    setEmbedContext(context) {
+      view.dispatch({ effects: embedCompartment.reconfigure(context ? liveEmbedContext.of(context) : []) });
     },
     setReadOnly(readOnly) {
       view.dispatch({
@@ -118,9 +158,9 @@ export function createEditor(host, { onChange, onSave, onScroll, getNotes = () =
       });
     },
     applyFormat,
-    moveToLine(lineIndex) {
+    moveToLine(lineIndex, selectLine = false) {
       const line = view.state.doc.line(Math.min(Math.max(1, lineIndex + 1), view.state.doc.lines));
-      view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true });
+      view.dispatch({ selection: { anchor: line.from, head: selectLine ? line.to : line.from }, scrollIntoView: true });
       view.focus();
     },
     scrollRatio() {

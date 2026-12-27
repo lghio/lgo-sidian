@@ -4,21 +4,27 @@ import {
   createDefaultVault, createNote, deleteNote, getAppInfo,
   listNotes, loadPreferences, openServerVault, openVault, readNote,
   renderMarkdown, saveNote, savePreferences, searchNotes, reindexVault,
-  listBookmarks, toggleBookmark, queryTasks,
+  listBookmarks, toggleBookmark, queryTasks, getBacklinks, subscribeVaultEvents,
+  setMenuState, subscribeMenuActions, quitApp,
 } from './transport.js';
 import {
   normalizeBookmarkList, isBookmarked, bookmarkedNotes,
 } from './bookmarks.js';
-import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js';
-import { normalizeMode, nextMode } from './modes.js';
+import { getLanguage, setLanguage, t } from './i18n.js';
+import { MODES, modeLabelKey, normalizeMode, nextMode } from './modes.js';
 import { createEditor } from './editor.js';
 import { applyAppVersion, decodeWikiTarget, formatDate, formatDateTime, parseStoredStringArray, showToast } from './utils.js';
 import { initSidebar, SIDEBAR_STORAGE_KEY } from './sidebar.js';
 import { initSearch } from './search.js';
 import { initTasks } from './tasks.js';
-import { selectNoteSafely } from './noteSelection.js';
+import { selectNoteSafely, navigateToNoteLine } from './noteSelection.js';
 import { changeVaultSafely } from './vaultTransition.js';
 import { createUpdaterController } from './updater.js';
+import { initBacklinks } from './backlinks.js';
+import { initQuickSwitcher } from './quickSwitcher.js';
+import { batchVaultEvents, reconcileWatchedNote } from './vaultWatcher.js';
+import { createMenuStateSync, quitSafely } from './nativeMenu.js';
+import { memoizeEmbedRenderer, translateEmbedErrors } from './embeds.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -27,6 +33,8 @@ const state = {
   current: null, // { relativePath, content, modifiedAt }
   dirty: false,
   vaultTransition: false,
+  quitting: false,
+  noteMissing: false,
   vaultEpoch: 0,
   rootPath: '',
   mode: normalizeMode(localStorage.getItem('editorMode')),
@@ -45,6 +53,20 @@ let syncingScroll = false;
 let searchController = null;
 let tasksController = null;
 let updaterController = null;
+let switcher = null;
+let backlinks = null;
+let watcher = null;
+let embedContext;
+let selectToken = 0;
+let editRevision = 0;
+let listToken = 0;
+let previewToken = 0;
+let pendingSelection;
+let pendingSave;
+let statusKey = 'noNote';
+let statusClass = '';
+const syncMenu = createMenuStateSync(setMenuState);
+const isLocked = () => state.vaultTransition || state.quitting;
 
 function syncPreviewScroll() {
   if (state.mode !== 'split' || syncingScroll || !state.current) return;
@@ -72,18 +94,25 @@ const editor = createEditor($('cmHost'), {
     if (!state.current) return;
     state.current.content = content;
     state.dirty = true;
-    setStatus('unsaved', 'dirty');
-    if (state.vaultTransition) return; // Jamais de timer d'écriture pendant un changement de racine.
-    scheduleSave();
+    editRevision += 1;
+    showUnsaved();
+    if (isLocked()) return;
+    if (!state.noteMissing) scheduleSave();
     schedulePreview();
   },
   onSave: () => saveCurrent(true),
 });
 
 function setStatus(key, cls = '') {
+  statusKey = key;
+  statusClass = cls;
   const el = $('saveStatus');
   el.textContent = t(key);
   el.className = `save-status ${cls}`.trim();
+}
+
+function showUnsaved() {
+  setStatus(state.noteMissing ? 'noteDeletedDirty' : 'unsaved', state.noteMissing ? 'error' : 'dirty');
 }
 
 function applyMode(mode) {
@@ -95,7 +124,8 @@ function applyMode(mode) {
   });
   editor.setLivePreview(state.mode === 'live');
   editor.refresh();
-  if (state.mode === 'split' || state.mode === 'view') schedulePreview();
+  schedulePreview();
+  if (IS_TAURI) void syncMenu(getLanguage(), state.mode);
 }
 
 // ---- Arborescence du vault (dossiers pliables + notes) ----
@@ -260,8 +290,9 @@ function renderNoteList() {
   if (state.view === 'recent') renderRecentList(visible);
   else if (state.view === 'bookmarks') renderBookmarkList(visible);
   else renderTreeList(visible, filterActive);
-  $('deleteNoteBtn').disabled = state.vaultTransition || !state.current;
-  $('newNoteBtn').disabled = state.vaultTransition || (!state.notes.length && !$('vaultName').textContent);
+  $('deleteNoteBtn').disabled = isLocked() || !state.current || state.noteMissing;
+  $('newNoteBtn').disabled = isLocked() || !state.rootPath;
+  switcher?.refresh();
 }
 
 // Vue arborescente : dossiers pliables + notes.
@@ -332,18 +363,28 @@ function showWelcome(show) {
 function setVaultTransition(active) {
   state.vaultTransition = active;
   if (active) {
-    state.vaultEpoch += 1;
-    selectToken += 1; // Invalide toute lecture/save de l'ancien vault.
+    selectToken += 1;
+    stopWatchingVault();
   }
-  editor.setReadOnly(active);
-  document.querySelectorAll('.format-bar button').forEach((button) => { button.disabled = active; });
-  for (const id of ['openVaultBtn', 'welcomeOpenBtn', 'welcomeDefaultBtn', 'newNoteBtn', 'deleteNoteBtn', 'tokenInput', 'checkUpdatesBtn']) {
-    $(id).disabled = active;
-  }
+  updateInputLock();
   if (!active) {
-    renderNoteList();
-    if (state.dirty) scheduleSave();
+    watchVault();
+    refreshBacklinks();
+    refreshLiveEmbeds();
+    schedulePreview();
+    if (state.dirty && !state.noteMissing) scheduleSave();
   }
+}
+
+function updateInputLock() {
+  const locked = isLocked();
+  editor.setReadOnly(locked || !state.current);
+  document.querySelectorAll('.format-bar button').forEach((button) => { button.disabled = locked || !state.current; });
+  for (const id of ['openVaultBtn', 'welcomeOpenBtn', 'welcomeDefaultBtn', 'tokenInput']) {
+    $(id).disabled = locked;
+  }
+  $('checkUpdatesBtn').inert = locked;
+  renderNoteList();
 }
 
 function setVault(info) {
@@ -352,31 +393,82 @@ function setVault(info) {
   state.rootPath = info.rootPath;
   state.notes = info.notes;
   state.bookmarks = [];
-  state.current = null;
-  state.dirty = false;
   localStorage.setItem('vaultPath', info.rootPath);
   $('vaultName').textContent = info.rootPath;
-  editor.setValue('');
-  $('preview').innerHTML = '';
-  $('noteTitle').textContent = '';
-  setStatus('noNote');
+  clearCurrent();
   showWelcome(false);
-  renderNoteList();
+  if (!state.vaultTransition) watchVault();
   void loadBookmarksForVault();
+}
+
+function clearCurrent(status = 'noNote') {
+  state.current = null;
+  state.dirty = false;
+  state.noteMissing = false;
+  embedContext = undefined;
+  editor.setValue('');
+  $('preview').replaceChildren();
+  $('noteTitle').textContent = '';
+  setStatus(status, status === 'noNote' ? '' : 'error');
+  updateInputLock();
+  refreshBacklinks();
+}
+
+function markCurrentMissing() {
+  state.noteMissing = true;
+  showUnsaved();
+  $('deleteNoteBtn').disabled = true;
+}
+
+function refreshBacklinks() {
+  const { current, rootPath, vaultEpoch } = state;
+  void backlinks?.refresh(current?.relativePath, rootPath,
+    () => !state.vaultTransition && current === state.current && vaultEpoch === state.vaultEpoch);
+}
+
+function newEmbedContext() {
+  if (!state.current) return undefined;
+  const { current, rootPath, vaultEpoch } = state;
+  const context = {
+    render: memoizeEmbedRenderer((line) => renderMarkdown(line, current.relativePath, rootPath)),
+    isCurrent: () => !state.vaultTransition && embedContext === context &&
+      current === state.current && vaultEpoch === state.vaultEpoch,
+    openLink: openWikiLink,
+  };
+  return context;
+}
+
+function refreshLiveEmbeds() {
+  embedContext = newEmbedContext();
+  editor.setEmbedContext(embedContext);
 }
 
 function schedulePreview() {
   clearTimeout(state.previewTimer);
+  const token = ++previewToken;
+  const { current, rootPath, vaultEpoch } = state;
+  if (!current || state.vaultTransition || !['split', 'view'].includes(state.mode)) return;
+  const { content, relativePath } = current;
+  const isCurrent = () => token === previewToken && current === state.current &&
+    vaultEpoch === state.vaultEpoch && !state.vaultTransition;
   state.previewTimer = setTimeout(async () => {
-    if (!state.current || state.mode === 'edit' || state.mode === 'live') return;
+    if (!isCurrent()) return;
     try {
-      $('preview').innerHTML = await renderMarkdown(state.current.content);
+      const html = await renderMarkdown(content, relativePath, rootPath);
+      if (!isCurrent()) return;
+      const pane = $('previewPane');
+      const { scrollTop, scrollLeft } = pane;
+      const wasSyncing = syncingScroll;
+      syncingScroll = true;
+      $('preview').innerHTML = html; // HTML sûr provenant uniquement du renderer Rust.
+      translateEmbedErrors($('preview'));
+      tasksController?.hydrate($('preview'));
+      pane.scrollTop = scrollTop;
+      pane.scrollLeft = scrollLeft;
+      if (!wasSyncing) requestAnimationFrame(() => { syncingScroll = false; });
     } catch (e) {
-      showToast(String(e));
-      return;
+      if (isCurrent()) showToast(String(e));
     }
-    // Hydrate les blocs `tasks` après le rendu comrak (pre > code.language-tasks).
-    tasksController?.hydrate($('preview'));
   }, 120);
 }
 
@@ -385,33 +477,50 @@ function scheduleSave() {
   state.saveTimer = setTimeout(() => saveCurrent(false), 800);
 }
 
-async function saveCurrent(manual, allowTransition = false) {
+async function saveCurrent(manual, allowLocked = false) {
+  if (isLocked() && !allowLocked) return false;
+  if (pendingSave) return pendingSave;
   clearTimeout(state.saveTimer);
-  if (state.vaultTransition && !allowTransition) return false;
   if (!state.current || !state.dirty) return !state.dirty;
+  if (state.noteMissing) {
+    showUnsaved();
+    return false;
+  }
+  pendingSave = writeCurrent(manual);
+  try { return await pendingSave; }
+  finally { pendingSave = undefined; }
+}
+
+async function writeCurrent(manual) {
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
+  const current = state.current;
   const target = { ...state.current };
   setStatus('saving');
   try {
     const saved = await saveNote(target.relativePath, target.content, target.modifiedAt, rootPath);
-    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return false;
-    if (state.current?.relativePath === saved.relativePath) {
-      state.current.modifiedAt = saved.modifiedAt;
-      if (state.current.content === saved.content) state.dirty = false;
-    }
+    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath || current !== state.current) return false;
+    if (current.relativePath !== saved.relativePath) return false;
+    state.current.modifiedAt = saved.modifiedAt;
+    if (state.current.content === saved.content) state.dirty = false;
     // Mise à jour locale des métadonnées : le re-listing complet du vault
     // (GET /api/notes, ~1,7 s pour 1184 fichiers) est trop coûteux à chaque sauvegarde.
     const meta = state.notes.find((n) => n.relativePath === saved.relativePath);
     if (meta) meta.modifiedAt = saved.modifiedAt;
     // Le cache des tâches a changé côté backend : rafraîchit les blocs tasks.
-    tasksController?.refresh();
-    setStatus(state.dirty ? 'unsaved' : 'saved', state.dirty ? 'dirty' : '');
+    refreshDerivedViews();
+    if (state.dirty) {
+      showUnsaved();
+      if (!isLocked()) scheduleSave();
+    } else {
+      setStatus('saved');
+    }
     // La vue arborescente ne dépend pas de la date : seul « Récents » réordonne.
     if (state.view === 'recent') renderNoteList();
     return !state.dirty;
   } catch (e) {
-    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return false;
+    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath || current !== state.current) return false;
+    if (state.noteMissing) { showUnsaved(); return false; }
     const msg = String(e);
     if (msg.includes('VAULT_CHANGED')) {
       setStatus('unsaved', 'dirty');
@@ -425,29 +534,111 @@ async function saveCurrent(manual, allowTransition = false) {
   }
 }
 
-async function refreshList() {
-  if (!$('vaultName').textContent) return;
+async function refreshList(isRelevant = () => !state.vaultTransition) {
+  if (!state.rootPath) return false;
+  const token = ++listToken;
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
   const notes = await listNotes(rootPath);
-  if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+  if (!isRelevant() || epoch !== state.vaultEpoch || rootPath !== state.rootPath || token !== listToken) return false;
   state.notes = notes;
   renderNoteList();
+  return true;
 }
 
-// Jeton de sélection : si l'utilisateur clique sur plusieurs notes pendant un
-// chargement, seul le dernier clic s'applique — jamais deux setValue concurrents
-// (cause du « TypeError: l.pop » dans le parseur CodeMirror).
-let selectToken = 0;
+function refreshDerivedViews() {
+  if (state.vaultTransition) return;
+  refreshBacklinks();
+  searchController?.refreshActive();
+  if (state.current?.content.includes('![[')) {
+    refreshLiveEmbeds();
+    if (['split', 'view'].includes(state.mode)) {
+      schedulePreview(); // Le nouveau HTML réhydrate aussi les blocs Tasks.
+      return;
+    }
+  }
+  tasksController?.refresh();
+}
+
+function stopWatchingVault() {
+  watcher?.abort();
+  watcher = null;
+}
+
+function watchVault() {
+  stopWatchingVault();
+  if (!state.rootPath || state.vaultTransition) return;
+  const controller = new AbortController();
+  const { signal } = controller;
+  watcher = controller;
+  const { rootPath, vaultEpoch } = state;
+  const sameVault = () => !signal.aborted && vaultEpoch === state.vaultEpoch && rootPath === state.rootPath;
+  const receive = batchVaultEvents({
+    rootPath, signal,
+    reconcile: async ({ paths, resync }) => {
+      // Wait for a preexisting selection rather than applying a reload to its predecessor.
+      if (pendingSelection) await pendingSelection;
+      if (!sameVault()) return;
+      const { current } = state;
+      const token = selectToken;
+      const revision = editRevision;
+      const base = current?.modifiedAt;
+      const wasDirty = state.dirty;
+      const listed = await refreshList(sameVault);
+      if (!sameVault()) return;
+      if (!listed) {
+        receive({ resync: true });
+        return;
+      }
+      const isCurrent = () => sameVault() && token === selectToken && current === state.current;
+      const canReload = () => !isLocked() && !wasDirty && !state.dirty &&
+        revision === editRevision && current.modifiedAt === base;
+      if (current && isCurrent() && !state.quitting) {
+        const path = current.relativePath;
+        const meta = state.notes.find((note) => note.relativePath === path);
+        if (meta && state.noteMissing) {
+          state.noteMissing = false;
+          $('deleteNoteBtn').disabled = isLocked();
+          if (state.dirty) showUnsaved();
+        }
+        await reconcileWatchedNote({
+          note: current,
+          present: Boolean(meta),
+          affected: resync || paths.has(path) || meta?.modifiedAt !== base,
+          isCurrent,
+          canReload,
+          readNote: (relativePath) => readNote(relativePath, rootPath),
+          onMissing: () => {
+            if (state.dirty) markCurrentMissing();
+            else if (canReload()) clearCurrent('noteDeletedExternally');
+          },
+          onReload: (disk) => {
+            editor.reloadValue(disk.content);
+            Object.assign(current, disk);
+            schedulePreview();
+          },
+        });
+      }
+      if (!sameVault()) return;
+      if (token !== selectToken && (resync || paths.has(state.current?.relativePath) || pendingSelection)) {
+        receive({ resync: true });
+      }
+      refreshDerivedViews();
+    },
+  });
+  void subscribeVaultEvents(receive, signal)?.catch(() => {
+    if (!signal.aborted) console.warn('Could not subscribe to desktop vault events.');
+  });
+}
 
 async function selectNote(relativePath) {
-  if (state.vaultTransition) return;
+  if (isLocked() || !state.rootPath) return 'stale';
   const token = ++selectToken;
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
-  await selectNoteSafely({
+  const selection = selectNoteSafely({
     relativePath,
-    isSelectionCurrent: () => token === selectToken && epoch === state.vaultEpoch && rootPath === state.rootPath,
+    isSelectionCurrent: () => !isLocked() && token === selectToken && epoch === state.vaultEpoch && rootPath === state.rootPath,
     isDirty: () => state.dirty,
     saveCurrent: () => saveCurrent(false),
     readNote: (path) => readNote(path, rootPath),
@@ -456,20 +647,28 @@ async function selectNote(relativePath) {
     onSelected: (note) => {
       state.current = note;
       state.dirty = false;
-      editor.setValue(note.content);
+      state.noteMissing = false;
+      embedContext = newEmbedContext();
+      editor.setValue(note.content, embedContext);
+      $('preview').replaceChildren();
       $('noteTitle').textContent = note.relativePath;
       setStatus('saved');
       showWelcome(false);
-      renderNoteList();
+      updateInputLock();
+      refreshBacklinks();
       schedulePreview();
-      editor.focus();
+      if (state.mode === 'view') $('previewPane').focus();
+      else editor.focus();
     },
   });
+  pendingSelection = selection;
+  try { return await selection; }
+  finally { if (pendingSelection === selection) pendingSelection = undefined; }
 }
 
 function vaultTransitionOptions(openSelectedVault, previousRoot) {
   return {
-    isTransitioning: () => state.vaultTransition,
+    isTransitioning: isLocked,
     setTransitioning: setVaultTransition,
     isDirty: () => state.dirty,
     saveCurrent: () => saveCurrent(true, true),
@@ -486,6 +685,7 @@ function vaultTransitionOptions(openSelectedVault, previousRoot) {
 }
 
 async function openVaultDialog() {
+  if (isLocked()) return;
   try {
     const previousRoot = state.rootPath;
     let openSelectedVault;
@@ -526,15 +726,16 @@ async function queryTasksForVault(query) {
   return result;
 }
 
-// Clic sur un résultat d'un bloc tasks : ouvre la note à la ligne source.
-async function openNoteAtLine(relativePath, line) {
-  try {
-    await selectNote(relativePath);
-    editor.moveToLine(Math.max(0, (Number(line) || 1) - 1));
-  } catch (error) {
-    showToast(String(error?.message || error));
-  }
-}
+// Résultats Tasks et backlinks : jamais de saut dans une note différente.
+const openNoteAtLine = (path, line) => navigateToNoteLine({
+  path, line, selectNote,
+  getSelection: () => ({ token: selectToken, epoch: state.vaultEpoch, path: state.current?.relativePath, dirty: state.dirty || isLocked() }),
+  moveToLine: (index) => {
+    if (state.mode === 'view') applyMode('split');
+    editor.moveToLine(index, true);
+  },
+  onError: (error) => showToast(String(error?.message || error)),
+});
 
 async function reindexCurrentVault() {
   const epoch = state.vaultEpoch;
@@ -552,6 +753,82 @@ async function showAppVersion() {
   } catch {
     // Version indisponible (serveur injoignable au démarrage) : badge masqué.
   }
+}
+
+function openWikiLink(link) {
+  const decoded = decodeWikiTarget(link.getAttribute('href'));
+  if (!decoded) return;
+  const exact = state.notes.find((note) => note.relativePath === decoded);
+  const embed = link.closest('.note-embed');
+  if (exact || (embed?.firstElementChild === link && /\.md$/i.test(decoded))) {
+    void selectNote(exact?.relativePath || decoded);
+    return;
+  }
+  const target = decoded.split('#')[0].toLowerCase();
+  if (!target) return;
+  const base = target.split('/').at(-1);
+  const found = state.notes.find((note) => note.relativePath.toLowerCase() === target)
+    || state.notes.find((note) =>
+      note.relativePath.toLowerCase().endsWith(`/${base}`) || note.name.toLowerCase() === base);
+  if (found) void selectNote(found.relativePath);
+  else showToast(t('noteNotFound'));
+}
+
+const hasModal = () => Boolean(document.querySelector('dialog[open]'));
+
+function showNewNoteDialog() {
+  if (isLocked() || !state.rootPath || hasModal()) return;
+  const dialog = $('newNoteDialog');
+  dialog.returnValue = '';
+  $('newNoteTitleInput').value = '';
+  dialog.showModal();
+  $('newNoteTitleInput').focus();
+}
+
+function showPreferences() {
+  // The existing language selector is the only toolbar preference control.
+  $('languageSelect').focus();
+}
+
+const actions = [
+  ...MODES.map((mode) => ({ id: `mode-${mode}`, labelKey: modeLabelKey(mode), run: () => applyMode(mode) })),
+  { id: 'next-mode', labelKey: 'switcherNextMode', run: () => applyMode(nextMode(state.mode)) },
+  { id: 'new-note', labelKey: 'newNote', run: showNewNoteDialog, available: () => Boolean(state.rootPath) },
+  { id: 'open-vault', labelKey: IS_TAURI ? 'openVault' : 'connectServer', run: openVaultDialog },
+  { id: 'preferences', labelKey: 'languagePreferences', run: showPreferences },
+  { id: 'search', labelKey: 'searchTitle', run: () => searchController?.open() },
+  { id: 'view-files', labelKey: 'viewFilesTooltip', run: () => applySidebarView('files') },
+  { id: 'view-recent', labelKey: 'viewRecentTooltip', run: () => applySidebarView('recent') },
+  { id: 'view-bookmarks', labelKey: 'viewBookmarksTooltip', run: () => applySidebarView('bookmarks') },
+];
+
+const nativeActions = new Set(['new-note', 'open-vault', 'preferences', ...MODES.map((mode) => `mode-${mode}`)]);
+
+function runAction(id) {
+  if (isLocked() || hasModal()) return;
+  const action = actions.find((entry) => entry.id === id);
+  if (action && (!action.available || action.available())) action.run();
+}
+
+function onNativeAction(action) {
+  if (action !== 'quit') {
+    if (nativeActions.has(action)) runAction(action);
+    return;
+  }
+  void quitSafely({
+    isBusy: () => isLocked() || hasModal(),
+    setLocked: (active) => {
+      state.quitting = active;
+      if (active) selectToken += 1;
+      updateInputLock();
+      if (!active && state.dirty && !state.noteMissing) scheduleSave();
+    },
+    isDirty: () => state.dirty,
+    saveCurrent: () => saveCurrent(true, true),
+    quit: quitApp,
+    onSaveError: () => showToast(t('quitSaveRequired')),
+    onQuitError: () => showToast(t('quitFailed')),
+  });
 }
 
 async function init() {
@@ -574,6 +851,33 @@ async function init() {
   tasksController = initTasks({
     queryTasks: queryTasksForVault,
     onOpenNote: openNoteAtLine,
+  });
+  backlinks = initBacklinks({
+    panel: $('backlinksPanel'), status: $('backlinksStatus'), list: $('backlinksList'),
+    getBacklinks, onOpen: openNoteAtLine,
+  });
+  switcher = initQuickSwitcher({
+    dialog: $('switcherDialog'), input: $('switcherInput'), list: $('switcherList'), status: $('switcherStatus'),
+    closeButton: $('switcherCloseBtn'),
+    getNotes: () => isLocked() ? [] : state.notes,
+    getCommands: () => isLocked() ? [] : actions.filter((action) => !action.available || action.available()),
+    onChoose: (item) => item.path ? selectNote(item.path) : runAction(item.command),
+  });
+  let menuLifetime;
+  function listenToMenu() {
+    if (!IS_TAURI) return;
+    const controller = new AbortController();
+    menuLifetime = controller;
+    void subscribeMenuActions(onNativeAction, controller.signal).catch(() => {
+      if (!controller.signal.aborted) console.warn('Could not subscribe to native menu actions.');
+    });
+  }
+  listenToMenu();
+  window.addEventListener('pagehide', () => { stopWatchingVault(); menuLifetime?.abort(); });
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    watchVault();
+    listenToMenu();
   });
   if (IS_TAURI) {
     updaterController = createUpdaterController({
@@ -633,7 +937,7 @@ async function init() {
   document.querySelectorAll('.format-bar button[data-format]').forEach((btn) => {
     btn.addEventListener('mousedown', (e) => e.preventDefault());
     btn.addEventListener('click', () => {
-      if (state.vaultTransition || !state.current) return;
+      if (isLocked() || !state.current) return;
       editor.applyFormat(btn.dataset.format);
       editor.focus();
     });
@@ -643,7 +947,12 @@ async function init() {
     searchController?.refreshStatus();
     tasksController?.refresh();
     updaterController?.refreshLanguage();
-    setStatus(state.dirty ? 'unsaved' : 'saved', state.dirty ? 'dirty' : '');
+    setStatus(statusKey, statusClass);
+    backlinks?.refreshLanguage();
+    switcher?.refresh();
+    translateEmbedErrors($('preview'));
+    translateEmbedErrors($('cmHost'));
+    if (IS_TAURI) void syncMenu(getLanguage(), state.mode);
   });
   $('noteFilter').addEventListener('input', (e) => {
     state.filter = e.target.value;
@@ -653,14 +962,7 @@ async function init() {
   $('viewRecentBtn').addEventListener('click', () => applySidebarView('recent'));
   $('viewBookmarksBtn').addEventListener('click', () => applySidebarView('bookmarks'));
   applySidebarView(state.view);
-  $('newNoteBtn').addEventListener('click', () => {
-    if (state.vaultTransition) return;
-    const dialog = $('newNoteDialog');
-    dialog.returnValue = '';
-    $('newNoteTitleInput').value = '';
-    dialog.showModal();
-    $('newNoteTitleInput').focus();
-  });
+  $('newNoteBtn').addEventListener('click', showNewNoteDialog);
   $('newNoteForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const dialog = $('newNoteDialog');
@@ -668,20 +970,22 @@ async function init() {
     if (action !== 'create') return;
     dialog.close(action);
     const title = $('newNoteTitleInput').value.trim();
-    if (!title || state.vaultTransition) return;
+    if (!title || isLocked()) return;
     const epoch = state.vaultEpoch;
     const rootPath = state.rootPath;
     try {
       const created = await createNote(null, title, rootPath);
       if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
       await refreshList();
-      await selectNote(created.relativePath);
+      if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+      refreshDerivedViews();
+      if (!isLocked()) await selectNote(created.relativePath);
     } catch (err) {
       showToast(String(err));
     }
   });
   $('deleteNoteBtn').addEventListener('click', () => {
-    if (state.vaultTransition || !state.current) return;
+    if (isLocked() || !state.current) return;
     const dialog = $('deleteDialog');
     dialog.returnValue = '';
     $('deleteNoteName').textContent = state.current.relativePath;
@@ -691,9 +995,11 @@ async function init() {
     e.preventDefault();
     const dialog = $('deleteDialog');
     const action = e.submitter?.value || dialog.returnValue;
-    if (action !== 'delete' || !state.current || state.vaultTransition) return;
+    if (action !== 'delete' || !state.current || isLocked()) return;
     dialog.close(action);
-    const rel = state.current.relativePath;
+    const current = state.current;
+    const rel = current.relativePath;
+    const revision = editRevision;
     const epoch = state.vaultEpoch;
     const rootPath = state.rootPath;
     try {
@@ -701,14 +1007,13 @@ async function init() {
       if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
       // Le backend a déjà retiré la note du fichier de favoris.
       state.bookmarks = state.bookmarks.filter((p) => p.toLowerCase() !== rel.toLowerCase());
-      state.current = null;
-      state.dirty = false;
-      editor.setValue('');
-      $('preview').innerHTML = '';
-      $('noteTitle').textContent = '';
-      setStatus('noNote');
+      if (current === state.current && !isLocked()) {
+        if (editRevision !== revision && state.dirty) markCurrentMissing();
+        else clearCurrent();
+      }
       await refreshList();
-      tasksController?.refresh();
+      if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+      refreshDerivedViews();
       showToast(t('deleted'));
     } catch (err) {
       showToast(String(err));
@@ -728,27 +1033,18 @@ async function init() {
   $('preview').addEventListener('click', (e) => {
     const link = e.target.closest('a[href^="vault-note:"]');
     if (!link) {
-      if (state.mode === 'split' && !window.getSelection()?.toString()) {
+      if (state.mode === 'split' && !e.target.closest('.note-embed') && !window.getSelection()?.toString()) {
         const el = e.target.closest('h1,h2,h3,h4,h5,h6,li,p,td,th,pre,blockquote');
         if (el) jumpPreviewToSource(el);
       }
       return;
     }
     e.preventDefault();
-    const target = decodeWikiTarget(link.getAttribute('href'));
-    if (!target) return;
-    const base = target.split('/').pop().toLowerCase();
-    const found = state.notes.find((n) =>
-      n.relativePath.toLowerCase() === target.toLowerCase() ||
-      n.relativePath.toLowerCase().endsWith(`/${base}`) ||
-      n.name.toLowerCase() === base
-    );
-    if (found) selectNote(found.relativePath);
-    else showToast(t('noteNotFound'));
+    openWikiLink(link);
   });
 
   window.addEventListener('keydown', (e) => {
-    if (!(e.ctrlKey || e.metaKey)) return;
+    if (!(e.ctrlKey || e.metaKey) || hasModal()) return;
     if (e.key === '1') applyMode('edit');
     else if (e.key === '2') applyMode('live');
     else if (e.key === '3') applyMode('split');
@@ -757,14 +1053,19 @@ async function init() {
   });
 
   const savedPath = localStorage.getItem('vaultPath');
-  if (IS_TAURI && savedPath) {
-    try { setVault(await openVault(savedPath)); }
-    catch { localStorage.removeItem('vaultPath'); showWelcome(true); }
-  } else if (!IS_TAURI) {
-    try { setVault(await openServerVault()); }
-    catch (e) { showWelcome(true); if (e.status === 401) showToast(t('tokenRequired')); }
+  if ((IS_TAURI && savedPath) || !IS_TAURI) {
+    setVaultTransition(true);
+    try { setVault(await (IS_TAURI ? openVault(savedPath) : openServerVault())); }
+    catch (e) {
+      if (IS_TAURI) localStorage.removeItem('vaultPath');
+      showWelcome(true);
+      if (e.status === 401) showToast(t('tokenRequired'));
+    } finally {
+      setVaultTransition(false);
+    }
   } else {
     showWelcome(true);
+    updateInputLock();
   }
 
   // Échec réseau non bloquant : le contrôleur capture et journalise l'erreur.

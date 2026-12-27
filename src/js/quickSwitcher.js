@@ -1,0 +1,143 @@
+import { t } from './i18n.js';
+import { MESSAGES } from './messages.js';
+
+const normalize = (value) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+
+export function isSwitcherShortcut(event) {
+  return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+    && !event.isComposing && event.key?.toLowerCase() === 'p';
+}
+
+function score(text, term) {
+  const start = text.indexOf(term);
+  if (term === text) return 100;
+  if (start === 0) return 80;
+  if (start > 0) return 60 - Math.min(start, 20);
+
+  // Ordered subsequence, favoring shorter gaps (e.g. 'prjt' matches 'projet').
+  let last = -1;
+  let first = -1;
+  for (const char of term) {
+    last = text.indexOf(char, last + 1);
+    if (last < 0) return -Infinity;
+    if (first < 0) first = last;
+  }
+  return 30 - Math.min(29, last - first + 1 - term.length + first);
+}
+
+export function switcherResults(query, notes, commands, translate = t, limit = 30) {
+  const terms = normalize(query).trim().split(/\s+/).filter(Boolean);
+  const items = [
+    ...commands.map(({ id, labelKey }) => ({
+      id: `command:${id}`, command: id, label: translate(labelKey), detail: translate('switcherCommand'),
+      hints: MESSAGES[labelKey] || [translate(labelKey)],
+    })),
+    ...notes.map(({ relativePath: path, name }) => ({
+      id: `note:${path}`, path, label: (name || path.split('/').at(-1)).replace(/\.md$/i, ''),
+      detail: path, hints: [path],
+    })),
+  ];
+  return items.map((item) => {
+    const fields = [item.label, ...item.hints].map(normalize);
+    const rank = terms.reduce((total, term) => total + Math.max(...fields.map((field) => score(field, term))), 0);
+    return { item, rank };
+  }).filter(({ rank }) => Number.isFinite(rank))
+    .sort((a, b) => b.rank - a.rank)
+    .slice(0, limit)
+    .map(({ item }) => item);
+}
+
+export function initQuickSwitcher({ dialog, input, list, status, closeButton, getNotes, getCommands, onChoose }) {
+  const doc = dialog.ownerDocument;
+  let items = [];
+  let active = -1;
+  let previousFocus = null;
+
+  function highlight(index, scroll = false) {
+    active = items.length ? (index + items.length) % items.length : -1;
+    [...list.children].forEach((option, i) => option.setAttribute('aria-selected', String(i === active)));
+    const option = list.children[active];
+    if (option) {
+      input.setAttribute('aria-activedescendant', option.id);
+      if (scroll) option.scrollIntoView({ block: 'nearest' });
+    } else {
+      input.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  function render(retainSelection = false) {
+    const previous = retainSelection ? items[active]?.id : null;
+    items = switcherResults(input.value, getNotes(), getCommands());
+    list.replaceChildren();
+    status.textContent = items.length ? '' : t('switcherEmpty');
+    for (const [index, item] of items.entries()) {
+      const option = doc.createElement('li');
+      option.id = `switcher-option-${index}`;
+      option.className = 'search-result';
+      option.setAttribute('role', 'option');
+      const label = doc.createElement('span');
+      label.className = 'search-result-title';
+      label.textContent = item.label;
+      const detail = doc.createElement('span');
+      detail.className = 'search-result-path';
+      detail.textContent = item.detail;
+      option.append(label, detail);
+      option.addEventListener('click', () => choose(index));
+      list.append(option);
+    }
+    highlight(Math.max(0, items.findIndex((item) => item.id === previous)), retainSelection);
+    if (!retainSelection) list.scrollTop = 0;
+  }
+
+  function close() {
+    if (!dialog.open) return;
+    dialog.close();
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    // Native close normally restores focus. If it didn't, do so *before*
+    // dispatching the action, never from a later 'close' event.
+    if (doc.activeElement === doc.body || dialog.contains(doc.activeElement)) {
+      previousFocus?.focus({ preventScroll: true });
+    }
+    previousFocus = null;
+  }
+
+  function choose(index) {
+    const item = items[index];
+    if (!dialog.open || !item) return;
+    close();
+    void onChoose(item);
+  }
+
+  function open() {
+    if (dialog.open || doc.querySelector('dialog[open]')) return;
+    previousFocus = doc.activeElement;
+    input.value = '';
+    render();
+    dialog.showModal();
+    input.setAttribute('aria-expanded', 'true');
+    input.focus();
+  }
+
+  input.addEventListener('input', () => render());
+  input.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      highlight(active + (event.key === 'ArrowDown' ? 1 : -1), true);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      choose(active);
+    }
+  });
+  dialog.addEventListener('cancel', (event) => { event.preventDefault(); close(); });
+  closeButton.addEventListener('click', close);
+  doc.defaultView.addEventListener('keydown', (event) => {
+    if (!isSwitcherShortcut(event) || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) open();
+  }, true);
+
+  return { close, refresh: () => { if (dialog.open) render(true); } };
+}

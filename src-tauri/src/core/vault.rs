@@ -1,7 +1,8 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use super::note::modified_at;
+use super::note::{format_modified_at, resolve_note_path};
 use super::types::NoteMeta;
 
 /// Normalise un chemin utilisateur (guillemets, séparateurs, chemins longs Windows > 260).
@@ -102,20 +103,104 @@ pub fn is_ignored_name(name: &str) -> bool {
     ) || (lower.starts_with('.') && lower != ".md")
 }
 
+pub(crate) fn is_public_component(name: &str) -> bool {
+    !name.is_empty()
+        && !name.ends_with(['.', ' '])
+        && !name.to_ascii_lowercase().ends_with(".tmp.md")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+        && !is_ignored_name(name)
+}
+
+pub(crate) fn is_public_note_name(name: &str) -> bool {
+    name.len() > 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".md")
+}
+
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+pub(crate) fn normalize_public_note(relative: &str) -> Result<String, &'static str> {
+    let normalized = relative.replace('\\', "/");
+    let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
+    if !normalized.split('/').all(is_public_component)
+        || !is_public_note_name(normalized.rsplit('/').next().unwrap_or(""))
+    {
+        return Err("invalid_link_target");
+    }
+    Ok(normalized.into())
+}
+
+/// Resolve a listed note, rechecking every component immediately before I/O.
+/// An absent leaf/ancestor is not an invalid path, but a symlink or junction is.
+pub(crate) fn public_note_path(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<PathBuf>, &'static str> {
+    let relative = normalize_public_note(relative)?;
+    if !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
+        return Err("vault_unavailable");
+    }
+    let mut path = root.to_path_buf();
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err("vault_unavailable"),
+        };
+        if is_link(&meta) {
+            return Err("invalid_link_target");
+        }
+        if if parts.peek().is_some() {
+            !meta.is_dir()
+        } else {
+            !meta.is_file()
+        } {
+            return Ok(None);
+        }
+    }
+    let resolved = resolve_note_path(root, &relative).map_err(|_| "invalid_link_target")?;
+    let (canonical_root, canonical_file) = fs::canonicalize(root)
+        .and_then(|root| fs::canonicalize(resolved).map(|file| (root, file)))
+        .map_err(|_| "note_unreadable")?;
+    let actual = canonical_file
+        .strip_prefix(canonical_root)
+        .map_err(|_| "invalid_link_target")?;
+    let actual = normalize_public_note(&display_path(actual))?;
+    // Don't accept alternate file-system spellings (e.g. Windows short paths)
+    // that would not be returned by the public note listing.
+    if actual != relative && (!cfg!(windows) || actual.to_lowercase() != relative.to_lowercase()) {
+        return Err("invalid_link_target");
+    }
+    Ok(Some(canonical_file))
+}
+
 /// Liste récursivement les fichiers `.md` d'un vault, triés par chemin relatif.
 pub fn list_notes(root: &Path) -> Result<Vec<NoteMeta>, String> {
-    if !root.is_dir() {
+    if !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
         return Err("Aucun vault ouvert.".into());
     }
     let mut notes = Vec::new();
     for entry in WalkDir::new(root)
         .follow_links(false)
+        .follow_root_links(false)
         .into_iter()
         .filter_entry(|e| {
-            e.file_name()
-                .to_str()
-                .map(|n| !is_ignored_name(n))
-                .unwrap_or(false)
+            e.depth() == 0
+                || (e.file_name().to_str().is_some_and(is_public_component)
+                    && !e.file_type().is_symlink()
+                    && (!cfg!(windows) || e.metadata().map_or(true, |meta| !is_link(&meta))))
         })
     {
         let entry = entry.map_err(|e| format!("Erreur de parcours du vault : {}", e))?;
@@ -123,8 +208,7 @@ pub fn list_notes(root: &Path) -> Result<Vec<NoteMeta>, String> {
             continue;
         }
         let path = entry.path();
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-        if !ext.eq_ignore_ascii_case("md") {
+        if !entry.file_name().to_str().is_some_and(is_public_note_name) {
             continue;
         }
         let rel = path
@@ -142,7 +226,7 @@ pub fn list_notes(root: &Path) -> Result<Vec<NoteMeta>, String> {
         notes.push(NoteMeta {
             relative_path,
             name,
-            modified_at: modified_at(path)?,
+            modified_at: format_modified_at(meta.modified().map_err(|e| e.to_string())?),
             size_bytes: meta.len(),
         });
     }
@@ -150,6 +234,7 @@ pub fn list_notes(root: &Path) -> Result<Vec<NoteMeta>, String> {
         a.relative_path
             .to_lowercase()
             .cmp(&b.relative_path.to_lowercase())
+            .then_with(|| a.relative_path.cmp(&b.relative_path))
     });
     Ok(notes)
 }
@@ -200,6 +285,7 @@ mod tests {
         std::fs::write(root.join("B.md"), "# B").unwrap();
         std::fs::write(root.join("Sous dossier/A.md"), "# A").unwrap();
         std::fs::write(root.join(".obsidian/ignore.md"), "# ignore").unwrap();
+        fs::write(root.join("B.TMP.MD"), "temporary").unwrap();
         std::fs::write(root.join("readme.txt"), "ignore").unwrap();
 
         let notes = list_notes(&root).unwrap();
@@ -230,7 +316,8 @@ mod tests {
 
     #[test]
     fn rejects_operations_from_another_vault() {
-        let base = std::env::temp_dir().join(format!("lgo-sidian-root-guard-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("lgo-sidian-root-guard-{}", std::process::id()));
         let first = base.join("first");
         let second = base.join("second");
         let _ = std::fs::remove_dir_all(&base);

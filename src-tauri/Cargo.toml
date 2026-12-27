@@ -1,6 +1,6 @@
 [package]
 name = "lgo-sidian"
-version = "0.2.4"
+version = "0.3.0"
 description = "Éditeur Markdown local-first (Tauri v2 + serveur HTTP)"
 authors = ["lghio"]
 edition = "2021"
@@ -37,6 +37,7 @@ axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.37", features = ["bundled-full"] }
 unicode-normalization = "0.1"
+notify = { version = "8", optional = true, default-features = false, features = ["macos_fsevent"] }
 
 tauri = { version = "2", optional = true, features = [] }
 tauri-plugin-dialog = { version = "2", optional = true }
@@ -48,12 +49,14 @@ tauri-plugin-updater = { version = "2", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 
 [features]
 default = ["desktop"]
-server = []
+server = ["dep:notify"]
 desktop = [
+  "dep:notify",
   "dep:tauri",
   "dep:tauri-plugin-dialog",
   "dep:tauri-plugin-opener",
