@@ -236,6 +236,24 @@ mod tests {
             read_note(&root, &saved.relative_path).unwrap().content,
             "# Modifiée\n"
         );
+
+        // `modified_at` est tronqué à la milliseconde : deux écritures consécutives
+        // peuvent retomber sur le même instant (observé sur les runners Windows CI).
+        // Garantit que l'empreinte du fichier a bien bougé avant le test de conflit.
+        let path = root.join(&saved.relative_path);
+        for _ in 0..200 {
+            if modified_at(&path).unwrap() != stamp {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            fs::write(&path, saved.content.as_bytes()).unwrap();
+        }
+        assert_ne!(
+            modified_at(&path).unwrap(),
+            stamp,
+            "l'empreinte temporelle du fichier ne bouge jamais sur ce système de fichiers"
+        );
+
         assert!(
             save_note(&root, &note.relative_path, "# Conflit\n", Some(&stamp))
                 .unwrap_err()
