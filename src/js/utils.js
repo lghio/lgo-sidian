@@ -43,6 +43,20 @@ export function parseStoredStringArray(value) {
   }
 }
 
+/**
+ * Affiche le badge de version dans un élément (textContent uniquement).
+ * Renvoie true si le badge a pu être rempli ; en cas d'info absente ou
+ * invalide l'élément reste masqué (échec non bloquant).
+ */
+export function applyAppVersion(element, info) {
+  if (!element) return false;
+  const version = typeof info?.version === 'string' ? info.version.trim() : '';
+  if (!version) return false;
+  element.textContent = /^v/i.test(version) ? version : `v${version}`;
+  element.hidden = false;
+  return true;
+}
+
 export async function ensureNoteSaved({ isDirty, saveCurrent }) {
   if (!isDirty()) return true;
   try {

@@ -125,4 +125,15 @@ mod tests {
         assert!(!html.contains("<script>"), "got: {}", html);
         assert!(html.contains("raw HTML omitted"), "got: {}", html);
     }
+
+    #[test]
+    fn tasks_code_blocks_keep_a_language_class_for_frontend_hydration() {
+        // Contrat utilisé par src/js/tasks.js : `pre > code.language-tasks`.
+        let html = render_markdown("```tasks\nnot done\n```");
+        assert!(
+            html.contains("<pre><code class=\"language-tasks\">"),
+            "got: {}",
+            html
+        );
+    }
 }

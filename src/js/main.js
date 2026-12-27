@@ -4,7 +4,7 @@ import {
   createDefaultVault, createNote, deleteNote, getAppInfo,
   listNotes, loadPreferences, openServerVault, openVault, readNote,
   renderMarkdown, saveNote, savePreferences, searchNotes, reindexVault,
-  listBookmarks, toggleBookmark,
+  listBookmarks, toggleBookmark, queryTasks,
 } from './transport.js';
 import {
   normalizeBookmarkList, isBookmarked, bookmarkedNotes,
@@ -12,9 +12,10 @@ import {
 import { applyTranslations, getLanguage, setLanguage, t } from './i18n.js';
 import { normalizeMode, nextMode } from './modes.js';
 import { createEditor } from './editor.js';
-import { decodeWikiTarget, formatDate, formatDateTime, parseStoredStringArray, showToast } from './utils.js';
+import { applyAppVersion, decodeWikiTarget, formatDate, formatDateTime, parseStoredStringArray, showToast } from './utils.js';
 import { initSidebar, SIDEBAR_STORAGE_KEY } from './sidebar.js';
 import { initSearch } from './search.js';
+import { initTasks } from './tasks.js';
 import { selectNoteSafely } from './noteSelection.js';
 import { changeVaultSafely } from './vaultTransition.js';
 import { createUpdaterController } from './updater.js';
@@ -42,6 +43,7 @@ const RECENT_LIMIT = 20;
 
 let syncingScroll = false;
 let searchController = null;
+let tasksController = null;
 let updaterController = null;
 
 function syncPreviewScroll() {
@@ -371,7 +373,10 @@ function schedulePreview() {
       $('preview').innerHTML = await renderMarkdown(state.current.content);
     } catch (e) {
       showToast(String(e));
+      return;
     }
+    // Hydrate les blocs `tasks` après le rendu comrak (pre > code.language-tasks).
+    tasksController?.hydrate($('preview'));
   }, 120);
 }
 
@@ -399,6 +404,8 @@ async function saveCurrent(manual, allowTransition = false) {
     // (GET /api/notes, ~1,7 s pour 1184 fichiers) est trop coûteux à chaque sauvegarde.
     const meta = state.notes.find((n) => n.relativePath === saved.relativePath);
     if (meta) meta.modifiedAt = saved.modifiedAt;
+    // Le cache des tâches a changé côté backend : rafraîchit les blocs tasks.
+    tasksController?.refresh();
     setStatus(state.dirty ? 'unsaved' : 'saved', state.dirty ? 'dirty' : '');
     // La vue arborescente ne dépend pas de la date : seul « Récents » réordonne.
     if (state.view === 'recent') renderNoteList();
@@ -511,6 +518,24 @@ async function searchCurrentVault(query, limit) {
   return response;
 }
 
+async function queryTasksForVault(query) {
+  const epoch = state.vaultEpoch;
+  const rootPath = state.rootPath;
+  const result = await queryTasks(query, rootPath);
+  if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) throw new Error('VAULT_CHANGED');
+  return result;
+}
+
+// Clic sur un résultat d'un bloc tasks : ouvre la note à la ligne source.
+async function openNoteAtLine(relativePath, line) {
+  try {
+    await selectNote(relativePath);
+    editor.moveToLine(Math.max(0, (Number(line) || 1) - 1));
+  } catch (error) {
+    showToast(String(error?.message || error));
+  }
+}
+
 async function reindexCurrentVault() {
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
@@ -519,9 +544,20 @@ async function reindexCurrentVault() {
   return status;
 }
 
+// Badge de version dans la barre supérieure (getAppInfo : invoke Tauri / GET /api/info).
+// Échec non bloquant : le badge reste masqué.
+async function showAppVersion() {
+  try {
+    applyAppVersion($('appVersion'), await getAppInfo());
+  } catch {
+    // Version indisponible (serveur injoignable au démarrage) : badge masqué.
+  }
+}
+
 async function init() {
   setLanguage(localStorage.getItem('uiLanguage') || 'fr');
   $('languageSelect').value = getLanguage();
+  void showAppVersion();
   applyMode(state.mode);
   applySidebarView(state.view);
   initSidebar({
@@ -534,6 +570,10 @@ async function init() {
     searchNotes: searchCurrentVault,
     reindexVault: reindexCurrentVault,
     onOpen: selectNote,
+  });
+  tasksController = initTasks({
+    queryTasks: queryTasksForVault,
+    onOpenNote: openNoteAtLine,
   });
   if (IS_TAURI) {
     updaterController = createUpdaterController({
@@ -601,6 +641,7 @@ async function init() {
   $('languageSelect').addEventListener('change', (e) => {
     setLanguage(e.target.value);
     searchController?.refreshStatus();
+    tasksController?.refresh();
     updaterController?.refreshLanguage();
     setStatus(state.dirty ? 'unsaved' : 'saved', state.dirty ? 'dirty' : '');
   });
@@ -667,6 +708,7 @@ async function init() {
       $('noteTitle').textContent = '';
       setStatus('noNote');
       await refreshList();
+      tasksController?.refresh();
       showToast(t('deleted'));
     } catch (err) {
       showToast(String(err));

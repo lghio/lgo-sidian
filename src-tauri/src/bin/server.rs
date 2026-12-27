@@ -19,6 +19,7 @@ use lgo_sidian_lib::core::preferences::{
 };
 use lgo_sidian_lib::core::render::render_markdown;
 use lgo_sidian_lib::core::search::SearchIndex;
+use lgo_sidian_lib::core::tasks::{query_tasks, today_local, TaskIndex};
 use lgo_sidian_lib::core::types::{AppInfo, BookmarkList, NoteContent, VaultInfo};
 use lgo_sidian_lib::core::vault::{display_path, list_notes, validate_root};
 use serde::Deserialize;
@@ -32,6 +33,8 @@ struct ServerState {
     config_dir: PathBuf,
     index_path: Option<PathBuf>,
     search: Mutex<Option<SearchIndex>>,
+    /// Cache des tâches pour `POST /api/tasks/query` (construction paresseuse).
+    tasks: Mutex<Option<TaskIndex>>,
     // Uniquement des empreintes SHA-256 et les identités dérivées, jamais les tokens bruts.
     identities: HashMap<String, PreferenceIdentity>,
 }
@@ -100,6 +103,22 @@ fn update_search_delete(st: &Arc<ServerState>, relative_path: &str) {
     if let Ok(mut guard) = st.search.lock() {
         if let Some(index) = guard.as_mut() {
             let _ = index.remove_note(relative_path);
+        }
+    }
+}
+
+fn update_tasks_note(st: &Arc<ServerState>, note: &NoteContent) {
+    if let Ok(mut guard) = st.tasks.lock() {
+        if let Some(index) = guard.as_mut() {
+            index.upsert_note(&note.relative_path, &note.content);
+        }
+    }
+}
+
+fn update_tasks_delete(st: &Arc<ServerState>, relative_path: &str) {
+    if let Ok(mut guard) = st.tasks.lock() {
+        if let Some(index) = guard.as_mut() {
+            index.remove_note(relative_path);
         }
     }
 }
@@ -258,6 +277,7 @@ async fn post_note(State(st): State<Arc<ServerState>>, Json(body): Json<CreateBo
     match create_note(&st.root, body.folder.as_deref(), &body.title) {
         Ok(note) => {
             update_search_note(&st, &note);
+            update_tasks_note(&st, &note);
             (StatusCode::CREATED, Json(note)).into_response()
         }
         Err(e) => api_error(e),
@@ -284,6 +304,7 @@ async fn put_note(
     ) {
         Ok(note) => {
             update_search_note(&st, &note);
+            update_tasks_note(&st, &note);
             Json(note).into_response()
         }
         Err(e) => api_error(e),
@@ -297,6 +318,7 @@ async fn remove_note(
     match delete_note_and_bookmark(&st.root, &relative_path) {
         Ok(()) => {
             update_search_delete(&st, &relative_path);
+            update_tasks_delete(&st, &relative_path);
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => api_error(e),
@@ -396,13 +418,82 @@ async fn search(
 }
 
 async fn reindex(State(st): State<Arc<ServerState>>) -> Response {
-    let task =
-        tokio::task::spawn_blocking(move || with_search(&st, |index, root| index.rebuild(root)))
-            .await;
-    match task {
+    let search_state = st.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        with_search(&search_state, |index, root| index.rebuild(root))
+    })
+    .await;
+    let response = match task {
         Ok(Ok(status)) => Json(status).into_response(),
         Ok(Err(error)) => search_error(error),
         Err(_) => preferences_error(StatusCode::INTERNAL_SERVER_ERROR, "search_unavailable"),
+    };
+    // Réindexation des tâches : la réponse attend l'index pour rester
+    // déterministe dans les tests ; en cas d'échec le cache est vidé.
+    let tasks_state = st.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(mut guard) = tasks_state.tasks.lock() {
+            match TaskIndex::build(&tasks_state.root) {
+                Ok(index) => *guard = Some(index),
+                Err(_) => *guard = None,
+            }
+        }
+    })
+    .await;
+    response
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TasksQueryBody {
+    query: String,
+}
+
+fn tasks_query_error(error: lgo_sidian_lib::core::tasks::QueryError) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error": error.display(),
+            "code": "invalid_task_query",
+            "line": error.line,
+        })),
+    )
+        .into_response()
+}
+
+/// Exécute une requête `tasks` sur l'index en cache (construit au premier appel).
+async fn tasks_query(
+    State(st): State<Arc<ServerState>>,
+    payload: Result<Json<TasksQueryBody>, JsonRejection>,
+) -> Response {
+    let Json(body) = match payload {
+        Ok(payload) => payload,
+        Err(_) => return preferences_error(StatusCode::BAD_REQUEST, "invalid_task_query"),
+    };
+    if body.query.trim().is_empty() {
+        return preferences_error(StatusCode::BAD_REQUEST, "invalid_task_query");
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let mut guard = st
+            .tasks
+            .lock()
+            .map_err(|_| "tasks_unavailable".to_string())?;
+        if guard.is_none() {
+            *guard = Some(TaskIndex::build(&st.root)?);
+        }
+        let index = guard.as_ref().expect("index de tâches initialisé");
+        Ok::<_, String>(query_tasks(index, &body.query, today_local()))
+    })
+    .await;
+    match result {
+        Ok(Ok(Ok(query_result))) => Json(query_result).into_response(),
+        Ok(Ok(Err(query_error))) => tasks_query_error(query_error),
+        Ok(Err(error)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error, "code": "tasks_unavailable" })),
+        )
+            .into_response(),
+        Err(_) => preferences_error(StatusCode::INTERNAL_SERVER_ERROR, "tasks_unavailable"),
     }
 }
 
@@ -419,6 +510,7 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/bookmarks/toggle", post(post_bookmark_toggle))
         .route("/api/render", post(render))
         .route("/api/search", post(search))
+        .route("/api/tasks/query", post(tasks_query))
         .route("/api/reindex", post(reindex))
         .route(
             "/api/preferences",
@@ -466,6 +558,7 @@ async fn main() {
         config_dir,
         index_path,
         search: Mutex::new(None),
+        tasks: Mutex::new(None),
         identities,
     });
     let app = build_app(st.clone());
@@ -506,6 +599,7 @@ mod tests {
             config_dir: PathBuf::from("/lgo-sidian-test-unused"),
             index_path: None,
             search: Mutex::new(None),
+            tasks: Mutex::new(None),
             identities,
         })
     }
@@ -620,6 +714,7 @@ mod tests {
             config_dir,
             index_path: Some(index_path),
             search: Mutex::new(Some(index)),
+            tasks: Mutex::new(None),
             identities,
         });
         let app = build_app(state.clone());
@@ -777,5 +872,166 @@ mod tests {
     fn duplicate_tokens_are_rejected() {
         assert!(parse_identities(Some("same-test-token"), Some("same-test-token")).is_err());
         assert!(parse_identities(None, Some("first-test-token,,second-test-token")).is_err());
+    }
+
+    fn tasks_fixture(token: &str) -> (Arc<ServerState>, Router, PathBuf) {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "lgo-sidian-tasks-http-{}-{unique}",
+            std::process::id()
+        ));
+        let root = base.join("vault");
+        let config_dir = base.join("config");
+        let index_dir = base.join("index");
+        fs::create_dir_all(root.join("Work")).unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            root.join("Work/Alpha.md"),
+            "# Alpha\n- [ ] Écrire la doc #lgo #P1\n- [x] Terminé ✅ 2026-01-01\n",
+        )
+        .unwrap();
+        let index_path = prepare_index_path(&index_dir, &root, &config_dir).unwrap();
+        let (index, _) = SearchIndex::open_or_reconcile(&index_path, &root).unwrap();
+        let identities = parse_identities(None, Some(token)).unwrap();
+        let state = Arc::new(ServerState {
+            root,
+            config_dir,
+            index_path: Some(index_path),
+            search: Mutex::new(Some(index)),
+            tasks: Mutex::new(None),
+            identities,
+        });
+        let app = build_app(state.clone());
+        (state, app, base)
+    }
+
+    #[tokio::test]
+    async fn tasks_query_http_auth_validation_and_crud() {
+        let token = "test-tasks-http-token";
+        let (state, app, base) = tasks_fixture(token);
+
+        // Authentification requise comme pour les autres API.
+        let anonymous = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/tasks/query",
+            None,
+            serde_json::json!({"query": "not done"}),
+        )
+        .await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        // Requêtes invalides : 400 + code (ou erreur lisible), sans résultat partiel.
+        for (payload, expects_query_error) in [
+            (serde_json::json!({"query": ""}), false),
+            (serde_json::json!({"query": "not done", "unknown": 1}), false),
+            (serde_json::json!({}), false),
+            (
+                serde_json::json!({"query": "not done\nn'importe quoi"}),
+                true,
+            ),
+        ] {
+            let response = send_json(
+                app.clone(),
+                Method::POST,
+                "/api/tasks/query",
+                Some(token),
+                payload,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = json_body(response).await;
+            if expects_query_error {
+                assert_eq!(body["code"], "invalid_task_query", "corps : {body}");
+                assert_eq!(body["line"], 2, "ligne fautive signalée : {body}");
+            } else {
+                assert_eq!(body["error"], "invalid_task_query", "corps : {body}");
+            }
+        }
+
+        // Requête de référence : filtres, tri, groupement.
+        let response = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/tasks/query",
+            Some(token),
+            serde_json::json!({"query": "group by path\nnot done\ntags include #lgo\ntags include #p1\nsort by created"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let result = json_body(response).await;
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["groups"][0]["label"], "Work/Alpha");
+        let task = &result["tasks"][0];
+        assert_eq!(task["description"], "Écrire la doc #lgo #P1");
+        assert_eq!(task["statusType"], "TODO");
+        assert_eq!(task["priority"], "none");
+        assert_eq!(task["relativePath"], "Work/Alpha.md");
+        assert_eq!(task["line"], 2);
+
+        // `explain` renvoie l'explication sans changer les résultats.
+        let response = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/tasks/query",
+            Some(token),
+            serde_json::json!({"query": "explain\nnot done"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let explained = json_body(response).await;
+        assert!(explained["explanation"]
+            .as_str()
+            .unwrap()
+            .starts_with("Explanation of this Tasks code block query:"));
+
+        // Le CRUD met à jour le cache des tâches.
+        let saved = send_json(
+            app.clone(),
+            Method::PUT,
+            "/api/notes/Work/Alpha.md",
+            Some(token),
+            serde_json::json!({"content": "# Alpha\n- [ ] Nouvelle tâche #lgo #p1\n"}),
+        )
+        .await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        let response = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/tasks/query",
+            Some(token),
+            serde_json::json!({"query": "not done"}),
+        )
+        .await;
+        let after_save = json_body(response).await;
+        assert_eq!(after_save["total"], 1);
+        assert_eq!(after_save["tasks"][0]["description"], "Nouvelle tâche #lgo #p1");
+
+        let deleted = send_json(
+            app.clone(),
+            Method::DELETE,
+            "/api/notes/Work/Alpha.md",
+            Some(token),
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        let response = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/tasks/query",
+            Some(token),
+            serde_json::json!({"query": "not done"}),
+        )
+        .await;
+        let after_delete = json_body(response).await;
+        assert_eq!(after_delete["total"], 0);
+
+        drop(app);
+        drop(state);
+        let _ = fs::remove_dir_all(base);
     }
 }

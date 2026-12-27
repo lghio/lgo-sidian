@@ -83,6 +83,8 @@ En Compose local, sans aucun token et avec `LGO_SIDIAN_REQUIRE_AUTH=false`, les 
 | `PUT /api/preferences` | `save_preferences_cmd` | Validation stricte de `{ sidebarWidth }` (160..480) et écriture atomique `<64hex>.json` |
 | `POST /api/search` | `search_notes_cmd` | `{ query, limit? }` ; recherche lexicale floue bornée, résultats et extraits structurés, authentification Bearer réutilisée |
 | `POST /api/reindex` | `reindex_vault_cmd` | Reconstruction manuelle de l’index dérivé ; `{ notesIndexed, indexedAt }` |
+| `GET /api/bookmarks` | `list_bookmarks_cmd` | `{ bookmarks: string[] }` ; favoris persistés dans `<vault>/.lgo-sidian/bookmarks.json` |
+| `POST /api/bookmarks/toggle` | `toggle_bookmark_cmd` | Bascule un favori (`{ relativePath }`) et retourne `{ bookmarks }` ; `404` si la note n’existe pas |
 
 ## Sécurité
 

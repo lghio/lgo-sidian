@@ -67,6 +67,12 @@ export const MESSAGES = {
   searchIndexReady: ['Index reconstruit', 'Index rebuilt'],
   reindex: ['Reconstruire l’index', 'Rebuild index'],
   closeSearch: ['Fermer la recherche', 'Close search'],
+  tasksEmpty: ['Aucune tâche ne correspond à cette requête.', 'No tasks match this query.'],
+  tasksEmptyQuery: ['Bloc tasks vide : ajoutez au moins une instruction.', 'Empty tasks block: add at least one instruction.'],
+  tasksLoading: ['Recherche des tâches…', 'Searching tasks…'],
+  tasksUnavailable: ['Requête de tâches indisponible.', 'Task query unavailable.'],
+  tasksShownOf: ['{shown} sur {total} tâches affichées', 'Showing {shown} of {total} tasks'],
+  tasksTruncated: ['Résultats tronqués : {shown} sur {total} tâches affichées', 'Results truncated: showing {shown} of {total} tasks'],
   sidebarSplitterTitle: [
     'Glisser ou utiliser les flèches — Maj : ±64 px — Entrée ou double-clic : 260 px',
     'Drag or use arrow keys — Shift: ±64 px — Enter or double-click: 260 px'

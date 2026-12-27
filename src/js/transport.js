@@ -32,6 +32,9 @@ export async function request(method, path, body) {
   if (!res.ok) {
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
+    // Champs optionnels renvoyés par les API de requête (invalid_task_query…).
+    if (data.code) err.code = data.code;
+    if (typeof data.line === 'number') err.line = data.line;
     throw err;
   }
   return data;
@@ -104,6 +107,13 @@ export async function searchNotes(query, limit = 50, expectedRoot) {
   return IS_TAURI
     ? invoke('search_notes_cmd', { query, limit, expectedRoot })
     : request('POST', '/api/search', { query, limit });
+}
+
+// Requête de tâches compatible Obsidian Tasks (voir PLAN/tasks.md).
+export async function queryTasks(query, expectedRoot) {
+  return IS_TAURI
+    ? invoke('query_tasks_cmd', { query, expectedRoot })
+    : request('POST', '/api/tasks/query', { query });
 }
 
 export async function listBookmarks(expectedRoot) {

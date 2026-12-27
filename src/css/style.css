@@ -271,3 +271,50 @@ pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: 
   .sidebar-splitter { display: none; }
   body[data-mode="split"] .pane { flex: 1 1 50%; }
 }
+
+/* ---- Blocs de requêtes tasks (hydratés depuis pre/code.language-tasks) ---- */
+.tasks-block { margin: 14px 0; }
+.tasks-block pre { margin: 0; }
+.tasks-loading, .tasks-empty, .tasks-error, .tasks-total {
+  color: var(--text-muted); font-size: 13px; padding: 8px 10px;
+}
+.tasks-error { color: var(--danger); overflow-wrap: anywhere; }
+.tasks-explanation {
+  margin: 0 0 10px; padding: 8px 10px; font-size: 12px; color: var(--text-muted);
+  background: var(--bg-alt); border-radius: var(--radius); overflow-x: auto; overflow-wrap: anywhere;
+}
+.tasks-warning { color: var(--danger); font-size: 12px; padding: 2px 10px; }
+.tasks-group-list { list-style: none; margin: 0; padding: 0; }
+.tasks-group { margin: 6px 0; }
+.tasks-group-heading { margin: 10px 0 4px; display: flex; align-items: baseline; flex-wrap: wrap; }
+.tasks-group-heading .tasks-group-link {
+  font: inherit; color: var(--accent); background: none; border: none; padding: 0;
+  cursor: pointer; text-align: left; overflow-wrap: anywhere;
+}
+.tasks-group-heading .tasks-group-link:hover, .tasks-group-heading .tasks-group-link:focus-visible { text-decoration: underline; }
+.tasks-group-count { color: var(--text-muted); font-size: 0.85em; font-weight: 400; margin-left: 6px; }
+.tasks-list { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.tasks-item { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 2px 4px; }
+.tasks-item-button {
+  display: flex; align-items: flex-start; gap: 8px; flex: 1 1 auto; min-width: 0;
+  font: inherit; color: inherit; background: none; border: none; padding: 4px 6px;
+  border-radius: var(--radius); cursor: pointer; text-align: left;
+}
+.tasks-item-button:hover, .tasks-item-button:focus-visible { background: var(--bg-alt); }
+.tasks-checkbox {
+  flex: 0 0 auto; width: 15px; height: 15px; margin-top: 3px;
+  border: 1.5px solid var(--border); border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; line-height: 1; color: var(--accent);
+}
+.tasks-checkbox.is-done { border-color: var(--accent); }
+.tasks-description { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.tasks-meta { flex: 0 1 auto; display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; max-width: 55%; }
+.tasks-chip {
+  font-size: 11px; color: var(--text-muted); white-space: nowrap;
+  border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px;
+}
+@media (max-width: 700px) {
+  .tasks-item { flex-direction: column; gap: 2px; }
+  .tasks-meta { max-width: 100%; justify-content: flex-start; }
+}

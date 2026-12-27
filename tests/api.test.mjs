@@ -87,3 +87,47 @@ test('HTTP API TNR: bookmarks list, toggle and cleanup on delete', {
   assert.equal(afterDelete.status, 200);
   assert.ok(!afterDelete.data.bookmarks.some((p) => p.toLowerCase() === rel.toLowerCase()));
 });
+
+test('HTTP API TNR: tasks queries with grouping, errors and CRUD refresh', {
+  skip: !BASE ? 'Set LGO_SIDIAN_TEST_URL=http://localhost:3038 to run the Docker API TNR' : false,
+}, async () => {
+  const title = `TNR_TASKS_${Date.now()}`;
+  const created = await api('POST', '/api/notes', { title, folder: null });
+  assert.equal(created.status, 201);
+  const rel = created.data.relativePath;
+
+  const saved = await api('PUT', `/api/notes/${encodeURIComponent(rel)}`, {
+    content: '# Tâches\n\n- [ ] Écrire la doc #lgo #p1\n- [x] Terminé ✅ 2026-01-01\n',
+    expectedModifiedAt: created.data.modifiedAt,
+  });
+  assert.equal(saved.status, 200);
+
+  const query = 'group by path\nnot done\ntags include #lgo\ntags include #p1\nsort by created';
+  const found = await api('POST', '/api/tasks/query', { query });
+  assert.equal(found.status, 200);
+  assert.equal(found.data.total, 1);
+  assert.equal(found.data.tasks[0].description, 'Écrire la doc #lgo #p1');
+  assert.equal(found.data.tasks[0].statusType, 'TODO');
+  assert.equal(found.data.groups[0].label, rel.replace(/\.md$/, ''));
+  assert.equal(found.data.groups[0].relativePath, rel);
+
+  const explained = await api('POST', '/api/tasks/query', { query: 'explain\nnot done' });
+  assert.equal(explained.status, 200);
+  assert.match(explained.data.explanation, /^Explanation of this Tasks code block query:/);
+
+  const invalid = await api('POST', '/api/tasks/query', { query: 'not done\ninstruction inconnue' });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.data.code, 'invalid_task_query');
+  assert.equal(invalid.data.line, 2);
+
+  const empty = await api('POST', '/api/tasks/query', { query: '' });
+  assert.equal(empty.status, 400);
+  assert.equal(empty.data.error, 'invalid_task_query');
+
+  // Suppression : le cache des tâches ne montre plus la tâche.
+  const deleted = await api('DELETE', `/api/notes/${encodeURIComponent(rel)}`);
+  assert.equal(deleted.status, 204);
+  const after = await api('POST', '/api/tasks/query', { query: `path includes ${title}` });
+  assert.equal(after.status, 200);
+  assert.equal(after.data.total, 0);
+});

@@ -4,6 +4,7 @@ pub mod note;
 pub mod preferences;
 pub mod render;
 pub mod search;
+pub mod tasks;
 pub mod types;
 pub mod vault;
 
@@ -11,12 +12,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use self::search::SearchIndex;
+use self::tasks::TaskIndex;
 use self::vault::ensure_expected_root;
 
 #[derive(Default)]
 pub struct AppState {
     vault_root: RwLock<Option<PathBuf>>,
     search_index: RwLock<Option<Arc<Mutex<SearchIndex>>>>,
+    /// Cache des tâches extraites du vault (requêtes `tasks`). Même cycle de
+    /// vie et ordre de verrous que l'index de recherche.
+    task_index: RwLock<Option<Arc<Mutex<TaskIndex>>>>,
 }
 
 impl AppState {
@@ -48,13 +53,16 @@ impl AppState {
         }
     }
 
-    /// Change la racine et invalide l'index dans le même ordre de verrous
+    /// Change la racine et invalide les index dans le même ordre de verrous
     /// que with_root (racine puis index), sans fenêtre vers l'ancien index.
     pub fn replace_root(&self, root: PathBuf) {
         if let Ok(mut root_guard) = self.vault_root.write() {
             if let Ok(mut search_guard) = self.search_index.write() {
-                *root_guard = Some(root);
-                *search_guard = None;
+                if let Ok(mut task_guard) = self.task_index.write() {
+                    *root_guard = Some(root);
+                    *search_guard = None;
+                    *task_guard = None;
+                }
             }
         }
     }
@@ -92,12 +100,46 @@ impl AppState {
         }
     }
 
+    pub fn task_handle(&self) -> Option<Arc<Mutex<TaskIndex>>> {
+        self.task_index
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    /// Installe un index de tâches seulement si la racine n'a pas changé
+    /// pendant sa construction (même discipline que `install_search_if_root`).
+    pub fn install_task_index_if_root(
+        &self,
+        expected_root: &Path,
+        handle: Arc<Mutex<TaskIndex>>,
+    ) -> bool {
+        let Ok(root_guard) = self.vault_root.read() else {
+            return false;
+        };
+        if root_guard.as_deref() != Some(expected_root) {
+            return false;
+        }
+        let Ok(mut task_guard) = self.task_index.write() else {
+            return false;
+        };
+        *task_guard = Some(handle);
+        true
+    }
+
+    pub fn clear_tasks(&self) {
+        if let Ok(mut guard) = self.task_index.write() {
+            *guard = None;
+        }
+    }
+
     #[allow(dead_code)]
     pub fn clear_root(&self) {
         if let Ok(mut g) = self.vault_root.write() {
             *g = None;
         }
         self.clear_search();
+        self.clear_tasks();
     }
 }
 

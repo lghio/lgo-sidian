@@ -22,6 +22,7 @@ mod desktop {
     };
     use crate::core::render::render_markdown;
     use crate::core::search::{ReindexStatus, SearchIndex, SearchResponse};
+    use crate::core::tasks::{today_local, query_tasks, TaskIndex, TaskQueryResult};
     use crate::core::types::{AppInfo, BookmarkList, NoteContent, NoteMeta, VaultInfo};
     use crate::core::vault::{
         default_vault_path, display_path, ensure_expected_root, list_notes, validate_root,
@@ -74,6 +75,22 @@ mod desktop {
         if let Some(handle) = state.search_handle() {
             if let Ok(mut index) = handle.lock() {
                 let _ = index.remove_note(relative_path);
+            }
+        }
+    }
+
+    fn update_task_note(state: &State<AppState>, note: &NoteContent) {
+        if let Some(handle) = state.task_handle() {
+            if let Ok(mut index) = handle.lock() {
+                index.upsert_note(&note.relative_path, &note.content);
+            }
+        }
+    }
+
+    fn update_task_delete(state: &State<AppState>, relative_path: &str) {
+        if let Some(handle) = state.task_handle() {
+            if let Ok(mut index) = handle.lock() {
+                index.remove_note(relative_path);
             }
         }
     }
@@ -155,6 +172,7 @@ mod desktop {
         let note = state.with_root(expected_root.as_deref(), |root| {
             let note = create_note(root, folder.as_deref(), &title)?;
             update_search_note(&state, &note);
+            update_task_note(&state, &note);
             Ok(note)
         })?;
         Ok(note)
@@ -176,6 +194,7 @@ mod desktop {
                 expected_modified_at.as_deref(),
             )?;
             update_search_note(&state, &note);
+            update_task_note(&state, &note);
             Ok(note)
         })?;
         Ok(note)
@@ -190,6 +209,7 @@ mod desktop {
         state.with_root(expected_root.as_deref(), |root| {
             delete_note_and_bookmark(root, &relative_path)?;
             update_search_delete(&state, &relative_path);
+            update_task_delete(&state, &relative_path);
             Ok(())
         })?;
         Ok(())
@@ -247,6 +267,42 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn query_tasks_cmd(
+        query: String,
+        expected_root: Option<String>,
+        state: State<'_, AppState>,
+    ) -> Result<TaskQueryResult, String> {
+        let root = require_root(&state, expected_root.as_deref())?;
+        let handle = match state.task_handle() {
+            Some(handle) => handle,
+            None => {
+                // Construction paresseuse au premier usage (ouverture de vault).
+                let root_at_start = root.clone();
+                let built = tauri::async_runtime::spawn_blocking(move || TaskIndex::build(&root))
+                    .await
+                    .map_err(|error| error.to_string())??;
+                let handle = Arc::new(Mutex::new(built));
+                if !state.install_task_index_if_root(&root_at_start, handle.clone()) {
+                    // Le vault a changé pendant la construction : on interroge
+                    // quand même l'index fraîchement construit pour ce vault.
+                    return Err("VAULT_CHANGED: l'opération appartient à un autre vault.".into());
+                }
+                handle
+            }
+        };
+        let today = today_local();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let index = handle
+                .lock()
+                .map_err(|_| "tasks_unavailable".to_string())?;
+            query_tasks(&index, &query, today)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        result.map_err(|error| error.display())
+    }
+
+    #[tauri::command]
     async fn reindex_vault_cmd(
         app: AppHandle,
         expected_root: Option<String>,
@@ -271,6 +327,19 @@ mod desktop {
         .await
         .map_err(|error| error.to_string())??;
         state.install_search_if_root(&root_at_start, handle);
+
+        // Réindexation des tâches : nouvel index complet, installé seulement si
+        // la racine n'a pas changé (même discipline que la recherche).
+        let tasks_root = root_at_start.clone();
+        let rebuilt = tauri::async_runtime::spawn_blocking(move || TaskIndex::build(&tasks_root))
+            .await
+            .map_err(|error| error.to_string());
+        match rebuilt {
+            Ok(Ok(index)) => {
+                state.install_task_index_if_root(&root_at_start, Arc::new(Mutex::new(index)));
+            }
+            _ => state.clear_tasks(),
+        }
         Ok(status)
     }
 
@@ -319,6 +388,7 @@ mod desktop {
                 load_preferences_cmd,
                 save_preferences_cmd,
                 search_notes_cmd,
+                query_tasks_cmd,
                 reindex_vault_cmd
             ])
             .run(tauri::generate_context!())

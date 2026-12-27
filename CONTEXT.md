@@ -14,9 +14,10 @@ The UI is available in French (default) and English via the language selector (`
 - **Explorateur du vault** dans le panel gauche : toolbar de 3 icônes avec tooltips (type Obsidian `workspace-tab-header-container`) — **Explorateur de fichiers** (arborescence, dossiers pliables, état persisté), **Fichiers récents** (20 dernières notes modifiées, date + heure) et **Bookmarks** (favoris du vault) ; le filtre s'applique aux trois vues. Favori basculé par une icône marque-page au survol de chaque note ; persistance dans `<vault>/.lgo-sidian/bookmarks.json` (synchronisé avec le vault, dossier ignoré par l'explorateur), cleanup automatique à la suppression d'une note.
 - **Split bar verticale accessible** entre sidebar et vue principale : Pointer Events, clavier, reset `Entrée`/double-clic, largeur 160..480 px (défaut 260 px), mobile 150 px et préférences par utilisateur/runtime.
 - **Recherche lexicale floue sans IA** dans titres/contenus : panneau `Ctrl/Cmd+K`, normalisation Unicode, distance OSA bornée, multi-mots classés, extraits sûrs et index SQLite FTS5 persistant hors vault. Ce n'est pas un RAG génératif.
+- **Requêtes de tâches compatibles Obsidian Tasks** : les blocs ` ```tasks ` des modes lecture/split affichent des résultats groupés/triés issus d'un **portage Rust ciblé** (`core/tasks/`, sémantique et regex d'Obsidian Tasks réimplémentées, attribution MIT dans `THIRD_PARTY_NOTICES.md`, aucun code TS ni JS embarqué). Sous-ensemble documenté : filtres (`done`/`not done` par types de statut, `status.type is`, tags insensibles à la casse, textes `path`/`root`/`folder`/`filename`/`heading`/`description`/`recurrence`, priorité, dates `today`/`tomorrow`/`yesterday` avec `starts` incluant les sans-date et `happens` en OR, `is recurring`, `exclude sub-items`, booléens `AND`/`OR`/`NOT`/`XOR`), tri utilisateur + critères par défaut Tasks (status.type, urgence, due, priority, path), groupement multi-niveaux (`path` sans `.md`, `status`, `status.type`, priorités, urgence, tags multi-appartenance, dates), `limit`/`limit groups`, `show/hide group count`, `explain`, `reverse`, plafond dur 2000, erreurs avec numéro de ligne (instructions inconnues ou non supportées : layout/regex/fonctions JS). Cache dérivé en mémoire invalidé au changement de vault, mis à jour au CRUD, reconstruit à la réindexation ; V1 **lecture seule** : clic → note/ligne source, pas d'édition ni de Live Preview widget (V1.1).
 - Déploiement **Docker local opérationnel** sur **http://localhost:3038** (`.\rebuild_local_docker.ps1`), volumes séparés pour le vault, les préférences (`/app/config`) et l'index (`/app/index`), sans Syncthing : accessible depuis Android via `http://192.168.1.14:3038` (Wi-Fi) ou `http://100.94.5.19:3038` (Tailscale).
 - Dépôt publié sur **https://github.com/lghio/lgo-sidian** (branche `main`, commit initial `44096da`).
-- Dernière TNR exécutée le 2026-12-26 : build Vite, **71 tests JS réussis + 2 tests HTTP** (73/73 avec fixture Docker isolée, `LGO_SIDIAN_TEST_URL`), **33 tests Rust lib**, puis **6/6 tests du binaire serveur** (avec `--features server`). `cargo check --all-targets` validé. Releases `v0.2.0` (run `51927995381`) et `v0.2.1` (run `51933925750`) publiées ; v0.2.2 (fix updater borné à 15 s) commitée ; l’installation réelle et le cycle de mise à jour restent à tester.
+- Dernière TNR exécutée le 2026-12-27 : build Vite, **81 tests JS réussis + 3 tests HTTP ignorés** (TNR Docker via `LGO_SIDIAN_TEST_URL`), **93 tests Rust lib**, puis **7/7 tests du binaire serveur** (avec `--features server`). `cargo check --all-targets` validé. Releases `v0.2.0` (run `51927995381`) et `v0.2.1` (run `51933925750`) publiées ; v0.2.2 (fix updater borné à 15 s) commitée ; l’installation réelle et le cycle de mise à jour restent à tester.
 
 ## Stack
 
@@ -29,6 +30,7 @@ The UI is available in French (default) and English via the language selector (`
 | Frontend–Backend IPC | `src/js/transport.js` : `@tauri-apps/api` `invoke` en desktop, `fetch('/api/*')` en web |
 | Note Storage | Plain `.md` files in the user's vault; atomic writes via `<name>.tmp.md` → `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` (Windows) / `rename` (Unix) |
 | Search Index | SQLite FTS5 + dictionnaire lexical et distance OSA dans `core/search.rs` ; index dérivé/reconstructible hors vault, desktop dans `app_data_dir()/search-indexes/`, serveur dans `/app/index` |
+| Task Index | `core/tasks/index.rs` — cache mémoire dérivé des lignes de tâches (requêtes ` ```tasks `), même cycle de vie que l'index de recherche (invalidation au changement de vault, mises à jour CRUD, reconstruction à la réindexation), aucun stockage persistant en V1 |
 | Markdown Rendering | Rust `comrak` (GFM, `unsafe_ = false`) + `[[wiki-links]]` / `![[embeds]]` dans `src-tauri/src/core/render.rs` |
 | Folder Picker & Shell | `@tauri-apps/plugin-dialog` & `@tauri-apps/plugin-opener` (desktop uniquement) |
 | Recycle Bin Deletion | Rust `trash` crate (Corbeille Windows / corbeille système) |
@@ -71,6 +73,7 @@ lgo-sidian/
 │   ├── i18n.test.mjs                  # Traductions FR/EN de la split bar
 │   ├── sidebar.test.mjs               # Constantes, validation et clamp pur de la split bar
 │   ├── search.test.mjs                # Raccourci, contrat des extraits sûrs et messages FR/EN
+│   ├── tasks.test.mjs                 # Blocs tasks : helpers purs, rendu DOM sûr, états et messages FR/EN
 │   └── api.test.mjs                   # TNR HTTP sur fixture isolée uniquement (LGO_SIDIAN_TEST_URL)
 ├── src/                               # Frontend Vite partagé (desktop + web)
 │   ├── index.html / css/style.css     # Shell, 4 modes, split bar, panneau de recherche, dialogues et tokens
@@ -87,6 +90,7 @@ lgo-sidian/
 │       ├── modes.js / utils.js        # Modes edit/live/split/view, toasts, liens, dates
 │       ├── sidebar.js                 # Split bar verticale accessible, clamp pur et persistance
 │       ├── search.js                  # Panneau Ctrl/Cmd+K, debounce et extraits text/mark sans HTML injecté
+│       ├── tasks.js                   # Hydratation des blocs `tasks`, rendu DOM sûr, groupes et navigation note/ligne
 │       └── bookmarks.js               # Helpers purs favoris : normalisation, toggle, filtrage (testés TNR)
 ├── src-tauri/
 │   ├── Cargo.toml / Cargo.lock        # Deux bins séparés par features : lgo-sidian (desktop, défaut), lgo-sidian-server (feature server)
@@ -95,6 +99,14 @@ lgo-sidian/
 │   └── src/
 │       ├── main.rs / lib.rs           # Entrée desktop + commandes Tauri (feature desktop)
 │       ├── core.rs / core/{types,vault,note,preferences,search,render,bookmarks}.rs  # Cœur Rust partagé
+│       ├── core/tasks/                # Requêtes `tasks` : extraction, parseur, moteur, index (sans Tauri)
+│       │   ├── mod.rs                 # `query_tasks()` + réexport du module
+│       │   ├── status.rs             # StatusType, Priority, registre de statuts par défaut Tasks
+│       │   ├── model.rs               # TaskItem, dates valid|invalid|absent, types sérialisés camelCase
+│       │   ├── extract.rs             # Extraction des lignes de tâche (regex Tasks, frontmatter/fences exclus)
+│       │   ├── parse.rs               # Scanner (continuations), instructions, filtres booléens
+│       │   ├── engine.rs              # Évaluation, urgence, tri, groupement, limites, explain
+│       │   └── index.rs               # TaskIndex : cache dérivé par note, build/upsert/remove
 │       ├── bin/server.rs              # Serveur axum (/api/*) pour Docker / NAS
 │       └── logger.rs                  # Événements server://log
 ├── Dockerfile                         # Image Rust multi-stage -> lgo-sidian-server
@@ -178,7 +190,8 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | Load global preferences | `load_preferences_cmd` → `Preferences` ; défaut si absent/corrompu dans `app_config_dir()/preferences.json` |
 | Save global preferences | `save_preferences_cmd({ preferences: { sidebarWidth } })` → `Preferences` ; entier 160..480, champs inconnus refusés, écriture atomique |
 | Recherche lexicale floue | `search_notes_cmd({ query, limit? })` → `SearchResponse` ; FTS5 + distance OSA, extraits structurés |
-| Reconstruire l’index | `reindex_vault_cmd()` → `ReindexStatus` |
+| Requête de tâches `tasks` | `query_tasks_cmd({ query, expectedRoot? })` → `TaskQueryResult { groups, tasks, total, totalBeforeLimit, shown, truncated, showGroupCount, warnings, explanation? }` ; erreur = message lisible avec `ligne N` |
+| Reconstruire l’index | `reindex_vault_cmd()` → `ReindexStatus` (reconstruit aussi l'index des tâches) |
 | Lister les favoris | `list_bookmarks_cmd({ expectedRoot })` → `BookmarkList { bookmarks }` |
 | Basculer un favori | `toggle_bookmark_cmd({ relativePath, expectedRoot })` → `BookmarkList` ; note `.md` existante requise |
 | *(V2)* Backlinks/watcher/menu natif/updater | `get_backlinks`, `vault://event`, `menu://action`, `get_latest_release_info` |
@@ -200,7 +213,8 @@ Les commandes Tauri dépendant du vault (`list_notes_cmd`, `read_note_cmd`, `cre
 | `GET /api/preferences` | `load_preferences_cmd` | `{ sidebarWidth }` de l'identité authentifiée ; défaut si absent/corrompu |
 | `PUT /api/preferences` | `save_preferences_cmd` | `{ sidebarWidth }` strict (160..480) → Preferences ; écriture atomique `<64hex>.json` |
 | `POST /api/search` | `search_notes_cmd` | `{ query, limit? }` → résultats classés + segments `{ text, match }`, jamais de HTML à injecter |
-| `POST /api/reindex` | `reindex_vault_cmd` | `{ notesIndexed, indexedAt }` ; reconstruction manuelle |
+| `POST /api/tasks/query` | `query_tasks_cmd` | `{ query }` → `TaskQueryResult` ; `400 { error, code: "invalid_task_query", line }` sur requête invalide ; cache des tâches mis à jour au CRUD |
+| `POST /api/reindex` | `reindex_vault_cmd` | `{ notesIndexed, indexedAt }` ; reconstruction manuelle (recherche + tâches) |
 | `GET /api/bookmarks` | `list_bookmarks_cmd` | `{ bookmarks: string[] }` ; `<vault>/.lgo-sidian/bookmarks.json`, liste vide si absent/corrompu |
 | `POST /api/bookmarks/toggle` | `toggle_bookmark_cmd` | `{ relativePath }` → `{ bookmarks }` à jour ; `404` si note inexistante |
 
@@ -259,11 +273,13 @@ $env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
 - ✅ CSP configurée desktop (`tauri.conf.json`, `script-src 'self' 'unsafe-inline'` pour l'IPC Tauri) et web (`nginx.conf`, `script-src 'self'` strict) : `default-src 'self'`, `style-src 'self' 'unsafe-inline'` (CodeMirror), headers `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` ; vérifiée sur Docker (`/`, `/assets/*`, `/api/*`)
 - ✅ Binaires desktop/serveur séparés par features Cargo (`desktop` défaut / `server`) : plus de risque d'embarquer le mauvais binaire dans le NSIS
 - ✅ Toolbar 3 vues + Bookmarks : icônes SVG avec tooltips i18n FR/EN dans la sidebar, favori au survol des notes, persistance `<vault>/.lgo-sidian/bookmarks.json` partagée desktop/HTTP (`GET /api/bookmarks`, `POST /api/bookmarks/toggle`), cleanup à la suppression ; 6 tests Rust + 4 tests JS + 2 tests HTTP validés sur fixture isolée (73/73 JS, 33/33 Rust lib, 6/6 serveur)
+- ✅ Requêtes de tâches ` ```tasks ` compatibles Obsidian Tasks (lecture seule V1) : portage Rust ciblé `core/tasks/` avec cache dérivé invalidé au changement de vault et mis à jour au CRUD, filtres/tri/groupement/limites/explain fidèles à la sémantique Tasks (registre par défaut, urgence, ordres par défaut, `group by path` sans `.md`, dates invalides d'abord), booléens `AND`/`OR`/`NOT`/`XOR`, erreurs avec ligne ; frontend `tasks.js` (DOM `textContent` uniquement, clic → note/ligne, états i18n FR/EN, total « X sur Y ») ; TNR 93 Rust lib + 7/7 serveur + 84 JS (dont 13 dédiés tasks/transport) + TNR HTTP étendue ; attribution MIT dans `THIRD_PARTY_NOTICES.md`
 
 ## Next steps
 
 1. Configurer `LGO_SIDIAN_HOST_VAULT` et des tokens individuels à haute entropie pour l'accès distant.
 2. Valider dans le navigateur et WebView2 : recherche `Ctrl/Cmd+K`, pertinence/surlignage, ouverture des notes, split bar tactile, persistance après rechargement et changement de token.
 3. Tester l'UI depuis Android (`http://192.168.1.14:3038` en Wi-Fi ou `http://100.94.5.19:3038` via Tailscale) et ajuster l'ergonomie tactile.
-4. V2 : listage des dossiers vides (l'arborescence est construite depuis les notes ; un dossier sans `.md` n'apparaît pas), backlinks, watcher `notify`, thème sombre, menu natif & à-propos.
-5. Installer le setup `v0.2.1` depuis https://github.com/lghio/lgo-sidian/releases/tag/v0.2.1 (désinstaller v0.2.0 d'abord, cassée), vérifier la présence de `lgo-sidian.exe` (~18 Mo) dans `%LOCALAPPDATA%\LGO Sidian\`, valider WebView2 puis publier une version ultérieure après approbation pour tester le cycle réel d’auto-update.
+4. `tasks` V1.1 (cf. `PLAN/tasks.md`) : widget Live Preview pour les blocs `tasks` hors curseur, cocher/décocher depuis les résultats avec gestion de conflit, plages de dates et dates naturelles, statuts personnalisés, `status.name`, placeholders `{{query.file.*}}`.
+5. V2 : listage des dossiers vides (l'arborescence est construite depuis les notes ; un dossier sans `.md` n'apparaît pas), backlinks, watcher `notify`, thème sombre, menu natif & à-propos.
+6. Installer le setup `v0.2.1` depuis https://github.com/lghio/lgo-sidian/releases/tag/v0.2.1 (désinstaller v0.2.0 d'abord, cassée), vérifier la présence de `lgo-sidian.exe` (~18 Mo) dans `%LOCALAPPDATA%\LGO Sidian\`, valider WebView2 puis publier une version ultérieure après approbation pour tester le cycle réel d’auto-update.
