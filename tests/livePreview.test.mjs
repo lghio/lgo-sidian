@@ -176,8 +176,9 @@ test('embed widget requests the raw block line, translates errors and opens cano
 test('diagram embeds live in the block StateField and swap to source under the cursor', () => {
   const drawio = '![[Diagrams/Schéma.drawio|Diagram]]';
   const excalidraw = '![[Sketch.excalidraw]]';
+  const excalidrawMarkdown = '![[./Sketch.excalidraw.md|Obsidian]]';
   const doc = [
-    '# Active', '', drawio, '', excalidraw, '', 'Inline ![[Inline.drawio]]',
+    '# Active', '', drawio, '', excalidraw, '', excalidrawMarkdown, '', 'Inline ![[Inline.drawio]]',
     '', '```md', '![[Fenced.drawio]]', '```', '', '![[Photo.png]]', '',
   ].join('\n');
   const state = EditorState.create({
@@ -193,9 +194,11 @@ test('diagram embeds live in the block StateField and swap to source under the c
     });
     return lines;
   };
-  assert.deepEqual(renderedBlocks(state), [drawio, excalidraw]);
+  assert.deepEqual(renderedBlocks(state), [drawio, excalidraw, excalidrawMarkdown]);
   const active = state.update({ selection: { anchor: doc.indexOf(drawio) + 3 } }).state;
-  assert.deepEqual(renderedBlocks(active), [excalidraw]);
+  assert.deepEqual(renderedBlocks(active), [excalidraw, excalidrawMarkdown]);
+  const editingMarkdown = state.update({ selection: { anchor: doc.indexOf(excalidrawMarkdown) + 3 } }).state;
+  assert.deepEqual(renderedBlocks(editingMarkdown), [drawio, excalidraw]);
   const plugin = livePreviewPlugin.create({ state, visibleRanges: [{ from: 0, to: doc.length }] });
   plugin.decorations.between(0, doc.length, (_, __, deco) => {
     assert.notEqual(deco.widget?.constructor.name, 'EmbedWidget');

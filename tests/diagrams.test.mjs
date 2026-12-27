@@ -1,7 +1,111 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { diagramFormat, isDiagramPath, decodeDiagramLink, isBlockDiagramEmbed } from '../src/js/diagrams/paths.js';
 import { readScene, mergeScene, localRaster, elementRevision } from '../src/js/diagrams/excalidrawModel.js';
+import { extractExcalidrawDrawing } from '../src/js/diagrams/excalidrawMarkdown.js';
+import {
+  createExcalidrawMarkdownPreviewLoader, hydrateExcalidrawMarkdownPreviews,
+} from '../src/js/diagrams/previews.js';
+import { MESSAGES } from '../src/js/messages.js';
+
+const rectangleNote = readFileSync(new URL('./fixtures/rectangle.excalidraw.md', import.meta.url), 'utf8');
+const frontmatter = '---\nexcalidraw-plugin: parsed\n---\n';
+const jsonFence = '```json\n{"type":"excalidraw","elements":[]}\n```\n';
+const compressed = `${frontmatter}# Drawing\n\`\`\`compressed-json\nNot decoded.\n\`\`\`\n`;
+
+test('Obsidian Excalidraw JSON is extracted only from a Drawing section and uses the safe scene model', () => {
+  const { json } = extractExcalidrawDrawing(rectangleNote);
+  const [shape] = readScene(json).elements;
+  assert.deepEqual([shape.type, shape.width, shape.height], ['rectangle', 140, 80]);
+  for (const heading of ['# Drawing', '## Drawing ##', 'Drawing\n-------']) {
+    const note = `\uFEFF---\ntitle: "A # B"\n'excalidraw-plugin': "raw" # plugin mode\n---\n\n${heading}\n\n%%\n${jsonFence}%%\n`;
+    assert.deepEqual(readScene(extractExcalidrawDrawing(note.replaceAll('\n', '\r\n')).json).elements, []);
+  }
+});
+
+test('unmarked Markdown stays a note, even if it contains a scene and a lookalike marker', () => {
+  const body = `# Drawing\n${jsonFence}`;
+  for (const header of ['', '\n' + frontmatter, 'excalidraw-plugin: parsed\n', '---\nexcalidraw-plugin: parsed\n',
+    '---\nplugin: parsed\n---\n', '---\nexcalidraw-plugin: true\n---\n',
+    '---\nexcalidraw-plugin: parsed-extra\n---\n', '---\nexcalidraw-plugin: parsed\nexcalidraw-plugin: raw\n---\n',
+    '---\ntitle: |\n  excalidraw-plugin: parsed\n---\n', '---\ntags: [\nexcalidraw-plugin: parsed\n]\n---\n',
+    '---\ntitle: "\nexcalidraw-plugin: parsed\n"\n---\n']) {
+    assert.equal(extractExcalidrawDrawing(header + body), null, header);
+  }
+  assert.equal(extractExcalidrawDrawing(rectangleNote + 'é'.repeat(1024 * 1024)), null);
+});
+
+test('marked notes reject unrelated, nested, ambiguous and unclosed Drawing fences', () => {
+  for (const body of [
+    `# Text Elements\n${jsonFence}`, `# Drawing\n## Other\n${jsonFence}`,
+    `<!--\n# Drawing\n${jsonFence}-->\n`, `\`\`\`\`md\n# Drawing\n${jsonFence}\`\`\`\`\n`,
+    `# Drawing\nProse before an example.\n\n${jsonFence}`, `# Drawing\n${jsonFence.slice(0, -4)}`,
+    `# Drawing\n${jsonFence}# Drawing\n${jsonFence}`, '# Drawing\n```\n{}\n```\n',
+  ]) {
+    assert.deepEqual(extractExcalidrawDrawing(frontmatter + body), { message: 'diagramPreviewUnavailable' }, body);
+  }
+  const bad = extractExcalidrawDrawing(`${frontmatter}## Drawing\n\`\`\`json\nnot JSON\n\`\`\`\n`);
+  assert.throws(() => readScene(bad.json), /^Error: invalid$/);
+});
+
+test('Markdown preview loader reads the canonical note once and never decompresses compressed-json', async () => {
+  const path = 'Plans/Rectangle 100%.excalidraw.md';
+  const seen = [];
+  let current = true;
+  const load = createExcalidrawMarkdownPreviewLoader(async (name) => {
+    seen.push(name);
+    return { content: name === path ? compressed : '# Ordinary text' };
+  }, () => current);
+  const first = load(path);
+  assert.equal(load(path), first);
+  assert.deepEqual(await first, { message: 'diagramMarkdownExport' });
+  assert.equal(await load('Other.excalidraw.md'), null);
+  current = false;
+  assert.equal(await load('Stale.excalidraw.md'), null);
+  assert.deepEqual(seen, [path, 'Other.excalidraw.md']);
+  assert.match(MESSAGES.diagramMarkdownExport[0], /exportez.*\.excalidraw/);
+  assert.match(MESSAGES.diagramMarkdownExport[1], /export.*\.excalidraw/);
+});
+
+test('Markdown hydration keeps the original link, leaves fallback alone and ignores stale renders', async () => {
+  function embed(path) {
+    const doc = { createElement: (tag) => ({ tag, addEventListener() {} }) };
+    const link = { getAttribute: () => `vault-note:${encodeURIComponent(path)}`, ownerDocument: doc, textContent: 'Alias' };
+    return {
+      firstElementChild: link, ownerDocument: doc, isConnected: true, dataset: {},
+      classList: new Set(['note-embed']), children: [link, 'normal rendered body'],
+      replaceChildren(...children) { this.children = children; },
+    };
+  }
+  const image = embed('Folder/Rectangle 100%.excalidraw.md'), plain = embed('Plain.excalidraw.md');
+  const notice = embed('Compressed.excalidraw.md'), other = embed('Normal.md'), stale = embed('Stale.excalidraw.md');
+  const png = 'data:image/png;base64,fixture';
+  const seen = [];
+  const load = async (path) => {
+    seen.push(path);
+    if (path === 'Plain.excalidraw.md') return null;
+    if (path === 'Compressed.excalidraw.md') return { message: 'diagramMarkdownExport' };
+    return { data: png };
+  };
+  let measured = 0;
+  hydrateExcalidrawMarkdownPreviews({ querySelectorAll: () => [image, plain, notice, other] },
+    load, () => true, () => measured++);
+  let current = true;
+  hydrateExcalidrawMarkdownPreviews({ querySelectorAll: () => [stale] }, load, () => current);
+  current = false;
+  await Promise.resolve();
+  assert.deepEqual(seen, ['Folder/Rectangle 100%.excalidraw.md', 'Plain.excalidraw.md',
+    'Compressed.excalidraw.md', 'Stale.excalidraw.md']);
+  assert.ok(image.classList.has('diagram-embed'));
+  assert.equal(image.children[0], image.firstElementChild);
+  assert.equal(image.children[1].tag, 'img');
+  assert.equal(image.children[1].src, png);
+  assert.equal(notice.children[0], notice.firstElementChild);
+  assert.match(notice.children[1].textContent, /\.excalidraw/);
+  for (const unchanged of [plain, other, stale]) assert.equal(unchanged.children[1], 'normal rendered body');
+  assert.equal(measured, 2);
+});
 
 test('diagram paths round-trip Unicode and literal percent signs through canonical links', () => {
   const path = 'Notes FR/Schéma 100%.DRAWIO';

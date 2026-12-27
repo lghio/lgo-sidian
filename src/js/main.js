@@ -26,7 +26,10 @@ import { batchVaultEvents, reconcileWatchedNote } from './vaultWatcher.js';
 import { createMenuStateSync, quitSafely } from './nativeMenu.js';
 import { memoizeEmbedRenderer, translateEmbedErrors } from './embeds.js';
 import { initDiagrams } from './diagrams/dialog.js';
-import { createDiagramPreviewLoader, hydrateDiagramPreviews } from './diagrams/previews.js';
+import {
+  createDiagramPreviewLoader, createExcalidrawMarkdownPreviewLoader,
+  hydrateDiagramPreviews, hydrateExcalidrawMarkdownPreviews,
+} from './diagrams/previews.js';
 import { decodeDiagramLink } from './diagrams/paths.js';
 
 const $ = (id) => document.getElementById(id);
@@ -431,6 +434,15 @@ function refreshBacklinks() {
     () => !state.vaultTransition && current === state.current && vaultEpoch === state.vaultEpoch);
 }
 
+function createEmbedPreviewHydrator(rootPath, isCurrent) {
+  const native = createDiagramPreviewLoader((path) => readDiagram(path, rootPath), isCurrent);
+  const markdown = createExcalidrawMarkdownPreviewLoader((path) => readNote(path, rootPath), isCurrent);
+  return (el, resize) => {
+    hydrateDiagramPreviews(el, native, isCurrent, resize);
+    hydrateExcalidrawMarkdownPreviews(el, markdown, isCurrent, resize);
+  };
+}
+
 function newEmbedContext() {
   if (!state.current) return undefined;
   const { current, rootPath, vaultEpoch } = state;
@@ -440,8 +452,7 @@ function newEmbedContext() {
       current === state.current && vaultEpoch === state.vaultEpoch,
     openLink: openWikiLink,
   };
-  const load = createDiagramPreviewLoader((path) => readDiagram(path, rootPath), context.isCurrent);
-  context.hydrateDiagrams = (el, resize) => hydrateDiagramPreviews(el, load, context.isCurrent, resize);
+  context.hydrateDiagrams = createEmbedPreviewHydrator(rootPath, context.isCurrent);
   return context;
 }
 
@@ -470,8 +481,7 @@ function schedulePreview() {
       $('preview').innerHTML = html; // HTML sûr provenant uniquement du renderer Rust.
       translateEmbedErrors($('preview'));
       tasksController?.hydrate($('preview'));
-      hydrateDiagramPreviews($('preview'),
-        createDiagramPreviewLoader((path) => readDiagram(path, rootPath), isCurrent), isCurrent);
+      createEmbedPreviewHydrator(rootPath, isCurrent)($('preview'));
       pane.scrollTop = scrollTop;
       pane.scrollLeft = scrollLeft;
       if (!wasSyncing) requestAnimationFrame(() => { syncingScroll = false; });

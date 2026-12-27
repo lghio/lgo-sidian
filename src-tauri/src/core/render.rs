@@ -298,6 +298,30 @@ mod tests {
     }
 
     #[test]
+    fn excalidraw_markdown_embed_preserves_scoped_note_link_and_markdown_fallback() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir(root.join("Work")).unwrap();
+        fs::write(root.join("Sketch.excalidraw.md"), "wrong target").unwrap();
+        fs::write(root.join("Work/Sketch.excalidraw.md"), "ordinary **Markdown**").unwrap();
+        fs::write(root.join("Work/Sketch.excalidraw"), "{}").unwrap();
+
+        let html = render_note_markdown(
+            root,
+            "![[./Sketch.excalidraw.md|Alias]]\n\n![[Work/Sketch.excalidraw]]",
+            "Work/Source.md",
+        )
+        .unwrap();
+        assert!(
+            html.contains("class=\"note-embed\"><a href=\"vault-note:Work/Sketch.excalidraw.md\">Alias</a>"),
+            "{html}"
+        );
+        assert!(html.contains("ordinary <strong>Markdown</strong>"), "{html}");
+        assert!(!html.contains("wrong target"), "{html}");
+        assert!(html.contains("href=\"vault-diagram:Work/Sketch.excalidraw\""), "{html}");
+    }
+
+    #[test]
     fn leaves_plain_markdown_untouched() {
         assert_eq!(strip_frontmatter("# Bonjour\n"), "# Bonjour\n");
     }

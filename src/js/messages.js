@@ -21,6 +21,10 @@ export const MESSAGES = {
   diagramPreviewLoading: ['Chargement de l’aperçu…', 'Loading preview…'],
   diagramPreview: ['Aperçu du diagramme', 'Diagram preview'],
   diagramPreviewUnavailable: ['Aperçu indisponible.', 'Preview unavailable.'],
+  diagramMarkdownExport: [
+    'Dessin Excalidraw compressé : exportez-le en .excalidraw depuis Obsidian pour afficher un aperçu.',
+    'Compressed Excalidraw drawing: export it as .excalidraw from Obsidian to show a preview.',
+  ],
   diagramUnavailable: ['Impossible d’accéder au diagramme.', 'Could not access the diagram.'],
   diagramPathInvalid: ['Chemin de diagramme non valide.', 'Invalid diagram path.'],
   diagramMissing: ['Diagramme introuvable à ce chemin.', 'Diagram not found at this path.'],
