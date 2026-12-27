@@ -18,7 +18,14 @@ function decorationsAt(pos) {
   const plugin = livePreviewPlugin.create({ state, visibleRanges: [{ from: 0, to: sample.length }] });
   const found = [];
   const collect = (from, to, deco) => {
-    found.push({ from, to, cls: deco.spec?.class, widget: deco.widget?.constructor?.name, line: state.doc.lineAt(from).number });
+    found.push({
+      from, to,
+      cls: deco.spec?.class,
+      widget: deco.widget?.constructor?.name,
+      widgetClass: deco.widget?.className,
+      widgetText: deco.widget?.text,
+      line: state.doc.lineAt(from).number,
+    });
   };
   // Décorations intra-ligne (plugin) + widgets multi-lignes (StateField).
   plugin.decorations.between(0, sample.length, collect);
@@ -71,4 +78,24 @@ test('active heading shows raw markdown, other headings render styled', () => {
   assert.ok(!decos.some((d) => d.line === h2 && d.cls === 'lp-h2'), 'active H2 should stay raw');
   assert.ok(decos.some((d) => d.cls === 'lp-h1'), 'inactive H1 should be styled');
   assert.ok(decos.some((d) => d.cls === 'lp-h3'), 'inactive H3 should be styled');
+});
+
+test('list markers stay visible: bullet widget for unordered items, number kept for ordered ones', () => {
+  const decos = decorationsAt(sample.indexOf('\n\n') + 1);
+
+  // Lignes 32-36 du fixture : 5 puces simples (dont 2 imbriquées).
+  const bullets = decos.filter((d) => d.widgetClass === 'lp-bullet');
+  assert.equal(bullets.length, 5, 'les bullets masqués ne doivent plus disparaître du rendu');
+  assert.deepEqual([...new Set(bullets.map((b) => b.line))].sort((a, b) => a - b), [32, 33, 34, 35, 36]);
+  for (const b of bullets) assert.equal(b.widgetText, '•');
+
+  // Items ordonnés (lignes 38-40) : le numéro reste visible (stylé, pas remplacé).
+  for (const n of [38, 39, 40]) {
+    assert.ok(decos.some((d) => d.cls === 'lp-list-num' && d.line === n), `line ${n} should keep its number`);
+    assert.ok(!bullets.some((b) => b.line === n), `line ${n} should not get a bullet`);
+  }
+
+  // Items de tâche : toujours la case à cocher, pas de puce en plus.
+  const taskLines = decos.filter((d) => d.widget === 'CheckboxWidget').map((d) => d.line).sort((a, b) => a - b);
+  assert.deepEqual(taskLines, [42, 43]);
 });

@@ -225,9 +225,11 @@ function lineDecorations(line, out) {
   const bodyFrom = quote ? line.from + quote[1].length : line.from;
   const bodyText = quote ? quote[2] : text;
   if (list && !quote) {
-    const markerEnd = line.from + list[1].length + list[2].length + list[3].length;
-    addDeco(out, line.from + list[1].length, markerEnd, hide);
+    const markerStart = line.from + list[1].length;
+    const markerEnd = markerStart + list[2].length + list[3].length;
     if (list[4]) {
+      // Tâche : le tiret est masqué, la case à cocher le remplace.
+      addDeco(out, markerStart, markerEnd, hide);
       const cbStart = markerEnd;
       const cbEnd = markerEnd + 3;
       out.push(Decoration.replace({
@@ -235,6 +237,15 @@ function lineDecorations(line, out) {
       }).range(cbStart, cbEnd));
       inlineDecorations({ from: cbEnd, text: list[6] }, out);
       return;
+    }
+    if (/^\d/.test(list[2])) {
+      // Liste ordonnée : on garde le numéro visible, on le stylise seulement.
+      addDeco(out, markerStart, markerEnd, mark('lp-list-num'));
+    } else {
+      // Liste à puces : le marqueur brut est remplacé par une puce visible.
+      out.push(Decoration.replace({
+        widget: new HtmlWidget('span', 'lp-bullet', '•'),
+      }).range(markerStart, markerEnd));
     }
     addDeco(out, markerEnd, line.from + text.length, mark('lp-list'));
   }
