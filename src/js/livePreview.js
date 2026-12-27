@@ -3,6 +3,7 @@ import { Facet, StateField } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
 import { isBlockNoteEmbed, isNoteEmbed, translateEmbedErrors } from './embeds.js';
 import { t } from './i18n.js';
+import { isBlockDiagramEmbed } from './diagrams/paths.js';
 
 // Rendu « Live Preview » façon VS Code / Obsidian :
 // - le document reste du Markdown brut ;
@@ -28,9 +29,9 @@ class EmbedWidget extends WidgetType {
     const el = view.dom.ownerDocument.createElement('div');
     el.className = 'lp-embed markdown-body';
     el.textContent = t('embedLoading');
-    const { render, isCurrent, openLink } = this.context;
+    const { render, isCurrent, openLink, hydrateDiagrams } = this.context;
     el.addEventListener('click', (event) => {
-      const link = event.target.closest('a[href^="vault-note:"]');
+      const link = event.target.closest('a[href^="vault-note:"], a[href^="vault-diagram:"]');
       if (!link) return;
       event.preventDefault();
       if (isCurrent()) openLink(link);
@@ -42,6 +43,7 @@ class EmbedWidget extends WidgetType {
         // Only HTML from the same safe Rust renderer as the full preview.
         el.innerHTML = html;
         translateEmbedErrors(el);
+        hydrateDiagrams?.(el, () => view.requestMeasure());
       } catch {
         if (!el.isConnected || !isCurrent()) return;
         el.textContent = t('embedUnavailable');
@@ -435,7 +437,7 @@ function blockRanges(state) {
       i = j;
       continue;
     }
-    if (context && !active.has(line.number) && isBlockNoteEmbed(line.text) &&
+    if (context && !active.has(line.number) && (isBlockDiagramEmbed(line.text) || isBlockNoteEmbed(line.text)) &&
         !isInExcludedMarkdown(state, line.from + line.text.indexOf('!'))) {
       ranges.push(Decoration.replace({
         block: true,

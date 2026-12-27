@@ -102,19 +102,24 @@
 - **Non utilisés** : pas de `serde_yaml` (le frontmatter n'est pas parsé, seulement retiré du rendu), pas de `normalize-path` (remplacé par `vault::normalize_path`).
 
 ### 3.3 Data & Storage Architecture
-- **Source de vérité** : uniquement les fichiers `.md` du vault utilisateur. Les index SQLite FTS5 (`app_data_dir()/search-indexes/<sha256>.sqlite3` sur desktop, `LGO_SIDIAN_INDEX_DIR` ou `/app/index` sur serveur) sont des **caches dérivés** : ils peuvent être reconstruits à tout moment (`reindex_vault_cmd` / `POST /api/reindex`) sans perte de données ni modification des `.md`. Un index corrompu est mis en quarantaine puis reconstruit.
+- **Source de vérité des notes** : fichiers `.md` du vault utilisateur. Les index SQLite FTS5 (`app_data_dir()/search-indexes/<sha256>.sqlite3` sur desktop, `LGO_SIDIAN_INDEX_DIR` ou `/app/index` sur serveur) sont des **caches dérivés** : ils peuvent être reconstruits à tout moment (`reindex_vault_cmd` / `POST /api/reindex`) sans perte de données ni modification des `.md`. Un index corrompu est mis en quarantaine puis reconstruit.
 - **Écriture atomique** : `save_note` écrit dans `<name>.tmp.md` dans le même dossier, puis remplace atomiquement la cible (`MoveFileExW` sur Windows, `rename` sur Unix) ; en cas d'échec, le temporaire est supprimé. Limite de taille : 10 Mo.
 - **Conflits de sauvegarde** : `save_note` accepte `expectedModifiedAt` ; si la date de modification réelle diffère, l'enregistrement est refusé avec `CONFLICT:` et le frontend propose de recharger ou conserver les modifications.
 - **Préférences hors vault** : `core/preferences.rs` valide strictement `{ sidebarWidth }` (160..480, défaut 260), recharge le défaut sur absence/corruption et utilise une écriture atomique avec nettoyage du temporaire. Desktop utilise `app_config_dir()/preferences.json` ; le serveur utilise `<SHA-256>.json` par identité dans `LGO_SIDIAN_CONFIG_DIR` (`/app/config` par défaut). Le répertoire de configuration est refusé s'il est dans le vault.
 - **Compatibilité Obsidian** : frontmatter YAML retiré à l'affichage, `[[Note]]`, `[[Note|Alias]]`, `[[Note#Section]]` (cible encodée `vault-note:`), `![[Image.png]]` (cible encodée `vault-asset:`). `![[Note]]` seul sur une ligne et hors code/frontmatter produit un bloc de note en rendu scôpé ; un embed de note inline reste littéral. La résolution des liens et embeds s'appuie sur le catalogue des `.md` visibles.
 - **Garde multi-vault** : les commandes desktop dépendant du vault acceptent `expectedRoot: Option<String>` et échouent (`VAULT_CHANGED:`) si le vault actif a changé. Le verrou de session protège la racine et `VaultIndexes` sérialise CRUD, watcher et réindexation.
 - **Surveillance** : le watcher partage les filtres du listing (notamment `.obsidian`, `.git`, `.trash`, `.lgo-sidian`, `*.tmp.md`, liens symboliques exclus). Il regroupe les indices natifs, compare les instantanés et adapte Recherche/Tasks avant notification. Parcours de contrôle toutes les 15 s ; repli sur les métadonnées toutes les 2 s si l'observation native ne démarre pas.
+- **Diagrammes locaux** : `core/diagrams.rs` gère les fichiers natifs `.excalidraw` et `.drawio`, hors des indexes Markdown. Contrôle `expectedRoot` obligatoire en desktop, révision SHA-256 du contenu, création atomique sans écrasement et remplacement atomique après contrôle de révision. Fichiers UTF-8 ≤ 2 Mio, dossiers visibles existants, vérification du chemin canonique et rejet des liens symboliques et points de reparse. Pas de suivi automatique des changements externes de diagrammes : rouvrir pour les voir. Le verrou de sauvegarde ne couvre que ce processus ; les droits du système de fichiers doivent exclure tout changement hostile des dossiers par un autre processus.
+- **Rendu des diagrammes** : Vite charge le SDK React officiel Excalidraw à la demande et fournit les WOFF2 locaux sans repli CDN. Le moteur compatible draw.io modifie un XML détaché et projette un sous-ensemble de formes en SVG statique ; XML sans DTD et décompression bornée. Les références `vault-diagram:` sont des chemins explicites. `![[…]]` autonome hydrate un aperçu PNG dans le `StateField` CodeMirror ou après rendu Rust ; ni SVG importé ni HTML de diagramme ne sont injectés dans la page.
+- **Choix amont** : [Excalidraw React](https://docs.excalidraw.com/docs/@excalidraw/excalidraw/installation) et [API d’export](https://docs.excalidraw.com/docs/@excalidraw/excalidraw/api/utils/export), version npm `0.18.1` verrouillée. Le [mode embed de draw.io](https://www.drawio.com/doc/faq/embed-mode) attend un runtime web et un protocole `postMessage` ; l’[image officielle](https://github.com/jgraph/docker-drawio) ne résoudrait pas le cas Tauri autonome. Le moteur local conserve le [format XML natif](https://www.drawio.com/doc/faq/export-to-xml) sans réencoder les propriétés inconnues via un moteur de graphe. Pas d’iframe, de `postMessage` ni de runtime draw.io supplémentaire.
+- **Dépendances Excalidraw** : les overrides npm verrouillent les versions corrigées de `nanoid`, `lodash-es` et `katex` tant que le SDK et ses dépendances transitives ne les adoptent pas. Les réévaluer lors d’une mise à jour du SDK.
 
 ### 3.4 Non implémenté (roadmap / cible)
 - **Renommage / déplacement** (`rename_note`) et mise à jour automatique des wiki-links.
 - **Panneaux de liens sortants / liens non résolus** et vue graphe ; seuls les liens entrants ont un panneau.
 - **Commandes dédiées non ajoutées** : `browse_vault_directory` (le picker reste dans le plugin dialog), `get_recent_notes` (tri frontend), `get_latest_release_info` (plugin updater). Pas d'événement `vault://progress`.
-- **Parsing YAML du frontmatter** (aujourd'hui uniquement retiré du rendu) et intégrations Excalidraw/draw.io.
+- **Parsing YAML du frontmatter** (aujourd'hui uniquement retiré du rendu).
+- **Collaboration, partage et synchronisation URL des diagrammes**, hors périmètre de l’édition locale.
 
 ---
 
@@ -135,6 +140,10 @@ Commandes enregistrées par `invoke_handler` (`src-tauri/src/lib.rs`) :
 | Save a note (atomic) | `save_note_cmd` | `relativePath: String, content: String, expectedModifiedAt: Option<String>, expectedRoot: Option<String>` | `NoteContent` (`CONFLICT:` si modifiée ailleurs) |
 | Delete to Recycle Bin | `delete_note_cmd` | `relativePath: String, expectedRoot: Option<String>` | `Result<(), String>` (`trash::delete` + cleanup favori + index) |
 | Render Markdown | `render_markdown_cmd` | `content: String, sourcePath?: String, expectedRoot?: String` | `String` (HTML) ; sans `sourcePath`, aucun embed de note n'est transclus |
+| Lister les diagrammes | `list_diagrams_cmd` | `expectedRoot: String` | `[{ relativePath }]` |
+| Lire un diagramme | `read_diagram_cmd` | `relativePath: String, expectedRoot: String` | `{ relativePath, content, revision }` |
+| Créer un diagramme | `create_diagram_cmd` | `relativePath: String, content: String, expectedRoot: String` | Même objet ; refuse un chemin existant |
+| Enregistrer un diagramme | `save_diagram_cmd` | `relativePath: String, content: String, expectedRevision: String, expectedRoot: String` | Même objet ; `CONFLICT:` si le fichier a changé |
 | Liens entrants | `get_backlinks_cmd` | `target: String, expectedRoot?: String` | `Vec<Backlink { source, line, alias? }>` ; chemins relatifs, ligne à partir de 1 |
 | Full-text fuzzy lexical search | `search_notes_cmd` | `query: String, limit: Option<u32>, expectedRoot: Option<String>` | `SearchResponse { results, truncated }` (FTS5 + index `terms` + OSA) |
 | Requête de tâches `tasks` | `query_tasks_cmd` | `query: String, expectedRoot: Option<String>` | `TaskQueryResult { groups, tasks, total, totalBeforeLimit, shown, truncated, showGroupCount, warnings, explanation? }` ; erreurs lisibles avec `ligne N`, cache dérivé mis à jour au CRUD et par le watcher |
@@ -168,6 +177,8 @@ Toutes les routes sauf `GET /api/health` (publique) passent par le middleware `a
 | `PUT /api/notes/{*path}` | `{ content, expectedModifiedAt? }` → `NoteContent` |
 | `DELETE /api/notes/{*path}` | `204` (Corbeille) |
 | `POST /api/render` | `{ content, sourcePath? }` → `{ html }` ; `sourcePath` désigne le contexte relatif du texte, éventuellement non sauvegardé |
+| `GET /api/diagrams` / `GET /api/diagrams/{*path}` | Liste `[{ relativePath }]` / lecture `{ relativePath, content, revision }` |
+| `POST /api/diagrams` / `PUT /api/diagrams/{*path}` | Création `{ relativePath, content }` → `201` / sauvegarde `{ content, expectedRevision }` → `200` ; même objet que la lecture ; `409` sur conflit |
 | `GET /api/links/backlinks?target=…` | `[{ source, line, alias? }]` ou `[]` ; `404 note_not_found` ou `400 invalid_link_target` (`{ error, code }`) |
 | `GET /api/vault/events?since=N` | `{ cursor, events, resync }`, même payload d'événement qu'en Tauri ; `since` est facultatif |
 | `POST /api/search` | `{ query, limit? }` → `SearchResponse` (`400 invalid_query` / `400 invalid_limit`) |

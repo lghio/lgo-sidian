@@ -2,7 +2,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import {
   IS_TAURI, getWebToken, setWebToken,
   createDefaultVault, createNote, deleteNote, getAppInfo,
-  listNotes, loadPreferences, openServerVault, openVault, readNote,
+  listNotes, loadPreferences, openServerVault, openVault, readNote, readDiagram,
   renderMarkdown, saveNote, savePreferences, searchNotes, reindexVault,
   listBookmarks, toggleBookmark, queryTasks, getBacklinks, subscribeVaultEvents,
   setMenuState, subscribeMenuActions, quitApp,
@@ -25,6 +25,9 @@ import { initQuickSwitcher } from './quickSwitcher.js';
 import { batchVaultEvents, reconcileWatchedNote } from './vaultWatcher.js';
 import { createMenuStateSync, quitSafely } from './nativeMenu.js';
 import { memoizeEmbedRenderer, translateEmbedErrors } from './embeds.js';
+import { initDiagrams } from './diagrams/dialog.js';
+import { createDiagramPreviewLoader, hydrateDiagramPreviews } from './diagrams/previews.js';
+import { decodeDiagramLink } from './diagrams/paths.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -53,6 +56,7 @@ let syncingScroll = false;
 let searchController = null;
 let tasksController = null;
 let updaterController = null;
+let diagrams = null;
 let switcher = null;
 let backlinks = null;
 let watcher = null;
@@ -384,6 +388,7 @@ function updateInputLock() {
     $(id).disabled = locked;
   }
   $('checkUpdatesBtn').inert = locked;
+  $('diagramsBtn').disabled = locked || !state.rootPath;
   renderNoteList();
 }
 
@@ -435,6 +440,8 @@ function newEmbedContext() {
       current === state.current && vaultEpoch === state.vaultEpoch,
     openLink: openWikiLink,
   };
+  const load = createDiagramPreviewLoader((path) => readDiagram(path, rootPath), context.isCurrent);
+  context.hydrateDiagrams = (el, resize) => hydrateDiagramPreviews(el, load, context.isCurrent, resize);
   return context;
 }
 
@@ -463,6 +470,8 @@ function schedulePreview() {
       $('preview').innerHTML = html; // HTML sûr provenant uniquement du renderer Rust.
       translateEmbedErrors($('preview'));
       tasksController?.hydrate($('preview'));
+      hydrateDiagramPreviews($('preview'),
+        createDiagramPreviewLoader((path) => readDiagram(path, rootPath), isCurrent), isCurrent);
       pane.scrollTop = scrollTop;
       pane.scrollLeft = scrollLeft;
       if (!wasSyncing) requestAnimationFrame(() => { syncingScroll = false; });
@@ -756,7 +765,14 @@ async function showAppVersion() {
 }
 
 function openWikiLink(link) {
-  const decoded = decodeWikiTarget(link.getAttribute('href'));
+  const href = link.getAttribute('href');
+  if (href?.startsWith('vault-diagram:')) {
+    const path = decodeDiagramLink(href);
+    if (path) diagrams?.open(path);
+    else showToast(t('diagramPathInvalid'));
+    return;
+  }
+  const decoded = decodeWikiTarget(href);
   if (!decoded) return;
   const exact = state.notes.find((note) => note.relativePath === decoded);
   const embed = link.closest('.note-embed');
@@ -794,6 +810,7 @@ const actions = [
   ...MODES.map((mode) => ({ id: `mode-${mode}`, labelKey: modeLabelKey(mode), run: () => applyMode(mode) })),
   { id: 'next-mode', labelKey: 'switcherNextMode', run: () => applyMode(nextMode(state.mode)) },
   { id: 'new-note', labelKey: 'newNote', run: showNewNoteDialog, available: () => Boolean(state.rootPath) },
+  { id: 'diagrams', labelKey: 'diagrams', run: () => diagrams?.open(), available: () => Boolean(state.rootPath) },
   { id: 'open-vault', labelKey: IS_TAURI ? 'openVault' : 'connectServer', run: openVaultDialog },
   { id: 'preferences', labelKey: 'languagePreferences', run: showPreferences },
   { id: 'search', labelKey: 'searchTitle', run: () => searchController?.open() },
@@ -851,6 +868,16 @@ async function init() {
   tasksController = initTasks({
     queryTasks: queryTasksForVault,
     onOpenNote: openNoteAtLine,
+  });
+  diagrams = initDiagrams({
+    getRoot: () => state.rootPath,
+    isLocked,
+    hasNote: () => Boolean(state.current && !state.noteMissing && !isLocked()),
+    insertLink: (path, embed) => {
+      if (state.mode === 'view') applyMode('edit');
+      editor.insertDiagramLink(path, embed);
+    },
+    onSaved: () => { refreshLiveEmbeds(); schedulePreview(); },
   });
   backlinks = initBacklinks({
     panel: $('backlinksPanel'), status: $('backlinksStatus'), list: $('backlinksList'),
@@ -1031,7 +1058,7 @@ async function init() {
   }, { passive: true });
 
   $('preview').addEventListener('click', (e) => {
-    const link = e.target.closest('a[href^="vault-note:"]');
+    const link = e.target.closest('a[href^="vault-note:"], a[href^="vault-diagram:"]');
     if (!link) {
       if (state.mode === 'split' && !e.target.closest('.note-embed') && !window.getSelection()?.toString()) {
         const el = e.target.closest('h1,h2,h3,h4,h5,h6,li,p,td,th,pre,blockquote');

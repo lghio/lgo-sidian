@@ -10,3 +10,4 @@ vault
 PLAN
 tests
 *.md
+!THIRD_PARTY_NOTICES.md

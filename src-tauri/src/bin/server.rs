@@ -3,7 +3,10 @@
 //! nginx reverse proxy derrière Cloudflare) sans Syncthing ni copie des fichiers.
 
 use axum::{
-    extract::{rejection::JsonRejection, Extension, Path, Query, Request, State},
+    extract::{
+        rejection::{JsonRejection, PathRejection},
+        DefaultBodyLimit, Extension, Path, Query, Request, State,
+    },
     http::{header::AUTHORIZATION, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -11,6 +14,10 @@ use axum::{
     Json, Router,
 };
 use lgo_sidian_lib::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
+use lgo_sidian_lib::core::diagrams::{
+    create_diagram, list_diagrams, read_diagram, save_diagram, DiagramError, MAX_DIAGRAM_BYTES,
+    MAX_DIAGRAM_PATH_BYTES,
+};
 use lgo_sidian_lib::core::indexes::VaultIndexes;
 use lgo_sidian_lib::core::links::backlinks;
 use lgo_sidian_lib::core::note::{create_note, read_note, save_note};
@@ -358,6 +365,115 @@ async fn remove_note(
     }
 }
 
+// JSON may encode each UTF-8 input byte as a six-byte escape, plus the path
+// and a small envelope. The core still enforces the decoded 2 MiB limit.
+const DIAGRAM_BODY_LIMIT: usize = 6 * (MAX_DIAGRAM_BYTES + MAX_DIAGRAM_PATH_BYTES) + 1024;
+
+fn diagram_error(error: DiagramError) -> Response {
+    let status = match error {
+        DiagramError::InvalidPath => StatusCode::BAD_REQUEST,
+        DiagramError::MissingFolder | DiagramError::NotFound => StatusCode::NOT_FOUND,
+        DiagramError::InvalidContent => StatusCode::UNPROCESSABLE_ENTITY,
+        DiagramError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        DiagramError::AlreadyExists | DiagramError::RevisionConflict => StatusCode::CONFLICT,
+        DiagramError::Unavailable => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": error.to_string(), "code": error.code() })),
+    )
+        .into_response()
+}
+
+fn diagram_json_error(rejection: JsonRejection) -> Response {
+    let status = rejection.status();
+    let code = if status == StatusCode::PAYLOAD_TOO_LARGE {
+        "diagram_body_too_large"
+    } else {
+        "invalid_diagram_request"
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": code, "code": code })),
+    )
+        .into_response()
+}
+
+async fn diagram_operation<T: serde::Serialize + Send + 'static>(
+    st: Arc<ServerState>,
+    success: StatusCode,
+    operation: impl FnOnce(&FsPath) -> Result<T, DiagramError> + Send + 'static,
+) -> Response {
+    match tokio::task::spawn_blocking(move || operation(&st.root)).await {
+        Ok(Ok(result)) => (success, Json(result)).into_response(),
+        Ok(Err(error)) => diagram_error(error),
+        Err(_) => diagram_error(DiagramError::Unavailable),
+    }
+}
+
+async fn get_diagrams(State(st): State<Arc<ServerState>>) -> Response {
+    diagram_operation(st, StatusCode::OK, list_diagrams).await
+}
+
+async fn get_diagram(
+    State(st): State<Arc<ServerState>>,
+    path: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(relative_path)) = path else {
+        return diagram_error(DiagramError::InvalidPath);
+    };
+    diagram_operation(st, StatusCode::OK, move |root| {
+        read_diagram(root, &relative_path)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateDiagramBody {
+    relative_path: String,
+    content: String,
+}
+
+async fn post_diagram(
+    State(st): State<Arc<ServerState>>,
+    payload: Result<Json<CreateDiagramBody>, JsonRejection>,
+) -> Response {
+    let Json(body) = match payload {
+        Ok(payload) => payload,
+        Err(rejection) => return diagram_json_error(rejection),
+    };
+    diagram_operation(st, StatusCode::CREATED, move |root| {
+        create_diagram(root, &body.relative_path, body.content)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveDiagramBody {
+    content: String,
+    expected_revision: String,
+}
+
+async fn put_diagram(
+    State(st): State<Arc<ServerState>>,
+    path: Result<Path<String>, PathRejection>,
+    payload: Result<Json<SaveDiagramBody>, JsonRejection>,
+) -> Response {
+    let Ok(Path(relative_path)) = path else {
+        return diagram_error(DiagramError::InvalidPath);
+    };
+    let Json(body) = match payload {
+        Ok(payload) => payload,
+        Err(rejection) => return diagram_json_error(rejection),
+    };
+    diagram_operation(st, StatusCode::OK, move |root| {
+        save_diagram(root, &relative_path, body.content, &body.expected_revision)
+    })
+    .await
+}
+
 async fn get_bookmarks(State(st): State<Arc<ServerState>>) -> Response {
     match load_bookmarks(&st.root) {
         Ok(bookmarks) => Json(BookmarkList { bookmarks }).into_response(),
@@ -522,6 +638,18 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route(
             "/api/notes/{*path}",
             get(get_note).put(put_note).delete(remove_note),
+        )
+        .route(
+            "/api/diagrams",
+            get(get_diagrams)
+                .post(post_diagram)
+                .layer(DefaultBodyLimit::max(DIAGRAM_BODY_LIMIT)),
+        )
+        .route(
+            "/api/diagrams/{*path}",
+            get(get_diagram)
+                .put(put_diagram)
+                .layer(DefaultBodyLimit::max(DIAGRAM_BODY_LIMIT)),
         )
         .route("/api/bookmarks", get(get_bookmarks))
         .route("/api/bookmarks/toggle", post(post_bookmark_toggle))
@@ -711,6 +839,139 @@ mod tests {
     async fn json_body(response: Response) -> serde_json::Value {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn diagram_fixture(identity: &str) -> (tempfile::TempDir, Router) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let mut state = test_state(parse_identities(Some(identity), None).unwrap());
+        Arc::get_mut(&mut state).unwrap().root = root;
+        (directory, build_app(state))
+    }
+
+    #[tokio::test]
+    async fn diagrams_http_contract_and_bearer_auth() {
+        const IDENTITY: &str = "test-diagram-http-identity";
+        const ROUTE: &str = "/api/diagrams";
+        const FILE: &str = "/api/diagrams/Notes%20FR/Sch%C3%A9ma.drawio";
+        let (directory, app) = diagram_fixture(IDENTITY);
+        fs::create_dir(directory.path().join("Notes FR")).unwrap();
+        assert_eq!(
+            send(app.clone(), Method::GET, ROUTE, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let read = |uri| send(app.clone(), Method::GET, uri, Some(IDENTITY));
+        assert_eq!(json_body(read(ROUTE).await).await, serde_json::json!([]));
+        let create = || {
+            send_json(
+                app.clone(),
+                Method::POST,
+                ROUTE,
+                Some(IDENTITY),
+                serde_json::json!({
+                    "relativePath": "Notes FR/Schéma.drawio",
+                    "content": "<mxfile/>",
+                }),
+            )
+        };
+        let response = create().await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created = json_body(response).await;
+        assert_eq!(created["relativePath"], "Notes FR/Schéma.drawio");
+        assert_eq!(created["content"], "<mxfile/>");
+        assert_eq!(json_body(read(FILE).await).await, created);
+        assert_eq!(
+            json_body(read(ROUTE).await).await,
+            serde_json::json!([{"relativePath": "Notes FR/Schéma.drawio"}])
+        );
+        assert_eq!(create().await.status(), StatusCode::CONFLICT);
+        let save = || {
+            send_json(
+                app.clone(),
+                Method::PUT,
+                FILE,
+                Some(IDENTITY),
+                serde_json::json!({
+                    "content": "<mxGraphModel/>",
+                    "expectedRevision": created["revision"],
+                }),
+            )
+        };
+        let response = save().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved = json_body(response).await;
+        assert_eq!(saved["content"], "<mxGraphModel/>");
+        assert_ne!(created["revision"], saved["revision"]);
+        let conflict = save().await;
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        let error = json_body(conflict).await;
+        assert_eq!(error["code"], "conflict");
+        assert!(error["error"].as_str().unwrap().starts_with("CONFLICT:"));
+        for (path, status) in [
+            ("/api/diagrams/gone.drawio", StatusCode::NOT_FOUND),
+            (
+                "/api/diagrams/%2e%2e%2fsecret.drawio",
+                StatusCode::BAD_REQUEST,
+            ),
+            ("/api/diagrams/%FF.drawio", StatusCode::BAD_REQUEST),
+        ] {
+            assert_eq!(read(path).await.status(), status, "{path}");
+        }
+        let missing_revision = send_json(
+            app,
+            Method::PUT,
+            FILE,
+            Some(IDENTITY),
+            serde_json::json!({"content": "<mxfile/>"}),
+        )
+        .await;
+        assert_eq!(missing_revision.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            json_body(missing_revision).await["code"],
+            "invalid_diagram_request"
+        );
+    }
+
+    #[tokio::test]
+    async fn diagrams_http_bounds_decoded_content_and_escaped_json_body() {
+        const IDENTITY: &str = "test-diagram-bounds-identity";
+        let (_directory, app) = diagram_fixture(IDENTITY);
+        let send_raw = |body: String| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/diagrams")
+                    .header(AUTHORIZATION, format!("Bearer {IDENTITY}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        // Legal UTF-8 reaches the content cap using six JSON bytes per space.
+        let padded = format!(
+            r#"{{"relativePath":"bounds.drawio","content":"<mxfile/>{}"}}"#,
+            r"\u0020".repeat(MAX_DIAGRAM_BYTES - "<mxfile/>".len())
+        );
+        assert_eq!(
+            send_raw(padded).await.unwrap().status(),
+            StatusCode::CREATED
+        );
+        let oversize = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/diagrams",
+            Some(IDENTITY),
+            serde_json::json!({
+                "relativePath": "oversize.drawio",
+                "content": " ".repeat(MAX_DIAGRAM_BYTES + 1),
+            }),
+        )
+        .await;
+        assert_eq!(oversize.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(json_body(oversize).await["code"], "diagram_too_large");
+        let body = send_raw(" ".repeat(DIAGRAM_BODY_LIMIT + 1)).await.unwrap();
+        assert_eq!(body.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(json_body(body).await["code"], "diagram_body_too_large");
     }
 
     #[tokio::test]

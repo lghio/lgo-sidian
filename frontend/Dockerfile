@@ -1,6 +1,6 @@
 FROM node:22-slim AS builder
 WORKDIR /app
-COPY package.json package-lock.json vite.config.js ./
+COPY package.json package-lock.json vite.config.js THIRD_PARTY_NOTICES.md ./
 RUN npm ci
 COPY src ./src
 RUN npm run build

@@ -1,6 +1,77 @@
 import { defineConfig } from 'vite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// Setting EXCALIDRAW_ASSET_PATH adds a preferred origin, but 0.18.1 still
+// supplies the CDN as an unconditional secondary FontFace source. Localize
+// that one constant when bundling the official dependency, including in dev.
+const fontFallback = /("ASSETS_FALLBACK_URL",\s*)`https:\/\/esm\.sh\/[^;\r\n]*?\/dist\/prod\/`/;
+const isSdkChunk = (id) => /\/@excalidraw\/excalidraw\/dist\/(?:dev|prod)\/[^/]+\.js$/.test(id.replaceAll('\\', '/'));
+function localFontFallback(source) {
+  if (!source.includes('https://esm.sh/')) return null;
+  if (!fontFallback.test(source)) throw new Error('Excalidraw font fallback changed; verify local assets.');
+  return source.replace(fontFallback, '$1new URL("/excalidraw-assets/", window.location.href).href')
+    // The upstream package carries an older Liberation Sans (1.05, not
+    // OFL). Do not redistribute it; let the SDK use system font fallback.
+    .replaceAll('./fonts/Liberation/LiberationSans-Regular.woff2', 'local:');
+}
+
+// The SDK generates its font URLs at runtime, so Vite cannot discover them from
+// JS imports. Serve and copy only the exact font files of the locked package.
+function excalidrawFonts() {
+  const require = createRequire(import.meta.url);
+  const root = join(dirname(require.resolve('@excalidraw/excalidraw')), 'fonts');
+  const assets = new Map();
+  for (const family of readdirSync(root, { withFileTypes: true })) {
+    if (!family.isDirectory() || family.name === 'Liberation') continue;
+    const folder = join(root, family.name);
+    for (const file of readdirSync(folder, { withFileTypes: true })) {
+      if (file.isFile() && file.name.endsWith('.woff2')) {
+        assets.set(`excalidraw-assets/fonts/${family.name}/${file.name}`, join(folder, file.name));
+      }
+    }
+  }
+  return {
+    name: 'lgo-local-excalidraw-fonts',
+    transform(source, id) {
+      return isSdkChunk(id) ? localFontFallback(source) : null;
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const path = assets.get(req.url?.split('?')[0]?.slice(1));
+        if (!path) return next();
+        res.setHeader('Content-Type', 'font/woff2');
+        res.end(readFileSync(path));
+      });
+    },
+    generateBundle() {
+      for (const [fileName, path] of assets) {
+        this.emitFile({ type: 'asset', fileName, source: readFileSync(path) });
+      }
+      this.emitFile({
+        type: 'asset',
+        fileName: 'third-party-notices.txt',
+        source: readFileSync(fileURLToPath(new URL('./THIRD_PARTY_NOTICES.md', import.meta.url))),
+      });
+    },
+  };
+}
 
 export default defineConfig({
+  plugins: [excalidrawFonts()],
+  optimizeDeps: {
+    esbuildOptions: { plugins: [{
+      name: 'lgo-local-excalidraw-fonts',
+      setup(build) {
+        build.onLoad({ filter: /[/\\]@excalidraw[/\\]excalidraw[/\\]dist[/\\](dev|prod)[/\\][^/\\]+\.js$/ }, ({ path }) => {
+          const contents = localFontFallback(readFileSync(path, 'utf8'));
+          return contents ? { contents, loader: 'js', resolveDir: dirname(path) } : null;
+        });
+      },
+    }] },
+  },
   root: 'src',
   base: '/',
   clearScreen: false,

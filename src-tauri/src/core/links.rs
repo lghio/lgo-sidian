@@ -30,6 +30,11 @@ pub(crate) struct Link<'a> {
 }
 
 impl Link<'_> {
+    pub fn is_diagram(&self) -> bool {
+        let lower = self.target.to_ascii_lowercase();
+        lower.ends_with(".excalidraw") || lower.ends_with(".drawio")
+    }
+
     pub fn is_image(&self) -> bool {
         let lower = self.target.to_ascii_lowercase();
         self.embed
@@ -264,7 +269,10 @@ pub fn backlinks(root: &Path, target: &str) -> Result<Vec<Backlink>, &'static st
             .filter(|&&byte| byte == b'\n')
             .count();
         for link in extract_links(body) {
-            if !link.is_image() && catalog.resolve(source, link.target) == Ok(Some(target)) {
+            if !link.is_image()
+                && !link.is_diagram()
+                && catalog.resolve(source, link.target) == Ok(Some(target))
+            {
                 results.push(Backlink {
                     source: source.clone(),
                     line: skipped_lines + link.line,

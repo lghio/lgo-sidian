@@ -158,6 +158,11 @@ export function createEditor(host, { onChange, onSave, onScroll, getNotes = () =
       });
     },
     applyFormat,
+    insertDiagramLink(path, embed) {
+      if (view.state.readOnly) return false;
+      const text = embed ? `\n\n![[${path}]]\n\n` : `[[${path}]]`;
+      return insertSnippet(view, text, text.length);
+    },
     moveToLine(lineIndex, selectLine = false) {
       const line = view.state.doc.line(Math.min(Math.max(1, lineIndex + 1), view.state.doc.lines));
       view.dispatch({ selection: { anchor: line.from, head: selectLine ? line.to : line.from }, scrollIntoView: true });

@@ -18,6 +18,7 @@
         <div class="toolbar">
           <button id="openVaultBtn" class="btn" type="button" data-i18n="openVault">Ouvrir un dossier</button>
           <button id="searchBtn" class="btn" type="button" data-i18n="search" data-i18n-title="searchShortcut">Rechercher</button>
+          <button id="diagramsBtn" class="btn" type="button" data-i18n="diagrams" disabled>Diagrammes</button>
           <button id="checkUpdatesBtn" class="btn" type="button" data-i18n="checkUpdates" hidden>Rechercher des mises à jour</button>
           <span id="updateStatus" class="update-status" role="status" aria-live="polite" hidden></span>
           <div id="tokenField" class="token-field" hidden>
@@ -125,6 +126,41 @@
         </main>
       </div>
     </div>
+
+    <dialog id="diagramDialog" class="dialog diagram-dialog" aria-labelledby="diagramTitle">
+      <div class="diagram-header">
+        <h2 id="diagramTitle" data-i18n="diagrams">Diagrammes</h2>
+        <button id="diagramClose" class="btn" type="button" data-i18n="diagramClose">Fermer</button>
+      </div>
+      <div id="diagramBrowser">
+        <form id="diagramOpenForm" class="diagram-row">
+          <label for="diagramList" data-i18n="diagramExisting">Dans le vault</label>
+          <select id="diagramList" required></select>
+          <button class="btn" data-i18n="diagramOpen">Ouvrir</button>
+        </form>
+        <form id="diagramCreateForm" class="diagram-row">
+          <label for="diagramPath" data-i18n="diagramPath">Chemin dans le vault</label>
+          <input id="diagramPath" type="text" required maxlength="4096" aria-describedby="diagramPathHelp" autocomplete="off" spellcheck="false" placeholder="ex. Schema.drawio" />
+          <button class="btn" data-i18n="create">Créer</button>
+          <button id="diagramImport" class="btn" type="button" data-i18n="diagramImport">Importer un fichier…</button>
+          <input id="diagramFile" type="file" accept=".excalidraw,.drawio" hidden />
+        </form>
+        <p id="diagramPathHelp" class="hint" data-i18n="diagramPathHelp">Indiquez un chemin relatif dans un dossier existant, avec l’extension .excalidraw ou .drawio.</p>
+      </div>
+      <section id="diagramEditor" hidden>
+        <div class="diagram-row">
+          <strong id="diagramCurrentPath"></strong>
+          <button id="diagramSave" class="btn btn-primary" type="button" data-i18n="diagramSave">Enregistrer</button>
+          <button id="diagramExportPng" class="btn" type="button" data-i18n="diagramExportPng">Exporter PNG</button>
+          <button id="diagramExportSvg" class="btn" type="button" data-i18n="diagramExportSvg">Exporter SVG</button>
+          <button id="diagramInsertLink" class="btn" type="button" data-i18n="diagramInsertLink">Insérer le lien</button>
+          <button id="diagramInsertEmbed" class="btn" type="button" data-i18n="diagramInsertEmbed">Insérer l’aperçu</button>
+        </div>
+        <div id="diagramHost"></div>
+      </section>
+      <p id="diagramStatus" class="hint" role="status" aria-live="polite"></p>
+      <button id="diagramDiscard" class="btn btn-danger" type="button" data-i18n="diagramDiscard" hidden>Fermer sans enregistrer</button>
+    </dialog>
 
     <dialog id="newNoteDialog" class="dialog">
       <form method="dialog" id="newNoteForm">

@@ -16,6 +16,9 @@ mod desktop {
     use tauri::{AppHandle, Emitter, Manager, State};
 
     use crate::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
+    use crate::core::diagrams::{
+        create_diagram, list_diagrams, read_diagram, save_diagram, DiagramContent, DiagramEntry,
+    };
     use crate::core::indexes::VaultIndexes;
     use crate::core::links::{backlinks, Backlink};
     use crate::core::note::{create_note, read_note, save_note};
@@ -164,6 +167,57 @@ mod desktop {
         state: State<'_, Arc<AppState>>,
     ) -> Result<Vec<NoteMeta>, String> {
         vault_read(&state, expected_root, list_notes).await
+    }
+
+    #[tauri::command]
+    async fn list_diagrams_cmd(
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<Vec<DiagramEntry>, String> {
+        vault_read(&state, Some(expected_root), |root| {
+            list_diagrams(root).map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn read_diagram_cmd(
+        relative_path: String,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<DiagramContent, String> {
+        vault_read(&state, Some(expected_root), move |root| {
+            read_diagram(root, &relative_path).map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn create_diagram_cmd(
+        relative_path: String,
+        content: String,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<DiagramContent, String> {
+        vault_read(&state, Some(expected_root), move |root| {
+            create_diagram(root, &relative_path, content).map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn save_diagram_cmd(
+        relative_path: String,
+        content: String,
+        expected_revision: String,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<DiagramContent, String> {
+        vault_read(&state, Some(expected_root), move |root| {
+            save_diagram(root, &relative_path, content, &expected_revision)
+                .map_err(|error| error.to_string())
+        })
+        .await
     }
 
     #[tauri::command]
@@ -385,6 +439,10 @@ mod desktop {
                 create_note_cmd,
                 save_note_cmd,
                 delete_note_cmd,
+                list_diagrams_cmd,
+                read_diagram_cmd,
+                create_diagram_cmd,
+                save_diagram_cmd,
                 list_bookmarks_cmd,
                 toggle_bookmark_cmd,
                 get_backlinks_cmd,

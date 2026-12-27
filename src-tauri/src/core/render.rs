@@ -96,7 +96,13 @@ fn append_link(out: &mut String, link: &Link, resolved: Option<&str>) {
     } else {
         link.target.to_owned()
     };
-    let scheme = if image { "vault-asset" } else { "vault-note" };
+    let scheme = if image {
+        "vault-asset"
+    } else if link.is_diagram() {
+        "vault-diagram"
+    } else {
+        "vault-note"
+    };
     if image {
         out.push('!');
     }
@@ -170,7 +176,20 @@ fn render(content: &str, mut scope: Option<&mut EmbedScope<'_>>) -> String {
         for link in links {
             processed.push_str(&body[end..link.start]);
             let raw = &body[link.start..link.end];
-            if link.embed && !link.is_image() {
+            if link.is_diagram() {
+                if link.embed && link.standalone {
+                    embeds.insert(link.line, format!(
+                        "<figure class=\"diagram-embed\"><a href=\"vault-diagram:{}\">{}</a></figure>\n",
+                        utf8_percent_encode(link.target, VAULT_ENCODE),
+                        html_text(link.alias.unwrap_or(link.target)),
+                    ));
+                    processed.push_str(EMBED_MARKER);
+                } else if link.embed {
+                    processed.push_str(&markdown_literal(raw));
+                } else {
+                    append_link(&mut processed, &link, None);
+                }
+            } else if link.embed && !link.is_image() {
                 if !link.standalone {
                     processed.push_str(&markdown_literal(raw));
                 } else if let Some(scope) = scope.as_deref_mut() {
@@ -245,6 +264,32 @@ pub fn render_note_markdown(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn diagram_links_keep_the_full_target_and_only_standalone_embeds_expand() {
+        let rendered = render_markdown(
+            "[[Folder/My diagram.drawio|Open]]\n\n![[A/Sketch.excalidraw|<b>Preview</b>]]\n\n\
+             Inline ![[Other.drawio]] stays literal.\n\n![[Photo.png]]\n\n`![[Hidden.drawio]]`",
+        );
+        assert!(
+            rendered.contains("href=\"vault-diagram:Folder/My%20diagram.drawio\">Open"),
+            "{rendered}"
+        );
+        assert_eq!(
+            rendered.matches("class=\"diagram-embed\"").count(),
+            1,
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("vault-diagram:A/Sketch.excalidraw\">&lt;b&gt;Preview&lt;/b&gt;"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("![[Other.drawio]]"), "{rendered}");
+        assert!(
+            rendered.contains("src=\"vault-asset:Photo.png\""),
+            "{rendered}"
+        );
+    }
 
     #[test]
     fn strips_yaml_frontmatter() {

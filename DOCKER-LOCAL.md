@@ -78,6 +78,10 @@ En Compose local, sans aucun token et avec `LGO_SIDIAN_REQUIRE_AUTH=false`, les 
 | `POST /api/notes` | `create_note_cmd` | Création (`{ title, folder? }`) |
 | `PUT /api/notes/{*path}` | `save_note_cmd` | Écriture atomique (`{ content, expectedModifiedAt? }`) |
 | `DELETE /api/notes/{*path}` | `delete_note_cmd` | Suppression vers la Corbeille / corbeille du système |
+| `GET /api/diagrams` | `list_diagrams_cmd` | `[{ relativePath }]` pour les fichiers `.excalidraw` et `.drawio` |
+| `POST /api/diagrams` | `create_diagram_cmd` | `{ relativePath, content }` → `201 { relativePath, content, revision }` ; aucun écrasement |
+| `GET /api/diagrams/{*path}` | `read_diagram_cmd` | `{ relativePath, content, revision }` |
+| `PUT /api/diagrams/{*path}` | `save_diagram_cmd` | `{ content, expectedRevision }` → même objet ; `409` si la révision a changé |
 | `POST /api/render` | `render_markdown_cmd` | `{ content, sourcePath? }` → `{ html }` ; `sourcePath` active le rendu des embeds de notes |
 | `GET /api/links/backlinks?target=…` | `get_backlinks_cmd` | `[{ source, line, alias? }]` ; `[]` sans résultat, `404 note_not_found`, `400 invalid_link_target` |
 | `GET /api/vault/events?since=N` | `vault://event` | Long-poll authentifiable → `{ cursor, events: [{ kind, path, rootPath }], resync }` |
@@ -90,6 +94,8 @@ En Compose local, sans aucun token et avec `LGO_SIDIAN_REQUIRE_AUTH=false`, les 
 | `POST /api/bookmarks/toggle` | `toggle_bookmark_cmd` | Bascule un favori (`{ relativePath }`) et retourne `{ bookmarks }` ; `404` si la note n’existe pas |
 
 Les nouvelles routes V2 sont disponibles dans le code local, pas dans la release v0.2.4. Aucune nouvelle variable Compose n'est requise. Pour le long-poll, réutiliser le `cursor` côté client et relister si `resync` vaut `true`. Ne pas mettre `/api/vault/events` en cache ; la même politique Bearer que pour les notes s'applique. Les notifications dépendent du système de fichiers : lorsqu'un montage ne propage pas un événement natif, le parcours périodique n'observe que les changements de métadonnées.
+
+Les diagrammes utilisent la même authentification Bearer. Leur contenu natif est limité à **2 Mio UTF-8** ; seul `/api/diagrams` et ses sous-chemins acceptent un corps JSON jusqu’à `13m` dans nginx (pour l’échappement JSON). Un proxy supplémentaire avec une limite plus basse doit l’ajuster **uniquement** sur cette route si nécessaire. Conserver la CSP et servir les assets Vite, y compris `/excalidraw-assets/`, sur la même origine. Aucune image Docker draw.io, règle CORS ou URL externe n’est requise.
 
 ## TNR HTTP sur fixture isolée
 

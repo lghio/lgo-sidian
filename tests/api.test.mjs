@@ -1,6 +1,7 @@
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readdir, realpath, rename, unlink, utimes, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, readdir, realpath, rename, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -14,14 +15,19 @@ const FIXTURE = process.env.LGO_SIDIAN_TEST_VAULT || '';
 const skip = !BASE ? 'Requires LGO_SIDIAN_TEST_URL, LGO_SIDIAN_TEST_VAULT and a disposable test token' : false;
 const fixture = {};
 
-async function api(method, path, body, authenticated = true) {
+function api(method, path, body, authenticated = true) {
+  return request(method, path, body === undefined ? undefined : JSON.stringify(body),
+    authenticated ? TOKEN : '');
+}
+
+async function request(method, path, body, token) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (authenticated && TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
+  if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`${BASE}${path}`, {
     method,
     headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body,
     redirect: 'error',
     signal: AbortSignal.timeout(5_000),
   });
@@ -378,4 +384,117 @@ test('HTTP API V2: watcher, note list and caches ignore tmp notes and special di
   assert.ok(listed.data.notes.some((note) => note.relativePath === marker));
   assert.ok(listed.data.notes.every((note) => !ignored(note.relativePath)));
   await assertIndexes(term, []);
+});
+
+const diagramsRoute = '/api/diagrams';
+const drawioContent = '<mxGraphModel custom="kept"><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>';
+const scene = JSON.stringify({ type: 'excalidraw', version: 2, elements: [], files: {} });
+const diagramRoute = (relative) => `${diagramsRoute}/${relative.split('/').map(encodeURIComponent).join('/')}`;
+
+function assertApiError(reply, status, code) {
+  assert.equal(reply.status, status, `Expected HTTP ${status} (${code})`);
+  assert.equal(reply.data.code, code);
+  if (status === 409) assert.match(reply.data.error, /^CONFLICT:/);
+  else assert.equal(reply.data.error, code);
+}
+
+test('HTTP diagrams: bearer, both formats, fixture-disk revisions and note isolation', { skip }, async () => {
+  const folder = 'Diagrammes TNR';
+  const drawing = `${folder}/Schéma.drawio`;
+  const sketch = `${folder}/Croquis.excalidraw`;
+  const relativeNote = `${folder}/Schéma.md`;
+  const noteContent = '# Original\n\n- [ ] Persist as Markdown\n';
+  await mkdir(fixturePath(folder));
+  await writeNew(relativeNote, noteContent);
+
+  const proposed = { relativePath: drawing, content: drawioContent };
+  assert.equal((await api('GET', diagramsRoute, undefined, false)).status, 401);
+  assert.equal((await request('POST', diagramsRoute, JSON.stringify(proposed), randomBytes(24).toString('hex'))).status, 401);
+  assert.equal((await api('POST', diagramsRoute, proposed, false)).status, 401);
+  assert.deepEqual(await api('GET', diagramsRoute), { status: 200, data: [] });
+
+  const created = await api('POST', diagramsRoute, proposed);
+  assert.equal(created.status, 201);
+  assert.equal(created.data.relativePath, drawing);
+  assert.equal(created.data.content, drawioContent);
+  const revision = created.data.revision;
+  assert.equal(typeof revision, 'string');
+  assert.ok(revision.length > 0);
+  const other = await api('POST', diagramsRoute, { relativePath: sketch, content: scene });
+  assert.equal(other.status, 201);
+  assert.deepEqual(await api('GET', diagramRoute(sketch)), { status: 200, data: other.data });
+  assert.deepEqual(await api('GET', diagramRoute(drawing)), { status: 200, data: created.data });
+  assert.deepEqual(await api('GET', diagramsRoute), {
+    status: 200, data: [{ relativePath: sketch }, { relativePath: drawing }],
+  });
+  assertApiError(await api('POST', diagramsRoute, { ...proposed, content: `<mxfile>${drawioContent}</mxfile>` }),
+    409, 'conflict');
+  assert.equal(await readFile(fixturePath(drawing), 'utf8'), drawioContent);
+
+  const update = { content: drawioContent.replace('kept', 'updated'), expectedRevision: revision };
+  assert.equal((await api('GET', diagramRoute(drawing), undefined, false)).status, 401);
+  assert.equal((await api('PUT', diagramRoute(drawing), update, false)).status, 401);
+  const saved = await api('PUT', diagramRoute(drawing), update);
+  assert.equal(saved.status, 200);
+  assert.notEqual(saved.data.revision, revision);
+  assert.equal(saved.data.content, update.content);
+  assert.equal(await readFile(fixturePath(drawing), 'utf8'), update.content);
+  assertApiError(await api('PUT', diagramRoute(drawing), update), 409, 'conflict');
+
+  const external = drawioContent.replace('kept', 'external');
+  await writeFile(fixturePath(drawing), external);
+  assertApiError(await api('PUT', diagramRoute(drawing), {
+    content: update.content, expectedRevision: saved.data.revision,
+  }), 409, 'conflict');
+  const read = await api('GET', diagramRoute(drawing));
+  assert.equal(read.status, 200);
+  assert.equal(read.data.content, external);
+  assert.notEqual(read.data.revision, saved.data.revision);
+
+  assertApiError(await api('POST', diagramsRoute, { ...proposed, relativePath: relativeNote }), 400, 'invalid_diagram_path');
+  assertApiError(await api('PUT', diagramRoute(relativeNote), update), 400, 'invalid_diagram_path');
+  await assertNote(relativeNote, noteContent);
+  assert.equal(await readFile(fixturePath(relativeNote), 'utf8'), noteContent);
+  const listedNotes = await api('GET', '/api/notes');
+  assert.equal(listedNotes.status, 200);
+  assert.deepEqual(listedNotes.data.notes.filter((note) => note.relativePath.startsWith(`${folder}/`))
+    .map((note) => note.relativePath), [relativeNote]);
+  assert.deepEqual((await readdir(fixturePath(folder))).sort(), ['Croquis.excalidraw', 'Schéma.drawio', 'Schéma.md']);
+});
+
+test('HTTP diagrams: stable errors, bounded UTF-8 and request body, no rejected files', { skip }, async () => {
+  const folder = 'DiagramLimits';
+  await mkdir(fixturePath(folder));
+  const create = (name, content) => api('POST', diagramsRoute, { relativePath: `${folder}/${name}`, content });
+  assertApiError(await create('Malformed.drawio', '<mxfile>'), 422, 'invalid_diagram_content');
+  assertApiError(await create('WrongType.excalidraw', '{"type":"other","elements":[]}'), 422, 'invalid_diagram_content');
+  assertApiError(await create('Absent/Diagram.drawio', drawioContent), 404, 'diagram_folder_not_found');
+  assertApiError(await api('GET', diagramRoute(`${folder}/Missing.drawio`)), 404, 'diagram_not_found');
+  assertApiError(await create('Trailing .drawio.', drawioContent), 400, 'invalid_diagram_path');
+  for (const child of ['node_modules', 'target', 'Thumbs.db']) {
+    await mkdir(fixturePath(`${folder}/${child}`));
+    assertApiError(await create(`${child}/Private.drawio`, drawioContent), 400, 'invalid_diagram_path');
+    assert.deepEqual(await readdir(fixturePath(`${folder}/${child}`)), []);
+  }
+  assertApiError(await api('PUT', diagramRoute(`${folder}/Missing.drawio`), { content: drawioContent }),
+    422, 'invalid_diagram_request');
+
+  const contentLimit = 2 * 1024 * 1024;
+  const wrapper = '{"type":"excalidraw","elements":[],"qa":"';
+  const prefixBytes = Buffer.byteLength(wrapper) + 2;
+  const padding = 'é'.repeat(Math.floor((contentLimit - prefixBytes) / 2))
+    + ' '.repeat((contentLimit - prefixBytes) % 2);
+  const atLimit = `${wrapper}${padding}"}`;
+  assert.equal(Buffer.byteLength(atLimit), contentLimit);
+  assertApiError(await create('TooLarge.excalidraw', `${atLimit} `), 413, 'diagram_too_large');
+
+  // Whitespace is legal after a JSON value; it counts toward the HTTP body cap,
+  // but not toward the UTF-8 limit for the stored diagram.
+  const raw = JSON.stringify({ relativePath: `${folder}/Body.drawio`, content: drawioContent });
+  assertApiError(await request('POST', diagramsRoute, raw.padEnd(13 * 1024 * 1024, ' '), TOKEN),
+    413, 'diagram_body_too_large');
+  assert.deepEqual((await readdir(fixturePath(folder))).sort(), ['Thumbs.db', 'node_modules', 'target']);
+  const created = await create('AtLimit.excalidraw', atLimit);
+  assert.equal(created.status, 201);
+  assert.equal(Buffer.byteLength(created.data.content), contentLimit);
 });

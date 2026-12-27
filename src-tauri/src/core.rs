@@ -1,5 +1,6 @@
 //! Cœur métier partagé, indépendant des enveloppes desktop et HTTP.
 pub mod bookmarks;
+pub mod diagrams;
 pub mod indexes;
 pub mod links;
 pub mod note;

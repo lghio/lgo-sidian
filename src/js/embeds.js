@@ -1,4 +1,5 @@
 import { t } from './i18n.js';
+import { diagramFormat } from './diagrams/paths.js';
 
 const IMAGE = /\.(?:png|jpe?g|gif|webp|svg|bmp)$/i;
 const EMBED = /^!\[\[([^\[\]|\r\n]+)(?:\|[^\[\]\r\n]*)?\]\]$/;
@@ -10,7 +11,8 @@ export function isNoteEmbed(text) {
 
 export function isBlockNoteEmbed(line) {
   // Four spaces/a tab at the start is Markdown indented code.
-  return /^ {0,3}!/.test(line) && isNoteEmbed(line.trim());
+  const text = line.trim();
+  return /^ {0,3}!/.test(line) && isNoteEmbed(text) && !diagramFormat(EMBED.exec(text)?.[1].trim());
 }
 
 const ERROR_LABELS = new Map([

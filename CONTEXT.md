@@ -16,6 +16,7 @@ The UI is available in French (default) and English via the language selector (`
 - **Recherche lexicale floue sans IA** dans titres/contenus : panneau `Ctrl/Cmd+K`, normalisation Unicode, distance OSA bornée, multi-mots classés, extraits sûrs et index SQLite FTS5 persistant hors vault. Ce n'est pas un RAG génératif.
 - **V2 locale — liens et navigation** : « Liens entrants » affiche les sources et les lignes cliquables, ou un état vide explicite. `Ctrl/Cmd+P` ouvre le switcher flou FR/EN des notes et commandes. `![[Note|Alias]]` seul sur une ligne affiche un embed en live (hors curseur), split et lecture, sans frontmatter ni HTML brut. Un clic sur le titre ouvre la note embarquée.
 - **V2 locale — changements externes et menu** : `notify` réconcilie les `.md` visibles et les caches avant d'émettre les changements. L'UI rafraîchit l'explorateur, les récents, la recherche active et les rendus dérivés sans écraser la note modifiée localement. Le menu Windows suit la langue et les modes de l'UI ; son action Quitter n'aboutit qu'après sauvegarde. Le menu DOM web reste inchangé.
+- **Lot diagrammes (code 0.4.0, version non publiée)** : panneau FR/EN pour créer, importer, modifier et exporter `.excalidraw` et `.drawio`, stockés dans le vault (UTF-8, 2 Mio, révisions de contenu et écritures atomiques). SDK officiel Excalidraw et polices locales ; moteur draw.io compatible avec conservation du XML inconnu, rendu partiel des styles avancés. `[[chemin.extension]]` ouvre le diagramme et `![[chemin.extension]]` ajoute son aperçu PNG en Live Preview (StateField), Split et Lecture. Ni service externe, ni collaboration, ni partage. Voir les limites dans le README.
 - **Requêtes de tâches compatibles Obsidian Tasks** : les blocs ` ```tasks ` des modes lecture/split affichent des résultats groupés/triés issus d'un **portage Rust ciblé** (`core/tasks/`, sémantique et regex d'Obsidian Tasks réimplémentées, attribution MIT dans `THIRD_PARTY_NOTICES.md`, aucun code TS ni JS embarqué). Sous-ensemble documenté : filtres (`done`/`not done` par types de statut, `status.type is`, tags insensibles à la casse, textes `path`/`root`/`folder`/`filename`/`heading`/`description`/`recurrence`, priorité, dates `today`/`tomorrow`/`yesterday` avec `starts` incluant les sans-date et `happens` en OR, `is recurring`, `exclude sub-items`, booléens `AND`/`OR`/`NOT`/`XOR`), tri utilisateur + critères par défaut Tasks (status.type, urgence, due, priority, path), groupement multi-niveaux (`path` sans `.md`, `status`, `status.type`, priorités, urgence, tags multi-appartenance, dates), `limit`/`limit groups`, `show/hide group count`, `explain`, `reverse`, plafond dur 2000, erreurs avec numéro de ligne (instructions inconnues ou non supportées : layout/regex/fonctions JS). Cache dérivé en mémoire invalidé au changement de vault, mis à jour au CRUD, reconstruit à la réindexation ; V1 **lecture seule** : clic → note/ligne source, pas d'édition ni de Live Preview widget (V1.1).
 - Déploiement **Docker local opérationnel** sur **http://localhost:3038** (`.\rebuild_local_docker.ps1`), volumes séparés pour le vault, les préférences (`/app/config`) et l'index (`/app/index`), sans Syncthing : accessible depuis Android via `http://192.168.1.14:3038` (Wi-Fi) ou `http://100.94.5.19:3038` (Tailscale).
 - Dépôt publié sur **https://github.com/lghio/lgo-sidian** (branche `main`, commit initial `44096da`).
@@ -200,6 +201,7 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | Save a note (atomic + conflit) | `save_note_cmd({ relativePath, content, expectedModifiedAt })` → `NoteContent` |
 | Delete to Recycle Bin | `delete_note_cmd({ relativePath })` |
 | Render Markdown (GFM + wiki-links + embeds) | `render_markdown_cmd({ content, sourcePath?, expectedRoot? })` → `String` (HTML) ; expansion seulement avec `sourcePath` |
+| Diagrammes natifs | `list_diagrams_cmd({ expectedRoot })`, `read_diagram_cmd({ relativePath, expectedRoot })`, `create_diagram_cmd({ relativePath, content, expectedRoot })`, `save_diagram_cmd({ relativePath, content, expectedRevision, expectedRoot })` ; liste `[{ relativePath }]`, lecture/écritures `{ relativePath, content, revision }` |
 | Liens entrants | `get_backlinks_cmd({ target, expectedRoot? })` → `[{ source, line, alias? }]` ; `target` relatif au vault, `line` à partir de 1 |
 | Load global preferences | `load_preferences_cmd` → `Preferences` ; défaut si absent/corrompu dans `app_config_dir()/preferences.json` |
 | Save global preferences | `save_preferences_cmd({ preferences: { sidebarWidth } })` → `Preferences` ; entier 160..480, champs inconnus refusés, écriture atomique |
@@ -213,7 +215,7 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | Événement du menu natif | `menu://action` → identifiant chaîne d'une action (voir STACK §4.2) |
 | *(V2)* Updater | `get_latest_release_info` |
 
-Les commandes Tauri dépendant du vault acceptent `expectedRoot` optionnel. Une racine différente renvoie `VAULT_CHANGED` ; le verrou de session protège la racine pendant l'opération.
+Les commandes Tauri dépendant du vault acceptent `expectedRoot` (obligatoire pour les diagrammes). Une racine différente renvoie `VAULT_CHANGED` ; le verrou de session protège la racine pendant l'opération.
 
 ### HTTP endpoints (serveur `axum`, même cœur Rust)
 
@@ -226,6 +228,8 @@ Les commandes Tauri dépendant du vault acceptent `expectedRoot` optionnel. Une 
 | `POST /api/notes` | `create_note_cmd` | `{ title, folder? }` → 201 |
 | `PUT /api/notes/{*path}` | `save_note_cmd` | `{ content, expectedModifiedAt? }`, 409 en cas de conflit |
 | `DELETE /api/notes/{*path}` | `delete_note_cmd` | 204, suppression vers la Corbeille |
+| `GET`, `POST /api/diagrams` | `list_diagrams_cmd`, `create_diagram_cmd` | Liste ou création sans écrasement (`201`) |
+| `GET`, `PUT /api/diagrams/{*path}` | `read_diagram_cmd`, `save_diagram_cmd` | Contenu natif + révision ; `expectedRevision` obligatoire pour sauvegarder, `409` si changé |
 | `POST /api/render` | `render_markdown_cmd` | `{ content, sourcePath? }` → `{ html }` |
 | `GET /api/links/backlinks?target=…` | `get_backlinks_cmd` | `[{ source, line, alias? }]` ou `[]` ; `404 note_not_found` ou `400 invalid_link_target` |
 | `GET /api/vault/events?since=N` | `vault://event` | Long-poll (~1 s max) → `{ cursor, events, resync }`, derrière le middleware d'authentification |

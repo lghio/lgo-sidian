@@ -96,6 +96,26 @@ export async function deleteNote(relativePath, expectedRoot) {
   return invoke('delete_note_cmd', { relativePath, expectedRoot });
 }
 
+export function listDiagrams(expectedRoot) {
+  return IS_TAURI ? invoke('list_diagrams_cmd', { expectedRoot })
+    : request('GET', '/api/diagrams', undefined, { cache: 'no-store' });
+}
+
+export function readDiagram(relativePath, expectedRoot) {
+  return IS_TAURI ? invoke('read_diagram_cmd', { relativePath, expectedRoot })
+    : request('GET', `/api/diagrams/${encodeRelativePath(relativePath)}`, undefined, { cache: 'no-store' });
+}
+
+export function createDiagram(relativePath, content, expectedRoot) {
+  return IS_TAURI ? invoke('create_diagram_cmd', { relativePath, content, expectedRoot })
+    : request('POST', '/api/diagrams', { relativePath, content });
+}
+
+export function saveDiagram(relativePath, content, expectedRevision, expectedRoot) {
+  return IS_TAURI ? invoke('save_diagram_cmd', { relativePath, content, expectedRevision, expectedRoot })
+    : request('PUT', `/api/diagrams/${encodeRelativePath(relativePath)}`, { content, expectedRevision });
+}
+
 export async function renderMarkdown(content, sourcePath, expectedRoot) {
   if (!IS_TAURI) return (await request('POST', '/api/render', { content, sourcePath })).html;
   return invoke('render_markdown_cmd', { content, sourcePath, expectedRoot });

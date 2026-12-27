@@ -173,6 +173,35 @@ test('embed widget requests the raw block line, translates errors and opens cano
   assert.deepEqual(calls, ['![[Foo]]', 'measure', 'prevent', 'vault-note:folder/Foo.md']);
 });
 
+test('diagram embeds live in the block StateField and swap to source under the cursor', () => {
+  const drawio = '![[Diagrams/Schéma.drawio|Diagram]]';
+  const excalidraw = '![[Sketch.excalidraw]]';
+  const doc = [
+    '# Active', '', drawio, '', excalidraw, '', 'Inline ![[Inline.drawio]]',
+    '', '```md', '![[Fenced.drawio]]', '```', '', '![[Photo.png]]', '',
+  ].join('\n');
+  const state = EditorState.create({
+    doc, extensions: [markdown(), liveEmbedContext.of({}), livePreviewBlockField],
+  });
+  const renderedBlocks = (current) => {
+    const lines = [];
+    current.field(livePreviewBlockField).between(0, doc.length, (from, to, deco) => {
+      if (deco.widget?.constructor.name === 'EmbedWidget') {
+        assert.equal(deco.spec.block, true);
+        lines.push(doc.slice(from, to));
+      }
+    });
+    return lines;
+  };
+  assert.deepEqual(renderedBlocks(state), [drawio, excalidraw]);
+  const active = state.update({ selection: { anchor: doc.indexOf(drawio) + 3 } }).state;
+  assert.deepEqual(renderedBlocks(active), [excalidraw]);
+  const plugin = livePreviewPlugin.create({ state, visibleRanges: [{ from: 0, to: doc.length }] });
+  plugin.decorations.between(0, doc.length, (_, __, deco) => {
+    assert.notEqual(deco.widget?.constructor.name, 'EmbedWidget');
+  });
+});
+
 test('embed errors are localized using only text and memoized requests can retry failures', async () => {
   const nodes = ['missing', 'cycle', 'depth', 'invalid', 'other'].map((embedError) => ({ dataset: { embedError } }));
   translateEmbedErrors({ querySelectorAll: () => nodes }, (key) => `<${key}>`);

@@ -25,6 +25,16 @@ Le même cœur Rust et le même frontend sont exposés de deux façons :
 - **Palette `Ctrl/Cmd+P`** : recherchez une note ou une commande par correspondance floue ; choisissez au clavier ou à la souris.
 - **Menu natif Windows** : langue et mode suivent l'interface ; l'action Quitter est annulée si la note modifiée ne peut pas être sauvegardée. Le menu web ne change pas.
 
+## Diagrammes locaux — code 0.4.0 (version non publiée)
+
+1. Ouvrez **Diagrammes**, puis choisissez un fichier du vault, créez-en un en indiquant son chemin (`Projet/Schéma.drawio`, `Croquis.excalidraw`), ou importez un fichier local. Le dossier de destination doit déjà exister. L’import et la création ne remplacent jamais un fichier existant.
+2. Modifiez le diagramme, puis cliquez sur **Enregistrer** (`Ctrl/Cmd+S` fonctionne aussi dans l’éditeur). Les fichiers natifs UTF-8 sont limités à **2 Mio**. Si le fichier a changé depuis son ouverture, la sauvegarde est refusée ; exportez votre travail avant de fermer et de rouvrir le fichier.
+3. Depuis une note, choisissez **Insérer le lien** (`[[Projet/Schéma.drawio]]`) ou **Insérer l’aperçu** (`![[Projet/Schéma.drawio]]` sur sa propre ligne). Les chemins sont relatifs à la **racine du vault** et comportent l’extension ; pas de recherche par nom. L’aperçu PNG apparaît hors curseur en Live Preview, et en Split/Lecture. Cliquez sur son titre pour ouvrir l’éditeur.
+
+Les deux éditeurs et les polices Excalidraw sont servis par l’application, sans service cloud, partage, synchronisation URL ni configuration supplémentaire. **Excalidraw** utilise le SDK officiel ; les liens et contenus intégrés ne sont pas actifs et seules les images PNG/JPEG incorporées et de taille bornée sont affichées. Les SVG exportés ne contiennent ni script ni police incorporée ; leur typographie peut donc différer selon le lecteur.
+
+**Draw.io** utilise un éditeur compatible, pas l’interface diagrams.net. Il édite des formes simples et leurs libellés et connecteurs, y compris dans des fichiers multi-pages. Les propriétés et formes inconnues restent dans le XML ; leur aspect et les routages avancés ne sont pas garantis à l’écran ou à l’export. L’aperçu montre la première page ; PNG et SVG exportent la **page active**. Les pages compressées requièrent la prise en charge native de `deflate-raw` (Chromium/WebView2 récents). Les exports sont des images, pas des remplacements des fichiers natifs.
+
 ## Démarrage rapide — Docker local
 
 ```powershell

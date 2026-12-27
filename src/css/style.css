@@ -345,3 +345,30 @@ pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: 
   .tasks-item { flex-direction: column; gap: 2px; }
   .tasks-meta { max-width: 100%; justify-content: flex-start; }
 }
+.diagram-dialog {
+  width: min(76rem, calc(100% - 2rem));
+  max-width: none;
+  max-height: calc(100% - 2rem);
+  overflow: auto;
+}
+
+.diagram-header, .diagram-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-bottom: .5rem;
+}
+
+.diagram-header { justify-content: space-between; }
+.diagram-row select, .diagram-row input { max-width: 100%; min-width: 0; }
+#diagramPath { flex: 1 1 14rem; }
+#diagramCurrentPath { overflow-wrap: anywhere; }
+#diagramHost .excalidraw-host {
+  height: clamp(23rem, 65vh, 50rem);
+  position: relative;
+  overflow: hidden;
+}
+#diagramHost .excalidraw-host .default-sidebar-trigger { display: none; }
+.diagram-embed { display: grid; gap: .4rem; justify-items: start; margin-inline: 0; }
+.diagram-embed img { max-width: 100%; height: auto; }
