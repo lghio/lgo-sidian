@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatDate, formatDateTime, decodeWikiTarget, parseStoredStringArray } from '../src/js/utils.js';
+import { applyAppVersion, formatDate, formatDateTime, decodeWikiTarget, parseStoredStringArray } from '../src/js/utils.js';
 
 test('formatDateTime renders date and time parts', () => {
   const out = formatDateTime('2026-12-25T20:44:03Z');
@@ -32,4 +32,25 @@ test('parseStoredStringArray accepts valid string arrays and safely rejects corr
   assert.deepEqual(parseStoredStringArray('{corrompu'), []);
   assert.deepEqual(parseStoredStringArray('{"not":"an array"}'), []);
   assert.deepEqual(parseStoredStringArray(null), []);
+});
+
+test('applyAppVersion renders a normalized badge and stays hidden on missing data', () => {
+  const el = { textContent: '', hidden: true };
+  assert.equal(applyAppVersion(el, { version: '0.2.3' }), true);
+  assert.equal(el.textContent, 'v0.2.3');
+  assert.equal(el.hidden, false);
+
+  // Préfixe « v » déjà présent : conservé tel quel.
+  const prefixed = { textContent: '', hidden: true };
+  assert.equal(applyAppVersion(prefixed, { version: 'v1.0.0-rc.1' }), true);
+  assert.equal(prefixed.textContent, 'v1.0.0-rc.1');
+
+  // Cas invalides : aucun texte écrit, badge masqué, retour false.
+  for (const info of [null, undefined, {}, { version: '' }, { version: '   ' }, { version: 42 }]) {
+    const target = { textContent: '', hidden: true };
+    assert.equal(applyAppVersion(target, info), false);
+    assert.equal(target.textContent, '');
+    assert.equal(target.hidden, true);
+  }
+  assert.equal(applyAppVersion(null, { version: '1.0.0' }), false);
 });
