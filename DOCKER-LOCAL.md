@@ -99,7 +99,7 @@ Les diagrammes utilisent la même authentification Bearer. Leur contenu natif es
 
 ## TNR HTTP sur fixture isolée
 
-Ces tests provoquent des créations, modifications et suppressions sur disque. Les lancer avec le binaire **serveur natif**, pas contre le Docker local habituel. `tests/api.test.mjs` vérifie, avant toute mutation, l'origine loopback numérique, l'authentification et l'égalité entre la racine renvoyée par le serveur et le vault temporaire vide.
+Ces tests provoquent des créations, modifications et suppressions sur disque. Les lancer avec le binaire **serveur natif**, pas contre le Docker local habituel. `tests/api.test.mjs` vérifie, avant toute mutation, l'origine loopback numérique, l'authentification et l'égalité entre la racine renvoyée par le serveur et le vault temporaire vide. Pour les diagrammes, le test du `413` envoie exactement un octet au-delà de la limite HTTP : si le client transmet encore des données au moment du rejet, le serveur natif peut fermer la connexion avant que le client ne lise la réponse.
 
 Dans un terminal PowerShell jetable, compiler le serveur puis démarrer une fixture neuve sous le répertoire temporaire système :
 

@@ -488,10 +488,11 @@ test('HTTP diagrams: stable errors, bounded UTF-8 and request body, no rejected 
   assert.equal(Buffer.byteLength(atLimit), contentLimit);
   assertApiError(await create('TooLarge.excalidraw', `${atLimit} `), 413, 'diagram_too_large');
 
-  // Whitespace is legal after a JSON value; it counts toward the HTTP body cap,
-  // but not toward the UTF-8 limit for the stored diagram.
+  // End the request at the first rejected byte so the server can return 413
+  // without closing the connection while the client is still uploading.
+  const bodyLimit = 6 * (contentLimit + 4096) + 1024;
   const raw = JSON.stringify({ relativePath: `${folder}/Body.drawio`, content: drawioContent });
-  assertApiError(await request('POST', diagramsRoute, raw.padEnd(13 * 1024 * 1024, ' '), TOKEN),
+  assertApiError(await request('POST', diagramsRoute, raw.padEnd(bodyLimit + 1, ' '), TOKEN),
     413, 'diagram_body_too_large');
   assert.deepEqual((await readdir(fixturePath(folder))).sort(), ['Thumbs.db', 'node_modules', 'target']);
   const created = await create('AtLimit.excalidraw', atLimit);
