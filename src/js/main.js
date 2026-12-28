@@ -17,7 +17,7 @@ import { getLanguage, setLanguage, t } from './i18n.js';
 import { MODES, modeLabelKey, normalizeMode, nextMode } from './modes.js';
 import { createEditor } from './editor.js';
 import { applyAppVersion, decodeWikiTarget, formatDate, formatDateTime, parseStoredStringArray, showToast } from './utils.js';
-import { initSidebar, SIDEBAR_STORAGE_KEY } from './sidebar.js';
+import { initSidebar, renderMarkdownNoteCount, SIDEBAR_STORAGE_KEY } from './sidebar.js';
 import { initSearch } from './search.js';
 import { initTasks } from './tasks.js';
 import { selectNoteSafely, navigateToNoteLine } from './noteSelection.js';
@@ -336,6 +336,7 @@ async function loadBookmarksForVault() {
 }
 
 function renderNoteList() {
+  renderMarkdownNoteCount($('markdownNoteCount'), state);
   const q = state.filter.trim().toLowerCase();
   const filterActive = Boolean(q);
   const visible = state.notes.filter((n) => !filterActive || n.relativePath.toLowerCase().includes(q));
@@ -1165,6 +1166,7 @@ async function init() {
   });
   $('languageSelect').addEventListener('change', (e) => {
     setLanguage(e.target.value);
+    renderMarkdownNoteCount($('markdownNoteCount'), state);
     searchController?.refreshStatus();
     tasksController?.refresh();
     updaterController?.refreshLanguage();

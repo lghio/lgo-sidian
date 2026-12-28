@@ -79,6 +79,8 @@ export const MESSAGES = {
   modeSplit: ['Édition + aperçu', 'Split preview'],
   modeView: ['Lecture', 'View'],
   filterNotes: ['Filtrer les notes…', 'Filter notes…'],
+  markdownNoteCountSingle: ['{count} note Markdown', '{count} Markdown note'],
+  markdownNoteCountPlural: ['{count} notes Markdown', '{count} Markdown notes'],
   viewFiles: ['Fichiers', 'Files'],
   viewRecent: ['Récents', 'Recent'],
   viewFilesTooltip: ['Explorateur de fichiers', 'File explorer'],

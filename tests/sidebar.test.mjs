@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { getLanguage, setLanguage } from '../src/js/i18n.js';
 import {
   DEFAULT_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
@@ -11,6 +12,7 @@ import {
   validateSidebarWidth,
   sidebarMaximumWidth,
   clampSidebarWidth,
+  renderMarkdownNoteCount,
 } from '../src/js/sidebar.js';
 
 test('sidebar constants and dedicated cache key are shared', () => {
@@ -52,4 +54,53 @@ test('dynamic clamp reserves main width when space allows', () => {
   assert.equal(sidebarMaximumWidth(400), 160);
   assert.equal(sidebarMaximumWidth(Number.POSITIVE_INFINITY), 480);
   assert.equal(sidebarMaximumWidth(NaN), 480);
+});
+
+test('Markdown note count uses the loaded catalogue only in the tree and follows the language', (t) => {
+  const language = getLanguage();
+  for (const [name, value] of [
+    ['document', { documentElement: {}, querySelectorAll: () => [] }],
+    ['localStorage', { setItem() {} }],
+  ]) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, name, original);
+      else delete globalThis[name];
+    });
+  }
+
+  const element = { hidden: true, textContent: '' };
+  const state = { rootPath: '', view: 'files', notes: [], filter: 'no match' };
+  renderMarkdownNoteCount(element, state);
+  assert.deepEqual(element, { hidden: true, textContent: '' });
+
+  const catalogue = [{ relativePath: 'A.md' }, { relativePath: 'folder/B.md' }];
+  state.rootPath = '/fixture';
+  try {
+    for (const [count, fr, en] of [
+      [0, '0 note Markdown', '0 Markdown notes'],
+      [1, '1 note Markdown', '1 Markdown note'],
+      [2, '2 notes Markdown', '2 Markdown notes'],
+    ]) {
+      state.notes = catalogue.slice(0, count);
+      setLanguage('fr');
+      renderMarkdownNoteCount(element, state);
+      assert.deepEqual(element, { hidden: false, textContent: fr });
+      setLanguage('en');
+      renderMarkdownNoteCount(element, state);
+      assert.deepEqual(element, { hidden: false, textContent: en });
+    }
+
+    for (const view of ['recent', 'bookmarks', 'tags']) {
+      state.view = view;
+      renderMarkdownNoteCount(element, state);
+      assert.equal(element.hidden, true, view);
+    }
+    state.view = 'files';
+    renderMarkdownNoteCount(element, state);
+    assert.deepEqual(element, { hidden: false, textContent: '2 Markdown notes' });
+  } finally {
+    setLanguage(language);
+  }
 });

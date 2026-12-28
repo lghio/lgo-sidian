@@ -1,3 +1,5 @@
+import { getLanguage, t } from './i18n.js';
+
 export const DEFAULT_SIDEBAR_WIDTH = 260;
 export const MIN_SIDEBAR_WIDTH = 160;
 export const MAX_SIDEBAR_WIDTH = 480;
@@ -6,6 +8,16 @@ export const SIDEBAR_SPLITTER_WIDTH = 16;
 export const MOBILE_SIDEBAR_WIDTH = 150;
 export const MOBILE_BREAKPOINT = 700;
 export const SIDEBAR_STORAGE_KEY = 'sidebarWidth';
+
+export function renderMarkdownNoteCount(element, { rootPath, view, notes }) {
+  element.hidden = !rootPath || view !== 'files';
+  if (element.hidden) return;
+
+  const count = notes.length;
+  const singular = count === 1 || (count === 0 && getLanguage() === 'fr');
+  element.textContent = t(singular ? 'markdownNoteCountSingle' : 'markdownNoteCountPlural')
+    .replace('{count}', String(count));
+}
 
 /** Retourne un entier borné, ou null pour toute valeur invalide. */
 export function validateSidebarWidth(value) {
