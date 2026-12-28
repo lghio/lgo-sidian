@@ -365,17 +365,18 @@ pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: 
 .diagram-row select, .diagram-row input { max-width: 100%; min-width: 0; }
 #diagramPath { flex: 1 1 14rem; }
 #diagramCurrentPath { overflow-wrap: anywhere; }
-#diagramHost .excalidraw-host {
-  height: clamp(23rem, 65vh, 50rem);
+.excalidraw-host {
   position: relative;
   overflow: hidden;
 }
-#diagramHost .excalidraw-host .default-sidebar-trigger { display: none; }
+#diagramHost .excalidraw-host { height: clamp(23rem, 65vh, 50rem); }
+.drawio-inline-host .excalidraw-host { height: 100%; }
+.excalidraw-host .default-sidebar-trigger { display: none; }
 .drawio-frame { display: block; width: 100%; height: 100%; border: 0; background: white; }
 #diagramHost .drawio-frame { height: clamp(23rem, 65vh, 50rem); }
 #editorPane { position: relative; overflow: hidden; }
-.drawio-inline-trigger { padding: .25rem .75rem; }
-.drawio-inline-anchor { height: clamp(21rem, 62vh, 38rem); }
+.diagram-inline-trigger { padding: .25rem .75rem; }
+.diagram-inline-anchor { height: clamp(21rem, 62vh, 38rem); }
 .drawio-inline-panel {
   position: absolute;
   z-index: 5;

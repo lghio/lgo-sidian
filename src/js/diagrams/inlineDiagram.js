@@ -2,8 +2,10 @@ import { getLanguage, t } from '../i18n.js';
 import { readDiagram, saveDiagram } from '../transport.js';
 import { downloadDiagramBlob, errorKey } from './dialog.js';
 import { loadDiagramEngine } from './engines.js';
+import { diagramFormat, MAX_DIAGRAM_BYTES, utf8Length } from './paths.js';
 
-export function initInlineDrawio({ pane, panel, cmHost, editor, getRoot, isLocked, onSaved, notify }) {
+export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLocked, onSaved, notify }) {
+  // Keep the existing draw.io automation hooks on the shared panel.
   const $ = (name) => panel.querySelector(`[data-drawio-${name}]`);
   const host = $('host'), status = $('status'), title = $('title');
   const save = $('save'), close = $('close'), discard = $('discard'), reveal = $('reveal'), copy = $('copy');
@@ -32,7 +34,7 @@ export function initInlineDrawio({ pane, panel, cmHost, editor, getRoot, isLocke
   function position() {
     raf = undefined;
     if (!session) return;
-    const slot = cmHost.querySelector('[data-drawio-anchor]');
+    const slot = cmHost.querySelector('[data-diagram-anchor]');
     const view = scroller.getBoundingClientRect();
     const bounds = pane.getBoundingClientRect();
     const box = slot?.getBoundingClientRect();
@@ -60,11 +62,11 @@ export function initInlineDrawio({ pane, panel, cmHost, editor, getRoot, isLocke
     s.controller.abort();
     s.editor?.destroy();
     panel.hidden = true;
-    editor.setDrawioAnchor(null);
+    editor.setDiagramAnchor(null);
     editor.focus();
   }
 
-  async function run(operation, action, restoreFrame = false) {
+  async function run(operation, action, restoreFocus = false) {
     const s = session;
     if (!isCurrent(s) || s.busy || !s.editor) return;
     s.busy = true;
@@ -82,15 +84,17 @@ export function initInlineDrawio({ pane, panel, cmHost, editor, getRoot, isLocke
         s.busy = false;
         controls();
         if (s.confirm) discard.focus();
-        else if (restoreFrame && !panel.classList.contains('drawio-docked')) s.editor.focus();
+        else if (restoreFocus && !panel.classList.contains('drawio-docked')) s.editor.focus?.();
       }
     }
   }
 
   async function saveNow(s) {
+    const before = s.change;
     const content = await s.editor.serialize();
-    const change = s.change;
+    const change = s.format === 'drawio' ? s.change : before;
     if (!isCurrent(s)) return;
+    if (utf8Length(content) > MAX_DIAGRAM_BYTES) throw new Error('limit');
     if (content !== s.diagram.content) {
       const result = await saveDiagram(s.path, content, s.diagram.revision, s.root);
       if (!isCurrent(s)) return;
@@ -100,21 +104,24 @@ export function initInlineDrawio({ pane, panel, cmHost, editor, getRoot, isLocke
     setStatus(s, s.change === change ? 'diagramSaved' : 'diagramConfirmClose');
   }
 
-  async function open(path, position) {
+  async function open(path, position, created) {
     if (isLocked() || !getRoot() || document.querySelector('dialog[open]')) return;
     if (session) { redirectToSession(); return; }
-    const s = { root: getRoot(), path, controller: new AbortController(), busy: true, change: 0 };
+    const format = diagramFormat(path);
+    const s = { root: getRoot(), path, format, controller: new AbortController(), busy: true, change: 0 };
     session = s;
     title.textContent = path;
+    copy.dataset.i18n = format === 'drawio' ? 'drawioSaveCopy' : 'excalidrawSaveCopy';
+    copy.textContent = t(copy.dataset.i18n);
     panel.hidden = false;
-    editor.setDrawioAnchor({ path, position });
-    editor.revealDrawio();
+    editor.setDiagramAnchor({ path, position });
+    editor.revealInlineDiagram();
     setStatus(s, 'diagramLoading');
     controls();
     close.focus({ preventScroll: true });
     update();
     try {
-      const [diagram, engine] = await Promise.all([readDiagram(path, s.root), loadDiagramEngine('drawio')]);
+      const [diagram, engine] = await Promise.all([created ?? readDiagram(path, s.root), loadDiagramEngine(format)]);
       if (!isCurrent(s)) return;
       s.diagram = diagram;
       const handle = await engine.mount(host, {
@@ -141,7 +148,7 @@ export function initInlineDrawio({ pane, panel, cmHost, editor, getRoot, isLocke
   function redirectToSession() {
     if (!session) return false;
     notify(t('drawioFinishFirst'));
-    editor.revealDrawio();
+    editor.revealInlineDiagram();
     close.focus({ preventScroll: true });
     return true;
   }
@@ -160,17 +167,19 @@ export function initInlineDrawio({ pane, panel, cmHost, editor, getRoot, isLocke
   });
   copy.addEventListener('click', () => void run('export', async (s) => {
     const content = await s.editor.serialize();
-    if (isCurrent(s)) downloadDiagramBlob(panel, new Blob([content], { type: 'application/xml' }), s.path.split('/').at(-1));
+    if (isCurrent(s)) downloadDiagramBlob(panel,
+      new Blob([content], { type: s.format === 'drawio' ? 'application/xml' : 'application/json' }),
+      s.path.split('/').at(-1));
   }));
   discard.addEventListener('click', () => end(session));
-  reveal.addEventListener('click', () => editor.revealDrawio());
+  reveal.addEventListener('click', () => editor.revealInlineDiagram());
   panel.addEventListener('keydown', (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
       event.stopPropagation();
       void run('save', saveNow);
     }
-  });
+  }, true);
   window.addEventListener('beforeunload', (event) => {
     if (session?.editor) { event.preventDefault(); event.returnValue = ''; }
   });

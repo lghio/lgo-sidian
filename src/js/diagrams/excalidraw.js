@@ -112,13 +112,14 @@ class EditorBoundary extends React.Component {
   render() { return this.state.failed ? el('p', { role: 'alert' }, t('diagramUnavailable')) : this.props.children; }
 }
 
-export async function mount(host, { content, lang = 'fr', onChange }) {
+export async function mount(host, { content, lang = 'fr', onChange, signal }) {
   const scene = readScene(content);
   const { Excalidraw, MainMenu, serializeAsJSON } = await sdk();
+  signal?.throwIfAborted();
   const wrapper = host.ownerDocument.createElement('div');
   wrapper.className = 'excalidraw-host';
   // Keep the upstream secondary import and link handlers away from untrusted
-  // content. The containing dialog owns file intake, export and persistence.
+  // content. The application owns file intake, export and persistence.
   const abort = new AbortController();
   for (const event of ['dragover', 'drop', 'click', 'auxclick', 'paste']) {
     wrapper.addEventListener(event, (e) => {
@@ -138,7 +139,18 @@ export async function mount(host, { content, lang = 'fr', onChange }) {
   let fail;
   const initialized = new Promise((resolve, reject) => { ready = resolve; fail = reject; });
   const timer = setTimeout(() => fail(new Error('invalid')), 8000);
-  const destroy = () => { abort.abort(); root.unmount(); wrapper.remove(); };
+  const cancel = () => {
+    fail(signal.reason);
+    destroy();
+  };
+  const destroy = () => {
+    if (abort.signal.aborted) return;
+    signal?.removeEventListener('abort', cancel);
+    abort.abort();
+    root.unmount();
+    wrapper.remove();
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
 
   root.render(el(EditorBoundary, { onFailure: () => fail(new Error('invalid')) },
     el(Excalidraw, {
@@ -166,7 +178,7 @@ export async function mount(host, { content, lang = 'fr', onChange }) {
         ready();
       },
     }, el(MainMenu, null, el(MainMenu.DefaultItems.ClearCanvas)))));
-  try { await initialized; }
+  try { await initialized; signal?.throwIfAborted(); }
   catch (error) { destroy(); throw error; }
   finally { clearTimeout(timer); }
   const serialize = () => dirty

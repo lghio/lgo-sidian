@@ -3,7 +3,7 @@ import {
   IS_TAURI, getWebToken, setWebToken,
   createDefaultVault, createNote, deleteNote, getAppInfo,
   listNotes, loadPreferences, openServerVault, openVault, readNote, readDiagram,
-  renderMarkdown, saveNote, savePreferences, searchNotes, reindexVault,
+  renderMarkdown, saveNote, savePreferences, searchNotes, reindexVault, createDiagram,
   listBookmarks, toggleBookmark, queryTasks, getBacklinks, subscribeVaultEvents,
   setMenuState, subscribeMenuActions, quitApp,
   listFolders, moveNote,
@@ -26,8 +26,10 @@ import { initQuickSwitcher } from './quickSwitcher.js';
 import { batchVaultEvents, reconcileWatchedNote } from './vaultWatcher.js';
 import { createMenuStateSync, quitSafely } from './nativeMenu.js';
 import { memoizeEmbedRenderer, translateEmbedErrors } from './embeds.js';
-import { initDiagrams } from './diagrams/dialog.js';
-import { initInlineDrawio } from './diagrams/inlineDrawio.js';
+import { errorKey, initDiagrams } from './diagrams/dialog.js';
+import { initInlineDiagram } from './diagrams/inlineDiagram.js';
+import { loadDiagramEngine } from './diagrams/engines.js';
+import { createEmbeddedDiagram, newDiagramPath } from './diagrams/insertDiagram.js';
 import {
   createDiagramPreviewLoader, createExcalidrawMarkdownPreviewLoader,
   hydrateDiagramPreviews, hydrateExcalidrawMarkdownPreviews,
@@ -36,6 +38,7 @@ import { decodeDiagramLink } from './diagrams/paths.js';
 import { initMovePicker, moveNoteSafely } from './moveNote.js';
 
 const $ = (id) => document.getElementById(id);
+const drawingButtons = document.querySelectorAll('.format-bar button[data-create-diagram]');
 
 const state = {
   notes: [],
@@ -64,7 +67,8 @@ let searchController = null;
 let tasksController = null;
 let updaterController = null;
 let diagrams = null;
-let inlineDrawio;
+let inlineDiagram;
+let creatingDrawing = false;
 let switcher = null;
 let backlinks = null;
 let watcher = null;
@@ -103,9 +107,9 @@ function jumpPreviewToSource(el) {
 
 const editor = createEditor($('cmHost'), {
   getNotes: () => state.notes,
-  drawioContext: {
-    open: (path, position) => void inlineDrawio?.open(path, position),
-    update: () => inlineDrawio?.update(),
+  diagramContext: {
+    open: (path, position) => void inlineDiagram?.open(path, position),
+    update: () => inlineDiagram?.update(),
     language: getLanguage,
   },
   onScroll: syncPreviewScroll,
@@ -136,15 +140,16 @@ function showUnsaved() {
 
 function applyMode(mode) {
   const next = normalizeMode(mode);
-  if (!['edit', 'live'].includes(next) && inlineDrawio?.redirectToSession()) return;
+  if (!['edit', 'live'].includes(next) && inlineDiagram?.redirectToSession()) return;
   state.mode = next;
+  updateDrawingButtons();
   document.body.dataset.mode = state.mode;
   localStorage.setItem('editorMode', state.mode);
   document.querySelectorAll('.mode-btn').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.dataset.mode === state.mode));
   });
   editor.setLivePreview(state.mode === 'live');
-  editor.setDrawioEnabled(['edit', 'live'].includes(state.mode));
+  editor.setInlineDiagramsEnabled(['edit', 'live'].includes(state.mode));
   editor.refresh();
   schedulePreview();
   if (IS_TAURI) void syncMenu(getLanguage(), state.mode);
@@ -408,6 +413,7 @@ function updateInputLock() {
   const locked = isLocked();
   editor.setReadOnly(locked || !state.current);
   document.querySelectorAll('.format-bar button').forEach((button) => { button.disabled = locked || !state.current; });
+  updateDrawingButtons();
   for (const id of ['openVaultBtn', 'welcomeOpenBtn', 'welcomeDefaultBtn', 'tokenInput']) {
     $(id).disabled = locked;
   }
@@ -448,6 +454,7 @@ function markCurrentMissing() {
   showUnsaved();
   $('deleteNoteBtn').disabled = true;
   $('moveNoteBtn').disabled = true;
+  updateDrawingButtons();
 }
 
 function refreshBacklinks() {
@@ -657,7 +664,7 @@ function watchVault() {
           canReload,
           readNote: (relativePath) => readNote(relativePath, rootPath),
           onMissing: () => {
-            if (state.dirty || inlineDrawio?.active) markCurrentMissing();
+            if (state.dirty || inlineDiagram?.active) markCurrentMissing();
             else if (canReload()) clearCurrent('noteDeletedExternally');
           },
           onReload: (disk) => {
@@ -680,13 +687,13 @@ function watchVault() {
 }
 
 async function selectNote(relativePath) {
-  if (isLocked() || !state.rootPath || inlineDrawio?.redirectToSession()) return 'stale';
+  if (isLocked() || !state.rootPath || inlineDiagram?.redirectToSession()) return 'stale';
   const token = ++selectToken;
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
   const selection = selectNoteSafely({
     relativePath,
-    isSelectionCurrent: () => !isLocked() && !inlineDrawio?.active &&
+    isSelectionCurrent: () => !isLocked() && !inlineDiagram?.active &&
       token === selectToken && epoch === state.vaultEpoch && rootPath === state.rootPath,
     isDirty: () => state.dirty,
     saveCurrent: () => saveCurrent(false),
@@ -734,13 +741,13 @@ function vaultTransitionOptions(openSelectedVault, previousRoot) {
 }
 
 async function openVaultDialog() {
-  if (isLocked() || inlineDrawio?.redirectToSession()) return;
+  if (isLocked() || inlineDiagram?.redirectToSession()) return;
   try {
     const previousRoot = state.rootPath;
     let openSelectedVault;
     if (IS_TAURI) {
       const path = await open({ directory: true, multiple: false, title: t('openVault') });
-      if (!path || inlineDrawio?.redirectToSession()) return;
+      if (!path || inlineDiagram?.redirectToSession()) return;
       openSelectedVault = () => openVault(path);
     } else {
       openSelectedVault = openServerVault;
@@ -752,7 +759,7 @@ async function openVaultDialog() {
 }
 
 async function openDefaultVault() {
-  if (inlineDrawio?.redirectToSession()) return;
+  if (inlineDiagram?.redirectToSession()) return;
   try {
     await changeVaultSafely(vaultTransitionOptions(createDefaultVault, state.rootPath));
   } catch (e) {
@@ -833,12 +840,52 @@ function openWikiLink(link) {
 
 const hasModal = () => Boolean(document.querySelector('dialog[open]'));
 
+function updateDrawingButtons() {
+  const disabled = creatingDrawing || isLocked() || !state.current || state.noteMissing || state.mode === 'view';
+  drawingButtons.forEach((button) => { button.disabled = disabled; });
+}
+
+async function createDrawingInNote(format) {
+  const { current, rootPath, mode, vaultEpoch } = state;
+  if (!current || !rootPath || state.noteMissing || mode === 'view' || isLocked() ||
+      hasModal() || creatingDrawing || inlineDiagram.redirectToSession()) return;
+
+  const path = newDiagramPath(format);
+  const target = editor.prepareDiagramEmbed(path);
+  if (!target) { showToast(t('diagramInsertOutsideCode')); return; }
+  const token = selectToken;
+  const webIdentity = IS_TAURI ? null : getWebToken();
+  const isCurrent = () => state.current === current && state.rootPath === rootPath &&
+    state.vaultEpoch === vaultEpoch && selectToken === token && state.mode === mode && !state.noteMissing &&
+    !isLocked() && !hasModal() && !inlineDiagram.active && target.isCurrent() &&
+    (IS_TAURI || getWebToken() === webIdentity);
+
+  creatingDrawing = true;
+  updateDrawingButtons();
+  try {
+    const result = await createEmbeddedDiagram({
+      path, root: rootPath, loadEngine: loadDiagramEngine, create: createDiagram, isCurrent,
+      insert: target.insert,
+      open(diagram, position) {
+        if (mode === 'split') diagrams.open(diagram.relativePath);
+        else void inlineDiagram.open(diagram.relativePath, position, diagram);
+      },
+    });
+    if (result === 'detached') showToast(`${t('diagramCreatedWithoutEmbed')} ${path}`);
+  } catch (error) {
+    if (isCurrent()) showToast(t(errorKey(error, 'create')));
+  } finally {
+    creatingDrawing = false;
+    updateDrawingButtons();
+  }
+}
+
 function canMoveNote() {
   return !isLocked() && !pendingCrud && !state.noteMissing && /\.md$/i.test(state.current?.relativePath || '');
 }
 
 function beginMoveNote() {
-  if (!canMoveNote() || inlineDrawio?.redirectToSession()) return null;
+  if (!canMoveNote() || inlineDiagram?.redirectToSession()) return null;
   const { current, vaultEpoch, rootPath } = state;
   selectToken += 1; // Invalidate a read/navigation that started before the modal.
   stopWatchingVault();
@@ -858,7 +905,7 @@ function endMoveNote() {
 
 async function commitMoveNote({ current, vaultEpoch, rootPath }, folder) {
   const isCurrent = () => state.moving && !state.noteMissing && current === state.current &&
-    vaultEpoch === state.vaultEpoch && rootPath === state.rootPath && !inlineDrawio?.active;
+    vaultEpoch === state.vaultEpoch && rootPath === state.rootPath && !inlineDiagram?.active;
   const { message, moved } = await moveNoteSafely({
     current, folder, isCurrent, isDirty: () => state.dirty,
     save: () => saveCurrent(true, true),
@@ -893,7 +940,7 @@ async function commitMoveNote({ current, vaultEpoch, rootPath }, folder) {
 }
 
 function showNewNoteDialog() {
-  if (isLocked() || !state.rootPath || hasModal() || inlineDrawio?.redirectToSession()) return;
+  if (isLocked() || !state.rootPath || hasModal() || inlineDiagram?.redirectToSession()) return;
   const dialog = $('newNoteDialog');
   dialog.returnValue = '';
   $('newNoteTitleInput').value = '';
@@ -932,7 +979,7 @@ function onNativeAction(action) {
     if (nativeActions.has(action)) runAction(action);
     return;
   }
-  if (inlineDrawio?.redirectToSession()) return;
+  if (inlineDiagram?.redirectToSession()) return;
   void quitSafely({
     isBusy: () => isLocked() || hasModal(),
     setLocked: (active) => {
@@ -971,14 +1018,14 @@ async function init() {
     onOpenNote: openNoteAtLine,
   });
   const diagramsSaved = () => { refreshLiveEmbeds(); schedulePreview(); };
-  inlineDrawio = initInlineDrawio({
+  inlineDiagram = initInlineDiagram({
     pane: $('editorPane'), panel: $('drawioInlinePanel'), cmHost: $('cmHost'), editor,
     getRoot: () => state.rootPath, isLocked, onSaved: diagramsSaved, notify: showToast,
   });
   diagrams = initDiagrams({
     getRoot: () => state.rootPath,
     isLocked,
-    canOpen: () => !inlineDrawio.redirectToSession(),
+    canOpen: () => !inlineDiagram.redirectToSession(),
     hasNote: () => Boolean(state.current && !state.noteMissing && !isLocked()),
     insertLink: (path, embed) => {
       if (state.mode === 'view') applyMode('edit');
@@ -1024,8 +1071,8 @@ async function init() {
   if (IS_TAURI) {
     updaterController = createUpdaterController({
       isTauri: IS_TAURI,
-      isDirty: () => state.dirty || state.moving || inlineDrawio.active,
-      saveCurrent: () => inlineDrawio.active ? false : saveCurrent(true),
+      isDirty: () => state.dirty || state.moving || inlineDiagram.active,
+      saveCurrent: () => inlineDiagram.active ? false : saveCurrent(true),
       t,
     });
     updaterController.init();
@@ -1042,7 +1089,7 @@ async function init() {
       const previous = getWebToken();
       const next = (input.value || '').trim();
       if (next === previous) return;
-      if (inlineDrawio.redirectToSession()) { input.value = previous; return; }
+      if (inlineDiagram.redirectToSession()) { input.value = previous; return; }
 
       // L'ancienne identité doit rester active jusqu'à la fin de la sauvegarde.
       input.disabled = true;
@@ -1052,7 +1099,7 @@ async function init() {
       } catch {
         // Une sauvegarde interrompue interdit tout changement d'identité.
       }
-      if (!saved || state.dirty || isLocked() || inlineDrawio.active) {
+      if (!saved || state.dirty || isLocked() || inlineDiagram.active) {
         input.value = previous;
         input.disabled = false;
         return;
@@ -1085,6 +1132,10 @@ async function init() {
       editor.focus();
     });
   });
+  drawingButtons.forEach((button) => {
+    button.addEventListener('mousedown', (e) => e.preventDefault());
+    button.addEventListener('click', () => void createDrawingInNote(button.dataset.createDiagram));
+  });
   $('languageSelect').addEventListener('change', (e) => {
     setLanguage(e.target.value);
     searchController?.refreshStatus();
@@ -1093,8 +1144,8 @@ async function init() {
     setStatus(statusKey, statusClass);
     backlinks?.refreshLanguage();
     switcher?.refresh();
-    inlineDrawio.refreshLanguage();
-    editor.redrawDrawio();
+    inlineDiagram.refreshLanguage();
+    editor.redrawInlineDiagrams();
     translateEmbedErrors($('preview'));
     translateEmbedErrors($('cmHost'));
     if (IS_TAURI) void syncMenu(getLanguage(), state.mode);
@@ -1135,7 +1186,7 @@ async function init() {
     }
   });
   $('deleteNoteBtn').addEventListener('click', () => {
-    if (isLocked() || !state.current || inlineDrawio.redirectToSession()) return;
+    if (isLocked() || !state.current || inlineDiagram.redirectToSession()) return;
     const dialog = $('deleteDialog');
     dialog.returnValue = '';
     $('deleteNoteName').textContent = state.current.relativePath;

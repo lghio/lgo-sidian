@@ -3,8 +3,8 @@ import { Facet, StateField } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
 import { isBlockNoteEmbed, isInExcludedMarkdown, isNoteEmbed, translateEmbedErrors } from './embeds.js';
 import { t } from './i18n.js';
-import { blockDrawioPath, isBlockDiagramEmbed } from './diagrams/paths.js';
-import { inlineDrawioField, setDrawioAnchor } from './diagrams/inlineDrawioField.js';
+import { blockDiagramPath, isBlockDiagramEmbed } from './diagrams/paths.js';
+import { inlineDiagramField, setDiagramAnchor } from './diagrams/inlineDiagramField.js';
 
 // Rendu « Live Preview » façon VS Code / Obsidian :
 // - le document reste du Markdown brut ;
@@ -377,7 +377,7 @@ function blockRanges(state) {
   const { active, lines } = activeLines(state.doc, state.selection);
   const ranges = [];
   const context = state.facet(liveEmbedContext);
-  const anchor = state.field(inlineDrawioField, false)?.anchor;
+  const anchor = state.field(inlineDiagramField, false)?.anchor;
   const anchorLine = anchor ? state.doc.lineAt(anchor.position).number : 0;
 
   // Frontmatter YAML : résumé hors curseur.
@@ -431,7 +431,7 @@ function blockRanges(state) {
       i = j;
       continue;
     }
-    if (context && !active.has(line.number) && !(anchorLine === line.number && blockDrawioPath(line.text) === anchor.path) &&
+    if (context && !active.has(line.number) && !(anchorLine === line.number && blockDiagramPath(line.text) === anchor.path) &&
         (isBlockDiagramEmbed(line.text) || isBlockNoteEmbed(line.text)) &&
         !isInExcludedMarkdown(state, line.from + line.text.indexOf('!'))) {
       ranges.push(Decoration.replace({
@@ -448,7 +448,7 @@ function blockRanges(state) {
 export const livePreviewBlockField = StateField.define({
   create: blockRanges,
   update(value, tr) {
-    if (!tr.docChanged && !tr.selection && !tr.effects.some((effect) => effect.is(setDrawioAnchor)) &&
+    if (!tr.docChanged && !tr.selection && !tr.effects.some((effect) => effect.is(setDiagramAnchor)) &&
         tr.startState.facet(liveEmbedContext) === tr.state.facet(liveEmbedContext) &&
         syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
     return blockRanges(tr.state);

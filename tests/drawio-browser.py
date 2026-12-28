@@ -1,6 +1,7 @@
 """Optional Chromium TNR: python tests/drawio-browser.py (after npm run build).
 
-Requires Python Playwright and Edge. Serves built assets on an ephemeral
+Requires Python Playwright and Edge (or set PLAYWRIGHT_CHANNEL=chromium).
+Serves built assets on an ephemeral
 loopback port, mocks only fixture data in memory, and aborts all other traffic.
 """
 from base64 import b64encode
@@ -11,6 +12,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import quote, unquote, urlsplit
 import json
+import os
 import traceback
 import zlib
 
@@ -273,7 +275,8 @@ def drive(origin, page):
 
 if __name__ == "__main__":
     with built_site() as origin, sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel="msedge", args=["--no-first-run"])
+        browser = playwright.chromium.launch(channel=os.environ.get("PLAYWRIGHT_CHANNEL", "msedge"),
+                                             args=["--no-first-run", "--no-proxy-server"])
         page = browser.new_page(viewport={"width": 1440, "height": 920})
         try:
             drive(origin, page)
@@ -283,3 +286,4 @@ if __name__ == "__main__":
         finally:
             page.unroute_all(behavior="ignoreErrors")
             page.close(run_before_unload=False)
+            browser.close()

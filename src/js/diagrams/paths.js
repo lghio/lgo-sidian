@@ -30,7 +30,7 @@ export function isBlockDiagramEmbed(line) {
   return Boolean(target && diagramFormat(target));
 }
 
-export function blockDrawioPath(line) {
+export function blockDiagramPath(line) {
   const target = BLOCK.exec(line)?.[1].trim();
-  return target && diagramFormat(target) === 'drawio' && isDiagramPath(target) ? target : null;
+  return target && isDiagramPath(target) ? target : null;
 }

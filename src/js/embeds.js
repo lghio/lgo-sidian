@@ -18,8 +18,16 @@ export function isBlockNoteEmbed(line) {
 
 const EMBED_EXCLUDED_NODES = new Set(['InlineCode', 'CodeBlock', 'FencedCode', 'HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock']);
 
-export function isInExcludedMarkdown(state, pos) {
-  for (let node = syntaxTree(state).resolve(pos, 1); node; node = node.parent) {
+export function frontmatterEnd(doc) {
+  if (doc.line(1).text.trim() !== '---') return 0;
+  for (let i = 2; i <= doc.lines; i++) {
+    if (doc.line(i).text.trim() === '---') return i;
+  }
+  return 0;
+}
+
+export function isInExcludedMarkdown(state, pos, tree = syntaxTree(state)) {
+  for (let node = tree.resolve(pos, 1); node; node = node.parent) {
     if (EMBED_EXCLUDED_NODES.has(node.name)) return true;
   }
   return false;

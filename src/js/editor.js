@@ -7,7 +7,8 @@ import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, s
 import { searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
 import { tags } from '@lezer/highlight';
 import { livePreviewPlugin, livePreviewBlockField, liveEmbedContext } from './livePreview.js';
-import { inlineDrawioContext, inlineDrawioField, redrawDrawio, setDrawioAnchor } from './diagrams/inlineDrawioField.js';
+import { inlineDiagramContext, inlineDiagramField, redrawDiagram, setDiagramAnchor } from './diagrams/inlineDiagramField.js';
+import { planDiagramEmbed } from './diagrams/insertDiagram.js';
 import { wrapSelection, toggleLinePrefix, insertSnippet, continueList, wikiLinkContext } from './formatting.js';
 
 const highlight = HighlightStyle.define([
@@ -32,16 +33,16 @@ export function externalDocumentChange(before, after) {
   return { from, to, insert: after.slice(from, end) };
 }
 
-export function createEditor(host, { onChange, onSave, onScroll, drawioContext, getNotes = () => [] }) {
+export function createEditor(host, { onChange, onSave, onScroll, diagramContext, getNotes = () => [] }) {
   let suppressChange = false;
   const liveCompartment = new Compartment();
   const editableCompartment = new Compartment();
   const embedCompartment = new Compartment();
-  const drawioCompartment = new Compartment();
+  const diagramCompartment = new Compartment();
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged && !suppressChange) onChange?.(update.state.doc.toString());
     if (update.geometryChanged || update.docChanged || update.viewportChanged || update.transactions.length) {
-      drawioContext?.update();
+      diagramContext?.update();
     }
   });
 
@@ -81,8 +82,8 @@ export function createEditor(host, { onChange, onSave, onScroll, drawioContext, 
         updateListener,
         liveCompartment.of([]),
         embedCompartment.of([]),
-        inlineDrawioField,
-        drawioCompartment.of([]),
+        inlineDiagramField,
+        diagramCompartment.of([]),
         editableCompartment.of([]),
       ],
     }),
@@ -165,16 +166,31 @@ export function createEditor(host, { onChange, onSave, onScroll, drawioContext, 
         ] : []),
       });
     },
-    setDrawioEnabled(enabled) {
-      view.dispatch({ effects: drawioCompartment.reconfigure(enabled && drawioContext ? inlineDrawioContext.of(drawioContext) : []) });
+    setInlineDiagramsEnabled(enabled) {
+      view.dispatch({ effects: diagramCompartment.reconfigure(enabled && diagramContext ? inlineDiagramContext.of(diagramContext) : []) });
     },
-    setDrawioAnchor(anchor) {
-      view.dispatch({ effects: setDrawioAnchor.of(anchor) });
+    setDiagramAnchor(anchor) {
+      view.dispatch({ effects: setDiagramAnchor.of(anchor) });
     },
-    redrawDrawio() { view.dispatch({ effects: redrawDrawio.of(null) }); },
-    revealDrawio() {
-      const anchor = view.state.field(inlineDrawioField).anchor;
+    redrawInlineDiagrams() { view.dispatch({ effects: redrawDiagram.of(null) }); },
+    revealInlineDiagram() {
+      const anchor = view.state.field(inlineDiagramField).anchor;
       if (anchor) view.dispatch({ effects: EditorView.scrollIntoView(anchor.position, { y: 'start', yMargin: 12 }) });
+    },
+    prepareDiagramEmbed(path) {
+      const { state } = view;
+      const plan = planDiagramEmbed(state, path);
+      if (!plan) return null;
+      const isCurrent = () => view.state.doc === state.doc && !view.state.readOnly;
+      return {
+        isCurrent,
+        insert() {
+          if (!isCurrent()) return null;
+          view.dispatch({ changes: plan.changes, selection: { anchor: plan.cursor }, scrollIntoView: true,
+            userEvent: 'input' });
+          return plan.anchor;
+        },
+      };
     },
     applyFormat,
     insertDiagramLink(path, embed) {
