@@ -95,7 +95,9 @@ En Compose local, sans aucun token et avec `LGO_SIDIAN_REQUIRE_AUTH=false`, les 
 
 Les nouvelles routes V2 sont disponibles dans le code local, pas dans la release v0.2.4. Aucune nouvelle variable Compose n'est requise. Pour le long-poll, réutiliser le `cursor` côté client et relister si `resync` vaut `true`. Ne pas mettre `/api/vault/events` en cache ; la même politique Bearer que pour les notes s'applique. Les notifications dépendent du système de fichiers : lorsqu'un montage ne propage pas un événement natif, le parcours périodique n'observe que les changements de métadonnées.
 
-Les diagrammes utilisent la même authentification Bearer. Leur contenu natif est limité à **2 Mio UTF-8** ; seul `/api/diagrams` et ses sous-chemins acceptent un corps JSON jusqu’à `13m` dans nginx (pour l’échappement JSON). Un proxy supplémentaire avec une limite plus basse doit l’ajuster **uniquement** sur cette route si nécessaire. Conserver la CSP et servir les assets Vite, y compris `/excalidraw-assets/`, sur la même origine. Aucune image Docker draw.io, règle CORS ou URL externe n’est requise.
+Les diagrammes utilisent la même authentification Bearer. Leur contenu natif est limité à **2 Mio UTF-8** ; seul `/api/diagrams` et ses sous-chemins acceptent un corps JSON jusqu’à `13m` dans nginx (pour l’échappement JSON). Un proxy supplémentaire avec une limite plus basse doit l’ajuster **uniquement** sur cette route si nécessaire. Servir `/excalidraw-assets/` et `/drawio/v33.0.9/` sur la même origine. Ne pas appliquer `X-Frame-Options: DENY` à la seule page `frame.html` de l’éditeur : nginx l’autorise uniquement dans une iframe de même origine. Aucun CORS, service draw.io ou Internet au runtime ; un build sans cache a besoin de l’archive upstream, vérifiée par SHA-256. Les licences sont copiées avec le runtime.
+
+Le test de parcours graphique se lance avec `python tests/drawio-browser.py` après `npm run build` (Playwright Python et Edge). Il sert le build sur un port loopback éphémère, utilise uniquement des données synthétiques et interdit les requêtes vers d’autres origines.
 
 ## TNR HTTP sur fixture isolée
 

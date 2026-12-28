@@ -112,6 +112,18 @@
             <div class="panes">
               <div id="editorPane" class="pane pane-edit">
                 <div id="cmHost" class="cm-host"></div>
+                <section id="drawioInlinePanel" class="drawio-inline-panel" aria-labelledby="drawioInlineTitle" hidden>
+                  <div class="drawio-inline-tools">
+                    <strong id="drawioInlineTitle" data-drawio-title></strong>
+                    <button data-drawio-reveal type="button" class="btn" data-i18n="drawioShowEditor" hidden>Revenir au canevas</button>
+                    <button data-drawio-save type="button" class="btn btn-primary" data-i18n="diagramSave">Enregistrer</button>
+                    <button data-drawio-copy type="button" class="btn" data-i18n="drawioSaveCopy">Copie .drawio</button>
+                    <button data-drawio-close type="button" class="btn" data-i18n="diagramClose">Fermer</button>
+                    <button data-drawio-discard type="button" class="btn btn-danger" data-i18n="diagramDiscard" hidden>Fermer sans enregistrer</button>
+                  </div>
+                  <p class="hint drawio-inline-status" data-drawio-status role="status"></p>
+                  <div data-drawio-host class="drawio-inline-host"></div>
+                </section>
               </div>
               <div id="previewPane" class="pane pane-preview" tabindex="-1">
                 <article id="preview" class="markdown-body"></article>
@@ -153,6 +165,7 @@
           <button id="diagramSave" class="btn btn-primary" type="button" data-i18n="diagramSave">Enregistrer</button>
           <button id="diagramExportPng" class="btn" type="button" data-i18n="diagramExportPng">Exporter PNG</button>
           <button id="diagramExportSvg" class="btn" type="button" data-i18n="diagramExportSvg">Exporter SVG</button>
+          <button id="diagramExportNative" class="btn" type="button" data-i18n="drawioSaveCopy" hidden>Copie .drawio</button>
           <button id="diagramInsertLink" class="btn" type="button" data-i18n="diagramInsertLink">Insérer le lien</button>
           <button id="diagramInsertEmbed" class="btn" type="button" data-i18n="diagramInsertEmbed">Insérer l’aperçu</button>
         </div>

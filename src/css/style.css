@@ -370,5 +370,27 @@ pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: 
   overflow: hidden;
 }
 #diagramHost .excalidraw-host .default-sidebar-trigger { display: none; }
+.drawio-frame { display: block; width: 100%; height: 100%; border: 0; background: white; }
+#diagramHost .drawio-frame { height: clamp(23rem, 65vh, 50rem); }
+#editorPane { position: relative; overflow: hidden; }
+.drawio-inline-trigger { padding: .25rem .75rem; }
+.drawio-inline-anchor { height: clamp(21rem, 62vh, 38rem); }
+.drawio-inline-panel {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  padding: .375rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.drawio-inline-tools { display: flex; flex-wrap: wrap; gap: .375rem; align-items: center; }
+.drawio-inline-tools strong { overflow-wrap: anywhere; }
+.drawio-inline-status { margin: .2rem 0; }
+.drawio-inline-status:empty { display: none; }
+.drawio-inline-host { flex: 1; min-height: 0; }
+.drawio-docked .drawio-inline-host { display: none; }
 .diagram-embed { display: grid; gap: .4rem; justify-items: start; margin-inline: 0; }
 .diagram-embed img { max-width: 100%; height: auto; }

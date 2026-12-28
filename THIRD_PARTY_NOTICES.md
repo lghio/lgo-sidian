@@ -67,7 +67,14 @@ paquet Excalidraw :
   ([licence du projet](https://github.com/lxgw/LxgwWenKai)).
 
 La police historique Liberation Sans 1.05 du paquet n'est pas redistribuée.
-L'éditeur compatible `.drawio` n'embarque ni draw.io ni mxGraph/maxGraph.
+
+L’éditeur `.drawio` embarque **draw.io v33.0.9**, commit
+[`cdf72adce764bcc945fab900b1213df3013418ec`](https://github.com/jgraph/drawio/tree/cdf72adce764bcc945fab900b1213df3013418ec),
+copyright draw.io Ltd et draw.io AG, sous **Apache-2.0** pour le code source.
+Les licences, conditions distinctes des icônes et stencils (dont la restriction
+Atlassian) et notices des dépendances sont livrées sous `/drawio/v33.0.9/`.
+Voir aussi `scripts/drawio-frame/THIRD-PARTY.txt`. LGO Sidian n’est ni affiliée
+à draw.io ni approuvée par draw.io.
 
 ### SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 

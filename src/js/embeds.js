@@ -1,5 +1,6 @@
 import { t } from './i18n.js';
 import { diagramFormat } from './diagrams/paths.js';
+import { syntaxTree } from '@codemirror/language';
 
 const IMAGE = /\.(?:png|jpe?g|gif|webp|svg|bmp)$/i;
 const EMBED = /^!\[\[([^\[\]|\r\n]+)(?:\|[^\[\]\r\n]*)?\]\]$/;
@@ -13,6 +14,15 @@ export function isBlockNoteEmbed(line) {
   // Four spaces/a tab at the start is Markdown indented code.
   const text = line.trim();
   return /^ {0,3}!/.test(line) && isNoteEmbed(text) && !diagramFormat(EMBED.exec(text)?.[1].trim());
+}
+
+const EMBED_EXCLUDED_NODES = new Set(['InlineCode', 'CodeBlock', 'FencedCode', 'HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock']);
+
+export function isInExcludedMarkdown(state, pos) {
+  for (let node = syntaxTree(state).resolve(pos, 1); node; node = node.parent) {
+    if (EMBED_EXCLUDED_NODES.has(node.name)) return true;
+  }
+  return false;
 }
 
 const ERROR_LABELS = new Map([

@@ -1,0 +1,182 @@
+import { getLanguage, t } from '../i18n.js';
+import { readDiagram, saveDiagram } from '../transport.js';
+import { downloadDiagramBlob, errorKey } from './dialog.js';
+import { loadDiagramEngine } from './engines.js';
+
+export function initInlineDrawio({ pane, panel, cmHost, editor, getRoot, isLocked, onSaved, notify }) {
+  const $ = (name) => panel.querySelector(`[data-drawio-${name}]`);
+  const host = $('host'), status = $('status'), title = $('title');
+  const save = $('save'), close = $('close'), discard = $('discard'), reveal = $('reveal'), copy = $('copy');
+  const scroller = cmHost.querySelector('.cm-scroller');
+  let session, raf;
+  const isCurrent = (s) => Boolean(s && s === session && s.root === getRoot());
+
+  function setStatus(s, key) {
+    s.status = key;
+    status.textContent = key ? t(key) : '';
+  }
+
+  function controls() {
+    const s = session;
+    if (!s) return;
+    save.disabled = copy.disabled = s.busy || !s.editor;
+    close.disabled = s.busy && Boolean(s.editor);
+    discard.hidden = !s.confirm;
+    host.inert = s.busy || !s.editor;
+    panel.setAttribute('aria-busy', String(s.busy));
+  }
+
+  // A CM block widget is only a placeholder. The browsing context is a
+  // sibling of CM, so virtualization, scrolling and decoration replacements
+  // never detach the iframe or reset its draft/undo stack.
+  function position() {
+    raf = undefined;
+    if (!session) return;
+    const slot = cmHost.querySelector('[data-drawio-anchor]');
+    const view = scroller.getBoundingClientRect();
+    const bounds = pane.getBoundingClientRect();
+    const box = slot?.getBoundingClientRect();
+    const top = Math.max(box?.top ?? 0, view.top);
+    const height = Math.min(box?.bottom ?? 0, view.bottom) - top;
+    const inline = height >= Math.min(260, view.height);
+    panel.classList.toggle('drawio-docked', !inline);
+    reveal.hidden = inline;
+    panel.style.top = `${(inline ? top : view.top) - bounds.top}px`;
+    panel.style.left = `${Math.max(0, (box?.left ?? view.left) - bounds.left)}px`;
+    panel.style.width = `${Math.max(0, Math.min(view.right - (box?.left ?? view.left), box?.width ?? view.width))}px`;
+    panel.style.height = inline ? `${height}px` : 'auto';
+  }
+
+  function update() {
+    if (session && raf === undefined) raf = requestAnimationFrame(position);
+  }
+  scroller.addEventListener('scroll', update, { passive: true });
+  const resize = new ResizeObserver(update);
+  resize.observe(scroller);
+
+  function end(s) {
+    if (!isCurrent(s)) return;
+    session = undefined;
+    s.controller.abort();
+    s.editor?.destroy();
+    panel.hidden = true;
+    editor.setDrawioAnchor(null);
+    editor.focus();
+  }
+
+  async function run(operation, action, restoreFrame = false) {
+    const s = session;
+    if (!isCurrent(s) || s.busy || !s.editor) return;
+    s.busy = true;
+    s.confirm = false;
+    setStatus(s, null);
+    controls();
+    try { await action(s); }
+    catch (error) {
+      if (isCurrent(s)) {
+        setStatus(s, errorKey(error, operation));
+        if (operation === 'close') s.confirm = true;
+      }
+    } finally {
+      if (isCurrent(s)) {
+        s.busy = false;
+        controls();
+        if (s.confirm) discard.focus();
+        else if (restoreFrame && !panel.classList.contains('drawio-docked')) s.editor.focus();
+      }
+    }
+  }
+
+  async function saveNow(s) {
+    const content = await s.editor.serialize();
+    const change = s.change;
+    if (!isCurrent(s)) return;
+    if (content !== s.diagram.content) {
+      const result = await saveDiagram(s.path, content, s.diagram.revision, s.root);
+      if (!isCurrent(s)) return;
+      s.diagram = result;
+      onSaved();
+    }
+    setStatus(s, s.change === change ? 'diagramSaved' : 'diagramConfirmClose');
+  }
+
+  async function open(path, position) {
+    if (isLocked() || !getRoot() || document.querySelector('dialog[open]')) return;
+    if (session) { redirectToSession(); return; }
+    const s = { root: getRoot(), path, controller: new AbortController(), busy: true, change: 0 };
+    session = s;
+    title.textContent = path;
+    panel.hidden = false;
+    editor.setDrawioAnchor({ path, position });
+    editor.revealDrawio();
+    setStatus(s, 'diagramLoading');
+    controls();
+    close.focus({ preventScroll: true });
+    update();
+    try {
+      const [diagram, engine] = await Promise.all([readDiagram(path, s.root), loadDiagramEngine('drawio')]);
+      if (!isCurrent(s)) return;
+      s.diagram = diagram;
+      const handle = await engine.mount(host, {
+        content: diagram.content, lang: getLanguage(), signal: s.controller.signal,
+        onSave: () => void run('save', saveNow, true),
+        onChange() {
+          if (!isCurrent(s)) return;
+          s.change += 1;
+          s.confirm = false;
+          if (!s.busy) setStatus(s, 'drawioUnsaved');
+          controls();
+        },
+      });
+      if (!isCurrent(s)) { handle.destroy(); return; }
+      s.editor = handle;
+      setStatus(s, null);
+    } catch (error) {
+      if (isCurrent(s)) setStatus(s, errorKey(error, 'load'));
+    } finally {
+      if (isCurrent(s)) { s.busy = false; controls(); }
+    }
+  }
+
+  function redirectToSession() {
+    if (!session) return false;
+    notify(t('drawioFinishFirst'));
+    editor.revealDrawio();
+    close.focus({ preventScroll: true });
+    return true;
+  }
+
+  save.addEventListener('click', () => void run('save', saveNow));
+  close.addEventListener('click', () => {
+    const s = session;
+    if (!s?.editor) { end(s); return; }
+    void run('close', async (current) => {
+      if (await current.editor.serialize() === current.diagram.content) end(current);
+      else if (isCurrent(current)) {
+        current.confirm = true;
+        setStatus(current, 'diagramConfirmClose');
+      }
+    });
+  });
+  copy.addEventListener('click', () => void run('export', async (s) => {
+    const content = await s.editor.serialize();
+    if (isCurrent(s)) downloadDiagramBlob(panel, new Blob([content], { type: 'application/xml' }), s.path.split('/').at(-1));
+  }));
+  discard.addEventListener('click', () => end(session));
+  reveal.addEventListener('click', () => editor.revealDrawio());
+  panel.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      event.stopPropagation();
+      void run('save', saveNow);
+    }
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (session?.editor) { event.preventDefault(); event.returnValue = ''; }
+  });
+  return {
+    open, update, redirectToSession,
+    get active() { return Boolean(session); },
+    refreshLanguage() { if (session) setStatus(session, session.status); },
+  };
+}

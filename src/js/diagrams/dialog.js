@@ -9,9 +9,10 @@ const ERRORS = new Map([
   ['invalid_diagram_content', 'diagramInvalid'], ['invalid', 'diagramInvalid'],
   ['diagram_too_large', 'diagramLimit'], ['limit', 'diagramLimit'],
   ['unsupported', 'diagramUnsupported'], ['mismatch', 'diagramImportMismatch'],
+  ['drawio_runtime', 'drawioRuntimeUnavailable'],
 ]);
 
-function errorKey(error, operation) {
+export function errorKey(error, operation) {
   const message = typeof error === 'string' ? error : error?.message;
   if (error?.status === 409 || message?.startsWith('CONFLICT:')) {
     return operation === 'create' ? 'diagramExists' : 'diagramConflict';
@@ -20,7 +21,18 @@ function errorKey(error, operation) {
     (operation === 'export' ? 'diagramExportFailed' : 'diagramUnavailable');
 }
 
-export function initDiagrams({ getRoot, isLocked, hasNote, insertLink, onSaved }) {
+export function downloadDiagramBlob(container, blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = container.ownerDocument.createElement('a');
+  link.href = url;
+  link.download = name;
+  container.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+export function initDiagrams({ getRoot, isLocked, canOpen = () => true, hasNote, insertLink, onSaved }) {
   const $ = (id) => document.getElementById(id);
   const dialog = $('diagramDialog');
   const select = $('diagramList');
@@ -41,9 +53,11 @@ export function initDiagrams({ getRoot, isLocked, hasNote, insertLink, onSaved }
     $('diagramBrowser').inert = busy;
     $('diagramEditor').hidden = !opened;
     $('diagramClose').disabled = busy;
-    $('diagramSave').disabled = busy || !s?.dirty;
+    $('diagramSave').disabled = busy || !opened || (!s.dirty && s.format !== 'drawio');
     $('diagramExportPng').disabled = busy;
     $('diagramExportSvg').disabled = busy;
+    $('diagramExportNative').hidden = s?.format !== 'drawio';
+    $('diagramExportNative').disabled = busy;
     for (const id of ['diagramInsertLink', 'diagramInsertEmbed']) {
       $(id).disabled = busy || s?.dirty || !hasNote();
     }
@@ -51,21 +65,24 @@ export function initDiagrams({ getRoot, isLocked, hasNote, insertLink, onSaved }
     dialog.setAttribute('aria-busy', String(busy));
   }
 
-  async function run(operation, action) {
+  async function run(operation, action, restoreFrame = false) {
     const s = session;
-    if (!current(s) || s.busy) return;
+    if (!current(s) || s.busy) return false;
     s.busy = true;
     discard.hidden = true;
     status(operation === 'load' || operation === 'create' ? 'diagramLoading' : null);
     controls();
     try {
       await action(s);
+      return true;
     } catch (error) {
       if (current(s)) status(errorKey(error, operation));
+      return false;
     } finally {
       if (current(s)) {
         s.busy = false;
         controls();
+        if (restoreFrame) s.editor?.focus?.();
       }
     }
   }
@@ -88,7 +105,9 @@ export function initDiagrams({ getRoot, isLocked, hasNote, insertLink, onSaved }
     $('diagramBrowser').hidden = true;
     try {
       const editor = await engine.mount(host, {
-        content: diagram.content, lang: getLanguage(), onChange() {
+        content: diagram.content, lang: getLanguage(),
+        onSave: () => void run('save', save, true),
+        onChange() {
           if (!current(s) || !s.diagram) return;
           s.dirty = true;
           s.change += 1;
@@ -103,11 +122,12 @@ export function initDiagrams({ getRoot, isLocked, hasNote, insertLink, onSaved }
       }
       s.editor = editor;
       s.diagram = diagram;
+      s.format = diagramFormat(diagram.relativePath);
     } catch (error) {
       host.replaceChildren();
       throw error;
     }
-    status(diagramFormat(diagram.relativePath) === 'excalidraw' ? 'diagramExcalidrawNotice' : null);
+    status(s.format === 'excalidraw' ? 'diagramExcalidrawNotice' : 'drawioStaticExportNotice');
   }
 
   async function load(s, path) {
@@ -139,7 +159,7 @@ export function initDiagrams({ getRoot, isLocked, hasNote, insertLink, onSaved }
 
   function open(path) {
     const root = getRoot();
-    if (!root || isLocked() || document.querySelector('dialog[open]')) return;
+    if (!root || isLocked() || document.querySelector('dialog[open]') || !canOpen()) return;
     session = { root, busy: false, dirty: false, change: 0 };
     pathInput.value = '';
     select.replaceChildren();
@@ -162,27 +182,50 @@ export function initDiagrams({ getRoot, isLocked, hasNote, insertLink, onSaved }
     });
   }
 
-  function close(force = false) {
+  async function close(force = false) {
     const s = session;
-    if (s?.busy) return;
+    if (s?.busy) return false;
+    if (s?.format === 'drawio' && !s.dirty && !force) {
+      // A text edit may still be in the frame's text editor.
+      const ok = await run('close', async () => {
+        const content = await s.editor.serialize();
+        s.dirty = content !== s.diagram.content;
+      });
+      if (!current(s)) return false;
+      if (!ok) {
+        discard.hidden = false;
+        discard.focus();
+        return false;
+      }
+    }
     if (s?.dirty && !force) {
-      status('diagramConfirmClose');
-      discard.hidden = false;
-      discard.focus();
-      return;
+      confirmClose();
+      return false;
     }
     session = null;
     s?.editor?.destroy();
     host.replaceChildren();
     dialog.close();
+    return true;
+  }
+
+  function confirmClose() {
+    status('diagramConfirmClose');
+    discard.hidden = false;
+    discard.focus();
   }
 
   async function save(s) {
-    if (!s.diagram || !s.dirty) return;
-    const change = s.change;
+    if (!s.diagram || (!s.dirty && s.format !== 'drawio')) return;
+    const before = s.change;
     const content = await s.editor.serialize();
+    const change = s.format === 'drawio' ? s.change : before;
     if (utf8Length(content) > MAX_DIAGRAM_BYTES) throw new Error('limit');
     if (!current(s)) return;
+    if (content === s.diagram.content) {
+      s.dirty = change !== s.change;
+      return;
+    }
     const updated = await saveDiagram(s.diagram.relativePath, content, s.diagram.revision, s.root);
     if (!current(s)) return;
     s.diagram = updated;
@@ -192,16 +235,11 @@ export function initDiagrams({ getRoot, isLocked, hasNote, insertLink, onSaved }
   }
 
   async function download(s, format) {
-    const blob = await s.editor.export(format);
+    const blob = format === 'drawio'
+      ? new Blob([await s.editor.serialize()], { type: 'application/xml' })
+      : await s.editor.export(format);
     if (!current(s)) return;
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = s.diagram.relativePath.split('/').at(-1).replace(/\.[^.]+$/, `.${format}`);
-    dialog.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    downloadDiagramBlob(dialog, blob, s.diagram.relativePath.split('/').at(-1).replace(/\.[^.]+$/, `.${format}`));
   }
 
   dialog.addEventListener('cancel', (event) => { event.preventDefault(); close(); });
@@ -213,7 +251,7 @@ export function initDiagrams({ getRoot, isLocked, hasNote, insertLink, onSaved }
     }
   }, true);
   window.addEventListener('beforeunload', (event) => {
-    if (session?.dirty) { event.preventDefault(); event.returnValue = ''; }
+    if (session?.dirty || session?.format === 'drawio') { event.preventDefault(); event.returnValue = ''; }
   });
   $('diagramsBtn').addEventListener('click', () => open());
   $('diagramClose').addEventListener('click', () => close());
@@ -237,11 +275,11 @@ export function initDiagrams({ getRoot, isLocked, hasNote, insertLink, onSaved }
   $('diagramSave').addEventListener('click', () => void run('save', save));
   $('diagramExportPng').addEventListener('click', () => void run('export', (s) => download(s, 'png')));
   $('diagramExportSvg').addEventListener('click', () => void run('export', (s) => download(s, 'svg')));
-  function insert(embed) {
+  $('diagramExportNative').addEventListener('click', () => void run('export', (s) => download(s, 'drawio')));
+  async function insert(embed) {
     if (current(session) && session.diagram && !session.busy && !session.dirty && hasNote()) {
       const { relativePath } = session.diagram;
-      close();
-      insertLink(relativePath, embed);
+      if (await close()) insertLink(relativePath, embed);
     }
   }
   $('diagramInsertLink').addEventListener('click', () => insert(false));

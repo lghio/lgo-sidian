@@ -7,6 +7,7 @@ import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, s
 import { searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
 import { tags } from '@lezer/highlight';
 import { livePreviewPlugin, livePreviewBlockField, liveEmbedContext } from './livePreview.js';
+import { inlineDrawioContext, inlineDrawioField, redrawDrawio, setDrawioAnchor } from './diagrams/inlineDrawioField.js';
 import { wrapSelection, toggleLinePrefix, insertSnippet, continueList, wikiLinkContext } from './formatting.js';
 
 const highlight = HighlightStyle.define([
@@ -31,13 +32,17 @@ export function externalDocumentChange(before, after) {
   return { from, to, insert: after.slice(from, end) };
 }
 
-export function createEditor(host, { onChange, onSave, onScroll, getNotes = () => [] }) {
+export function createEditor(host, { onChange, onSave, onScroll, drawioContext, getNotes = () => [] }) {
   let suppressChange = false;
   const liveCompartment = new Compartment();
   const editableCompartment = new Compartment();
   const embedCompartment = new Compartment();
+  const drawioCompartment = new Compartment();
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged && !suppressChange) onChange?.(update.state.doc.toString());
+    if (update.geometryChanged || update.docChanged || update.viewportChanged || update.transactions.length) {
+      drawioContext?.update();
+    }
   });
 
   function wikiLinkCompletion(context) {
@@ -51,6 +56,7 @@ export function createEditor(host, { onChange, onSave, onScroll, getNotes = () =
     { key: 'Mod-`', run: (v) => !v.state.readOnly && wrapSelection(v, '`') },
     { key: 'Enter', run: (v) => !v.state.readOnly && continueList(v) },
     { key: 'Mod-f', run: (v) => { openSearchPanel(v); return true; } },
+    { key: 'Mod-s', run: () => { onSave?.(); return true; } },
     indentWithTab,
   ]));
 
@@ -75,6 +81,8 @@ export function createEditor(host, { onChange, onSave, onScroll, getNotes = () =
         updateListener,
         liveCompartment.of([]),
         embedCompartment.of([]),
+        inlineDrawioField,
+        drawioCompartment.of([]),
         editableCompartment.of([]),
       ],
     }),
@@ -156,6 +164,17 @@ export function createEditor(host, { onChange, onSave, onScroll, getNotes = () =
           EditorView.decorations.from(livePreviewBlockField),
         ] : []),
       });
+    },
+    setDrawioEnabled(enabled) {
+      view.dispatch({ effects: drawioCompartment.reconfigure(enabled && drawioContext ? inlineDrawioContext.of(drawioContext) : []) });
+    },
+    setDrawioAnchor(anchor) {
+      view.dispatch({ effects: setDrawioAnchor.of(anchor) });
+    },
+    redrawDrawio() { view.dispatch({ effects: redrawDrawio.of(null) }); },
+    revealDrawio() {
+      const anchor = view.state.field(inlineDrawioField).anchor;
+      if (anchor) view.dispatch({ effects: EditorView.scrollIntoView(anchor.position, { y: 'start', yMargin: 12 }) });
     },
     applyFormat,
     insertDiagramLink(path, embed) {

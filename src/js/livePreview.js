@@ -1,9 +1,10 @@
 import { Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
 import { Facet, StateField } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
-import { isBlockNoteEmbed, isNoteEmbed, translateEmbedErrors } from './embeds.js';
+import { isBlockNoteEmbed, isInExcludedMarkdown, isNoteEmbed, translateEmbedErrors } from './embeds.js';
 import { t } from './i18n.js';
-import { isBlockDiagramEmbed } from './diagrams/paths.js';
+import { blockDrawioPath, isBlockDiagramEmbed } from './diagrams/paths.js';
+import { inlineDrawioField, setDrawioAnchor } from './diagrams/inlineDrawioField.js';
 
 // Rendu « Live Preview » façon VS Code / Obsidian :
 // - le document reste du Markdown brut ;
@@ -317,15 +318,6 @@ function findFenceEnd(lines, from, token) {
   return j;
 }
 
-const EMBED_EXCLUDED_NODES = new Set(['InlineCode', 'CodeBlock', 'FencedCode', 'HTMLBlock', 'CommentBlock', 'ProcessingInstructionBlock']);
-
-function isInExcludedMarkdown(state, pos) {
-  for (let node = syntaxTree(state).resolve(pos, 1); node; node = node.parent) {
-    if (EMBED_EXCLUDED_NODES.has(node.name)) return true;
-  }
-  return false;
-}
-
 // Lignes « actives » (bloc contenant le(s) curseur(s)), avec extension du bloc :
 // bloc de code, tableau, ou paragraphe/liste contigu.
 function activeLines(doc, selection) {
@@ -385,6 +377,8 @@ function blockRanges(state) {
   const { active, lines } = activeLines(state.doc, state.selection);
   const ranges = [];
   const context = state.facet(liveEmbedContext);
+  const anchor = state.field(inlineDrawioField, false)?.anchor;
+  const anchorLine = anchor ? state.doc.lineAt(anchor.position).number : 0;
 
   // Frontmatter YAML : résumé hors curseur.
   let startIndex = 0;
@@ -437,7 +431,8 @@ function blockRanges(state) {
       i = j;
       continue;
     }
-    if (context && !active.has(line.number) && (isBlockDiagramEmbed(line.text) || isBlockNoteEmbed(line.text)) &&
+    if (context && !active.has(line.number) && !(anchorLine === line.number && blockDrawioPath(line.text) === anchor.path) &&
+        (isBlockDiagramEmbed(line.text) || isBlockNoteEmbed(line.text)) &&
         !isInExcludedMarkdown(state, line.from + line.text.indexOf('!'))) {
       ranges.push(Decoration.replace({
         block: true,
@@ -453,7 +448,7 @@ function blockRanges(state) {
 export const livePreviewBlockField = StateField.define({
   create: blockRanges,
   update(value, tr) {
-    if (!tr.docChanged && !tr.selection &&
+    if (!tr.docChanged && !tr.selection && !tr.effects.some((effect) => effect.is(setDrawioAnchor)) &&
         tr.startState.facet(liveEmbedContext) === tr.state.facet(liveEmbedContext) &&
         syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
     return blockRanges(tr.state);

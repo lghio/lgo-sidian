@@ -119,7 +119,7 @@ export function base64(bytes) {
   return btoa(pieces.join(''));
 }
 
-async function deflate(xml) {
+export async function deflate(xml) {
   const stream = rawStream(globalThis.CompressionStream);
   const bytes = encoder.encode(encodeURIComponent(xml));
   return base64(await transformBytes(bytes, stream, MAX_BYTES));
@@ -192,9 +192,9 @@ function payloadText(diagram) {
     .filter((node) => (node.nodeType === 3 || node.nodeType === 4) && node.data.trim());
 }
 
-export async function read(content) {
+export async function read(content, { maxBytes = MAX_BYTES } = {}) {
   if (typeof content !== 'string') throw invalid();
-  if (content.length > MAX_BYTES || size(content) > MAX_BYTES) throw limit();
+  if (content.length > maxBytes || size(content) > maxBytes) throw limit();
   if (!content.trim()) throw invalid();
   const doc = parseXml(content);
   let nodes = countTree(doc);

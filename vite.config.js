@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { drawioAssets } from './scripts/drawio-assets.mjs';
 
 // Setting EXCALIDRAW_ASSET_PATH adds a preferred origin, but 0.18.1 still
 // supplies the CDN as an unconditional secondary FontFace source. Localize
@@ -60,7 +61,7 @@ function excalidrawFonts() {
 }
 
 export default defineConfig({
-  plugins: [excalidrawFonts()],
+  plugins: [excalidrawFonts(), drawioAssets()],
   optimizeDeps: {
     esbuildOptions: { plugins: [{
       name: 'lgo-local-excalidraw-fonts',
