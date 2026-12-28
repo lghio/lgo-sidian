@@ -3,6 +3,7 @@ pub mod bookmarks;
 pub mod diagrams;
 pub mod indexes;
 pub mod links;
+pub mod move_note;
 pub mod note;
 pub mod preferences;
 pub mod render;

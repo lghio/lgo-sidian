@@ -81,14 +81,26 @@ export async function createNote(folder, title, expectedRoot) {
   return invoke('create_note_cmd', { folder, title, expectedRoot });
 }
 
-export async function saveNote(relativePath, content, expectedModifiedAt, expectedRoot) {
+export async function saveNote(relativePath, content, expectedModifiedAt, expectedRoot, expectedRevision) {
   if (!IS_TAURI) {
     return request('PUT', `/api/notes/${encodeRelativePath(relativePath)}`, {
       content,
       expectedModifiedAt,
+      expectedRevision,
+      expectedRoot,
     });
   }
-  return invoke('save_note_cmd', { relativePath, content, expectedModifiedAt, expectedRoot });
+  return invoke('save_note_cmd', { relativePath, content, expectedModifiedAt, expectedRoot, expectedRevision });
+}
+
+export function listFolders(expectedRoot) {
+  return IS_TAURI ? invoke('list_folders_cmd', { expectedRoot })
+    : request('GET', `/api/vault/folders?${new URLSearchParams({ expectedRoot })}`, undefined, { cache: 'no-store' });
+}
+
+export function moveNote(move, expectedRoot) {
+  return IS_TAURI ? invoke('move_note_cmd', { request: move, expectedRoot })
+    : request('POST', `/api/vault/move-note?${new URLSearchParams({ expectedRoot })}`, move);
 }
 
 export async function deleteNote(relativePath, expectedRoot) {

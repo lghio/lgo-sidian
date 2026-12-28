@@ -76,8 +76,10 @@ En Compose local, sans aucun token et avec `LGO_SIDIAN_REQUIRE_AUTH=false`, les 
 | `GET /api/notes` | `list_notes_cmd` | Liste des `.md` du vault |
 | `GET /api/notes/{*path}` | `read_note_cmd` | Lecture d'une note |
 | `POST /api/notes` | `create_note_cmd` | Création (`{ title, folder? }`) |
-| `PUT /api/notes/{*path}` | `save_note_cmd` | Écriture atomique (`{ content, expectedModifiedAt? }`) |
+| `PUT /api/notes/{*path}` | `save_note_cmd` | Écriture atomique (`{ content, expectedModifiedAt?, expectedRevision?, expectedRoot? }`) |
 | `DELETE /api/notes/{*path}` | `delete_note_cmd` | Suppression vers la Corbeille / corbeille du système |
+| `GET /api/vault/folders?expectedRoot=…` | `list_folders_cmd` | `string[]` de dossiers publics physiques, dossiers vides inclus et `""` pour la racine |
+| `POST /api/vault/move-note?expectedRoot=…` | `move_note_cmd` | `{ relativePath, folder, expectedRevision }` → `{ note, bookmarks }` ; `409` si conflit, destination occupée ou vault différent |
 | `GET /api/diagrams` | `list_diagrams_cmd` | `[{ relativePath }]` pour les fichiers `.excalidraw` et `.drawio` |
 | `POST /api/diagrams` | `create_diagram_cmd` | `{ relativePath, content }` → `201 { relativePath, content, revision }` ; aucun écrasement |
 | `GET /api/diagrams/{*path}` | `read_diagram_cmd` | `{ relativePath, content, revision }` |
@@ -94,6 +96,8 @@ En Compose local, sans aucun token et avec `LGO_SIDIAN_REQUIRE_AUTH=false`, les 
 | `POST /api/bookmarks/toggle` | `toggle_bookmark_cmd` | Bascule un favori (`{ relativePath }`) et retourne `{ bookmarks }` ; `404` si la note n’existe pas |
 
 Les nouvelles routes V2 sont disponibles dans le code local, pas dans la release v0.2.4. Aucune nouvelle variable Compose n'est requise. Pour le long-poll, réutiliser le `cursor` côté client et relister si `resync` vaut `true`. Ne pas mettre `/api/vault/events` en cache ; la même politique Bearer que pour les notes s'applique. Les notifications dépendent du système de fichiers : lorsqu'un montage ne propage pas un événement natif, le parcours périodique n'observe que les changements de métadonnées.
+
+Pour déplacer une note, utiliser `rootPath` de `GET /api/notes` comme `expectedRoot` et `revision` de la dernière lecture/sauvegarde comme `expectedRevision`. Les deux routes du vault suivent le même middleware Bearer. Si un montage Linux, notamment un dossier Windows monté par Docker Desktop, refuse `renameat2(RENAME_NOREPLACE)`, le serveur crée un lien physique sans écraser de fichier puis envoie l’ancien chemin à la corbeille du conteneur. Si cette dernière étape échoue, `MOVE_PARTIAL` signale que la destination existe et que les deux chemins doivent être vérifiés. Pas de déplacement entre systèmes de fichiers. `bookmarks: null` indique une migration de favori indisponible après déplacement effectif.
 
 Les diagrammes utilisent la même authentification Bearer. Leur contenu natif est limité à **2 Mio UTF-8** ; seul `/api/diagrams` et ses sous-chemins acceptent un corps JSON jusqu’à `13m` dans nginx (pour l’échappement JSON). Un proxy supplémentaire avec une limite plus basse doit l’ajuster **uniquement** sur cette route si nécessaire. Servir `/excalidraw-assets/` et `/drawio/v33.0.9/` sur la même origine. Ne pas appliquer `X-Frame-Options: DENY` à la seule page `frame.html` de l’éditeur : nginx l’autorise uniquement dans une iframe de même origine. Aucun CORS, service draw.io ou Internet au runtime ; un build sans cache a besoin de l’archive upstream, vérifiée par SHA-256. Les licences sont copiées avec le runtime.
 

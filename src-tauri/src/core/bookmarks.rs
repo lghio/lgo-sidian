@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::note::{delete_note, is_safe_relative, replace_file, resolve_note_path};
+use super::vault::is_link;
 
 pub const BOOKMARKS_DIR: &str = ".lgo-sidian";
 pub const BOOKMARKS_FILE: &str = "bookmarks.json";
@@ -118,6 +119,36 @@ pub fn remove_bookmark(root: &Path, relative_path: &str) -> Result<Vec<String>, 
     }
     save_bookmarks(root, &next)?;
     Ok(next)
+}
+
+pub(crate) fn relocate_bookmark(
+    root: &Path,
+    source: &str,
+    target: &str,
+) -> Result<Vec<String>, String> {
+    let path = bookmarks_path(root);
+    for candidate in [
+        root.join(BOOKMARKS_DIR),
+        path.clone(),
+        path.with_extension("tmp"),
+    ] {
+        match fs::symlink_metadata(candidate) {
+            Ok(meta) if is_link(&meta) => return Err("Lien dans les favoris refusé.".into()),
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let mut list = load_bookmarks(root)?;
+    if let Some(position) = list
+        .iter()
+        .position(|path| path.eq_ignore_ascii_case(source))
+    {
+        list[position] = target.into();
+        list = normalize_path_list(list);
+        save_bookmarks(root, &list)?;
+    }
+    Ok(list)
 }
 
 /// Suppression métier complète : envoie la note à la Corbeille puis la retire

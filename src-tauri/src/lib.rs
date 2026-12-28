@@ -21,7 +21,8 @@ mod desktop {
     };
     use crate::core::indexes::VaultIndexes;
     use crate::core::links::{backlinks, Backlink};
-    use crate::core::note::{create_note, read_note, save_note};
+    use crate::core::move_note::{move_note, MoveRequest, MovedNote};
+    use crate::core::note::{create_note, read_note, save_note_revised};
     use crate::core::preferences::{
         load_preferences as load_preferences_file, save_preferences as save_preferences_file,
         Preferences,
@@ -30,7 +31,9 @@ mod desktop {
     use crate::core::search::{ReindexStatus, SearchIndex, SearchResponse};
     use crate::core::tasks::{query_tasks, today_local, TaskQueryResult};
     use crate::core::types::{AppInfo, BookmarkList, NoteContent, NoteMeta, VaultInfo};
-    use crate::core::vault::{default_vault_path, display_path, list_notes, validate_root};
+    use crate::core::vault::{
+        default_vault_path, display_path, list_folders, list_notes, validate_root,
+    };
     use crate::core::watch::VaultWatcher;
     use crate::core::{AppState, VaultSession};
 
@@ -252,18 +255,40 @@ mod desktop {
         relative_path: String,
         content: String,
         expected_modified_at: Option<String>,
+        expected_revision: Option<String>,
         expected_root: Option<String>,
         state: State<'_, Arc<AppState>>,
     ) -> Result<NoteContent, String> {
         vault_operation(&state, expected_root, move |root, indexes| {
-            let note = save_note(
+            let note = save_note_revised(
                 root,
                 &relative_path,
                 &content,
                 expected_modified_at.as_deref(),
+                expected_revision.as_deref(),
             )?;
             indexes.record_write(root, &note);
             Ok(note)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn list_folders_cmd(
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<Vec<String>, String> {
+        vault_read(&state, Some(expected_root), list_folders).await
+    }
+
+    #[tauri::command]
+    async fn move_note_cmd(
+        request: MoveRequest,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<MovedNote, String> {
+        vault_operation(&state, Some(expected_root), move |root, indexes| {
+            move_note(root, indexes, request)
         })
         .await
     }
@@ -438,6 +463,8 @@ mod desktop {
                 read_note_cmd,
                 create_note_cmd,
                 save_note_cmd,
+                list_folders_cmd,
+                move_note_cmd,
                 delete_note_cmd,
                 list_diagrams_cmd,
                 read_diagram_cmd,

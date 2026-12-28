@@ -140,7 +140,7 @@ test('Tauri saveNote sends the expected vault root with the save contract', asyn
 
   const transport = await import(`../src/js/transport.js?tauri=${Date.now()}`);
   assert.equal(transport.IS_TAURI, true);
-  await transport.saveNote('A.md', '# A', 'old', 'C:/Vault');
+  await transport.saveNote('A.md', '# A', 'old', 'C:/Vault', 'old-revision');
   assert.deepEqual(calls, [{
     cmd: 'save_note_cmd',
     args: {
@@ -148,8 +148,49 @@ test('Tauri saveNote sends the expected vault root with the save contract', asyn
       content: '# A',
       expectedModifiedAt: 'old',
       expectedRoot: 'C:/Vault',
+      expectedRevision: 'old-revision',
     },
   }]);
+});
+
+test('move and folder listing use the authenticated HTTP contract and guarded Tauri commands', async (t) => {
+  const root = 'C:/Vault FR & EN';
+  const body = { relativePath: 'Notes/L’été.md', folder: '', expectedRevision: 'snapshot' };
+  const folders = ['', 'Notes', 'Vide'];
+  const moved = { note: { relativePath: 'L’été.md' }, bookmarks: [] };
+  const fetchCalls = [];
+  runtime(t, {}, async (path, options) => {
+    fetchCalls.push({ path, options });
+    return { ok: true, status: 200, json: async () => options.method === 'GET' ? folders : moved };
+  });
+  const web = await import('../src/js/transport.js?move-web');
+  web.setWebToken('test-token');
+  assert.deepEqual(await web.listFolders(root), folders);
+  assert.deepEqual(await web.moveNote(body, root), moved);
+  const query = `?${new URLSearchParams({ expectedRoot: root })}`;
+  assert.deepEqual(fetchCalls.map(({ path, options }) => [path, options.method, options.headers.Authorization]), [
+    [`/api/vault/folders${query}`, 'GET', 'Bearer test-token'],
+    [`/api/vault/move-note${query}`, 'POST', 'Bearer test-token'],
+  ]);
+  assert.equal(fetchCalls[0].options.cache, 'no-store');
+  assert.deepEqual(JSON.parse(fetchCalls[1].options.body), body);
+  await web.saveNote(body.relativePath, '# draft', 'stamp', root, body.expectedRevision);
+  assert.deepEqual(JSON.parse(fetchCalls[2].options.body), {
+    content: '# draft', expectedModifiedAt: 'stamp', expectedRoot: root, expectedRevision: 'snapshot',
+  });
+
+  const invokes = [];
+  window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+    invokes.push([cmd, args]);
+    return cmd === 'list_folders_cmd' ? folders : moved;
+  } };
+  const desktop = await import('../src/js/transport.js?move-tauri');
+  assert.deepEqual(await desktop.listFolders(root), folders);
+  assert.deepEqual(await desktop.moveNote(body, root), moved);
+  assert.deepEqual(invokes, [
+    ['list_folders_cmd', { expectedRoot: root }],
+    ['move_note_cmd', { request: body, expectedRoot: root }],
+  ]);
 });
 
 test('Tauri queryTasks invokes query_tasks_cmd with the vault root', async (t) => {

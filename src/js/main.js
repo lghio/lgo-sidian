@@ -6,6 +6,7 @@ import {
   renderMarkdown, saveNote, savePreferences, searchNotes, reindexVault,
   listBookmarks, toggleBookmark, queryTasks, getBacklinks, subscribeVaultEvents,
   setMenuState, subscribeMenuActions, quitApp,
+  listFolders, moveNote,
 } from './transport.js';
 import {
   normalizeBookmarkList, isBookmarked, bookmarkedNotes,
@@ -32,15 +33,17 @@ import {
   hydrateDiagramPreviews, hydrateExcalidrawMarkdownPreviews,
 } from './diagrams/previews.js';
 import { decodeDiagramLink } from './diagrams/paths.js';
+import { initMovePicker, moveNoteSafely } from './moveNote.js';
 
 const $ = (id) => document.getElementById(id);
 
 const state = {
   notes: [],
-  current: null, // { relativePath, content, modifiedAt }
+  current: null, // { relativePath, content, modifiedAt, revision }
   dirty: false,
   vaultTransition: false,
   quitting: false,
+  moving: false,
   noteMissing: false,
   vaultEpoch: 0,
   rootPath: '',
@@ -72,10 +75,12 @@ let listToken = 0;
 let previewToken = 0;
 let pendingSelection;
 let pendingSave;
+let pendingCrud = 0;
+let bookmarkToken = 0;
 let statusKey = 'noNote';
 let statusClass = '';
 const syncMenu = createMenuStateSync(setMenuState);
-const isLocked = () => state.vaultTransition || state.quitting;
+const isLocked = () => state.vaultTransition || state.quitting || state.moving;
 
 function syncPreviewScroll() {
   if (state.mode !== 'split' || syncingScroll || !state.current) return;
@@ -151,7 +156,8 @@ const TREE_OPEN_KEY = 'vaultTreeOpen';
 const treeOpenFolders = new Set(parseStoredStringArray(localStorage.getItem(TREE_OPEN_KEY)));
 
 function persistTreeState() {
-  localStorage.setItem(TREE_OPEN_KEY, JSON.stringify([...treeOpenFolders]));
+  try { localStorage.setItem(TREE_OPEN_KEY, JSON.stringify([...treeOpenFolders])); }
+  catch { /* The tree stays expanded in memory when storage is unavailable. */ }
 }
 
 // Construit un arbre { name, path, folders[], notes[] } à partir des chemins relatifs.
@@ -275,11 +281,14 @@ function renderTreeItem(note) {
 }
 
 async function toggleBookmarkNote(relativePath) {
+  if (isLocked()) return;
+  const token = ++bookmarkToken;
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
   try {
     const next = await toggleBookmark(relativePath, rootPath);
-    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    if (token !== bookmarkToken || epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    ++bookmarkToken;
     state.bookmarks = normalizeBookmarkList(next);
     renderNoteList();
   } catch (error) {
@@ -288,11 +297,12 @@ async function toggleBookmarkNote(relativePath) {
 }
 
 async function loadBookmarksForVault() {
+  const token = bookmarkToken;
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
   try {
     const list = await listBookmarks(rootPath);
-    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    if (token !== bookmarkToken || epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
     state.bookmarks = normalizeBookmarkList(list);
     renderNoteList();
   } catch {
@@ -308,6 +318,7 @@ function renderNoteList() {
   else if (state.view === 'bookmarks') renderBookmarkList(visible);
   else renderTreeList(visible, filterActive);
   $('deleteNoteBtn').disabled = isLocked() || !state.current || state.noteMissing;
+  $('moveNoteBtn').disabled = !canMoveNote();
   $('newNoteBtn').disabled = isLocked() || !state.rootPath;
   switcher?.refresh();
 }
@@ -436,6 +447,7 @@ function markCurrentMissing() {
   state.noteMissing = true;
   showUnsaved();
   $('deleteNoteBtn').disabled = true;
+  $('moveNoteBtn').disabled = true;
 }
 
 function refreshBacklinks() {
@@ -527,10 +539,11 @@ async function writeCurrent(manual) {
   const target = { ...state.current };
   setStatus('saving');
   try {
-    const saved = await saveNote(target.relativePath, target.content, target.modifiedAt, rootPath);
+    const saved = await saveNote(target.relativePath, target.content, target.modifiedAt, rootPath, target.revision);
     if (epoch !== state.vaultEpoch || rootPath !== state.rootPath || current !== state.current) return false;
     if (current.relativePath !== saved.relativePath) return false;
     state.current.modifiedAt = saved.modifiedAt;
+    state.current.revision = saved.revision;
     if (state.current.content === saved.content) state.dirty = false;
     // Mise à jour locale des métadonnées : le re-listing complet du vault
     // (GET /api/notes, ~1,7 s pour 1184 fichiers) est trop coûteux à chaque sauvegarde.
@@ -596,7 +609,7 @@ function stopWatchingVault() {
 
 function watchVault() {
   stopWatchingVault();
-  if (!state.rootPath || state.vaultTransition) return;
+  if (!state.rootPath || state.vaultTransition || state.moving) return;
   const controller = new AbortController();
   const { signal } = controller;
   watcher = controller;
@@ -613,11 +626,16 @@ function watchVault() {
       const revision = editRevision;
       const base = current?.modifiedAt;
       const wasDirty = state.dirty;
+      const previousPaths = state.notes;
       const listed = await refreshList(sameVault);
       if (!sameVault()) return;
       if (!listed) {
         receive({ resync: true });
         return;
+      }
+      if (resync || previousPaths.length !== state.notes.length ||
+        previousPaths.some((note, i) => note.relativePath !== state.notes[i].relativePath)) {
+        void loadBookmarksForVault();
       }
       const isCurrent = () => sameVault() && token === selectToken && current === state.current;
       const canReload = () => !isLocked() && !wasDirty && !state.dirty &&
@@ -628,6 +646,7 @@ function watchVault() {
         if (meta && state.noteMissing) {
           state.noteMissing = false;
           $('deleteNoteBtn').disabled = isLocked();
+          $('moveNoteBtn').disabled = !canMoveNote();
           if (state.dirty) showUnsaved();
         }
         await reconcileWatchedNote({
@@ -814,6 +833,65 @@ function openWikiLink(link) {
 
 const hasModal = () => Boolean(document.querySelector('dialog[open]'));
 
+function canMoveNote() {
+  return !isLocked() && !pendingCrud && !state.noteMissing && /\.md$/i.test(state.current?.relativePath || '');
+}
+
+function beginMoveNote() {
+  if (!canMoveNote() || inlineDrawio?.redirectToSession()) return null;
+  const { current, vaultEpoch, rootPath } = state;
+  selectToken += 1; // Invalidate a read/navigation that started before the modal.
+  stopWatchingVault();
+  state.moving = true;
+  updateInputLock();
+  const slash = current.relativePath.lastIndexOf('/');
+  return { current, vaultEpoch, rootPath, sourceFolder: slash < 0 ? '' : current.relativePath.slice(0, slash) };
+}
+
+function endMoveNote() {
+  state.moving = false;
+  updateInputLock();
+  watchVault(); // Resync any events that arrived while the move owned the note.
+  refreshDerivedViews();
+  if (state.dirty && !state.noteMissing) scheduleSave();
+}
+
+async function commitMoveNote({ current, vaultEpoch, rootPath }, folder) {
+  const isCurrent = () => state.moving && !state.noteMissing && current === state.current &&
+    vaultEpoch === state.vaultEpoch && rootPath === state.rootPath && !inlineDrawio?.active;
+  const { message, moved } = await moveNoteSafely({
+    current, folder, isCurrent, isDirty: () => state.dirty,
+    save: () => saveCurrent(true, true),
+    move: (request) => moveNote(request, rootPath),
+  });
+  if (!moved) return { message };
+  if (!isCurrent()) return { message: 'moveConflict' };
+
+  const { note, bookmarks } = moved;
+  const { relativePath, modifiedAt } = note;
+  const oldPath = current.relativePath;
+  // Keep CodeMirror's selection, viewport and undo history. Any late editor
+  // transaction stays dirty on the new path, using the moved file as its base.
+  state.current = state.dirty ? { ...note, content: current.content } : note;
+  state.noteMissing = false;
+  ++selectToken;
+  ++listToken;
+  ++bookmarkToken;
+  if (bookmarks) state.bookmarks = normalizeBookmarkList(bookmarks);
+  state.notes = state.notes.filter((meta) => meta.relativePath !== oldPath && meta.relativePath !== relativePath);
+  state.notes.push({
+    relativePath, name: relativePath.split('/').at(-1).slice(0, -3), modifiedAt,
+    sizeBytes: new TextEncoder().encode(note.content).length,
+  });
+  state.notes.sort((a, b) => a.relativePath.toLowerCase().localeCompare(b.relativePath.toLowerCase()));
+  $('noteTitle').textContent = relativePath;
+  if (state.dirty) showUnsaved();
+  else setStatus('saved');
+  refreshLiveEmbeds();
+  schedulePreview();
+  return { notice: bookmarks ? 'moveDone' : 'moveBookmarkWarning' };
+}
+
 function showNewNoteDialog() {
   if (isLocked() || !state.rootPath || hasModal() || inlineDrawio?.redirectToSession()) return;
   const dialog = $('newNoteDialog');
@@ -919,6 +997,14 @@ async function init() {
     getCommands: () => isLocked() ? [] : actions.filter((action) => !action.available || action.available()),
     onChoose: (item) => item.path ? selectNote(item.path) : runAction(item.command),
   });
+  const movePicker = initMovePicker({
+    dialog: $('moveDialog'), input: $('moveInput'), list: $('moveFolders'), status: $('moveStatus'),
+    source: $('moveSource'), closeButton: $('moveCloseBtn'), submitButton: $('moveSubmitBtn'),
+    begin: beginMoveNote, end: endMoveNote, getFolders: listFolders, onMove: commitMoveNote,
+    focusNote: () => state.mode === 'view' ? $('previewPane').focus() : editor.focus(),
+    notify: showToast,
+  });
+  $('moveNoteBtn').addEventListener('click', movePicker.open);
   let menuLifetime;
   function listenToMenu() {
     if (!IS_TAURI) return;
@@ -938,7 +1024,7 @@ async function init() {
   if (IS_TAURI) {
     updaterController = createUpdaterController({
       isTauri: IS_TAURI,
-      isDirty: () => state.dirty || inlineDrawio.active,
+      isDirty: () => state.dirty || state.moving || inlineDrawio.active,
       saveCurrent: () => inlineDrawio.active ? false : saveCurrent(true),
       t,
     });
@@ -966,7 +1052,7 @@ async function init() {
       } catch {
         // Une sauvegarde interrompue interdit tout changement d'identité.
       }
-      if (!saved || state.dirty || inlineDrawio.active) {
+      if (!saved || state.dirty || isLocked() || inlineDrawio.active) {
         input.value = previous;
         input.disabled = false;
         return;
@@ -1032,6 +1118,8 @@ async function init() {
     if (!title || isLocked()) return;
     const epoch = state.vaultEpoch;
     const rootPath = state.rootPath;
+    pendingCrud += 1;
+    $('moveNoteBtn').disabled = true;
     try {
       const created = await createNote(null, title, rootPath);
       if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
@@ -1041,6 +1129,9 @@ async function init() {
       if (!isLocked()) await selectNote(created.relativePath);
     } catch (err) {
       showToast(String(err));
+    } finally {
+      pendingCrud -= 1;
+      $('moveNoteBtn').disabled = !canMoveNote();
     }
   });
   $('deleteNoteBtn').addEventListener('click', () => {
@@ -1061,6 +1152,8 @@ async function init() {
     const revision = editRevision;
     const epoch = state.vaultEpoch;
     const rootPath = state.rootPath;
+    pendingCrud += 1;
+    $('moveNoteBtn').disabled = true;
     try {
       await deleteNote(rel, rootPath);
       if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
@@ -1076,6 +1169,9 @@ async function init() {
       showToast(t('deleted'));
     } catch (err) {
       showToast(String(err));
+    } finally {
+      pendingCrud -= 1;
+      $('moveNoteBtn').disabled = !canMoveNote();
     }
   });
   $('previewPane').addEventListener('scroll', () => {

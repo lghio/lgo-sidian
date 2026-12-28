@@ -294,6 +294,65 @@ async function assertIndexes(term, paths) {
   assert.deepEqual(tasks.data.tasks.map((task) => task.relativePath), paths, `Tasks paths for ${term}`);
 }
 
+test('HTTP move: authenticated physical folders, revision, no overwrite and derived state', { skip }, async () => {
+  const folder = 'Déplacement vide';
+  const to = `?${new URLSearchParams({ expectedRoot: fixture.rootPath })}`;
+  const listRoute = `/api/vault/folders${to}`;
+  const moveRoute = `/api/vault/move-note${to}`;
+  await mkdir(join(fixture.local, folder));
+  await mkdir(join(fixture.local, '.lgo-sidian', 'excluded'), { recursive: true });
+  assert.equal((await api('GET', listRoute, undefined, false)).status, 401);
+  const folders = await api('GET', listRoute);
+  assert.equal(folders.status, 200);
+  assert.ok(folders.data.includes('') && folders.data.includes(folder));
+  assert.ok(folders.data.every((path) => !path.startsWith('.lgo-sidian')));
+
+  const { data: created, status } = await api('POST', '/api/notes', { title: 'TNR Move Été' });
+  assert.equal(status, 201);
+  const relativePath = created.relativePath;
+  const source = `/api/notes/${encodeURIComponent(relativePath)}`;
+  const destination = `${folder}/${relativePath}`;
+  const content = '# Fixture\r\n- [ ] relocfixtureomega [[Source]]\r\n';
+  assert.equal((await api('PUT', source, {
+    content, expectedRevision: created.revision, expectedRoot: 'wrong',
+  })).status, 409);
+  const saved = await api('PUT', source, {
+    content, expectedModifiedAt: created.modifiedAt, expectedRevision: created.revision, expectedRoot: fixture.rootPath,
+  });
+  assert.equal(saved.status, 200);
+  await assertIndexes('relocfixtureomega', [relativePath]);
+  assert.equal((await api('POST', '/api/bookmarks/toggle', { relativePath })).status, 200);
+  const body = { relativePath, folder, expectedRevision: saved.data.revision };
+  assert.equal((await api('POST', moveRoute, body, false)).status, 401);
+  assert.equal((await api('POST', '/api/vault/move-note?expectedRoot=wrong', body)).status, 409);
+  assert.equal((await api('POST', moveRoute, { ...body, expectedRevision: created.revision })).status, 409);
+  assert.equal((await api('POST', moveRoute, { ...body, folder: '' })).status, 400);
+  assert.equal((await api('POST', moveRoute, { ...body, folder: '../' })).status, 400);
+
+  const targetFile = join(fixture.local, destination);
+  const cursor = (await eventPage()).cursor;
+  await writeFile(targetFile, 'existing target', { flag: 'wx' });
+  const conflict = await api('POST', moveRoute, body);
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.data.error, /^MOVE_EXISTS:/);
+  assert.equal(await readFile(targetFile, 'utf8'), 'existing target');
+  assert.equal((await api('GET', source)).data.content, content);
+  await unlink(targetFile);
+  const moved = await api('POST', moveRoute, body);
+  assert.equal(moved.status, 200);
+  assert.deepEqual(moved.data.note, { ...saved.data, relativePath: destination });
+  assert.ok(moved.data.bookmarks.includes(destination) && !moved.data.bookmarks.includes(relativePath));
+  const bookmarks = await api('GET', '/api/bookmarks');
+  assert.deepEqual(bookmarks.data.bookmarks, moved.data.bookmarks);
+  assert.equal(await readFile(targetFile, 'utf8'), content);
+  assert.equal((await api('GET', source)).status, 404);
+  await assertNote(destination, content);
+  await assertIndexes('relocfixtureomega', [destination]);
+  await waitForEvent(cursor, 'create', destination);
+  assert.equal((await api('POST', '/api/bookmarks/toggle', { relativePath: destination })).status, 200);
+  await unlink(targetFile);
+});
+
 async function assertNote(relative, content) {
   const [listed, read] = await Promise.all([
     api('GET', '/api/notes'),

@@ -64,5 +64,5 @@ export async function reconcileWatchedNote({
   if (!affected || !canReload()) return;
   const disk = await readNote(note.relativePath);
   if (!isCurrent() || !canReload() || disk.relativePath !== note.relativePath) return;
-  if (disk.content !== note.content || disk.modifiedAt !== note.modifiedAt) onReload(disk);
+  if (disk.content !== note.content || disk.modifiedAt !== note.modifiedAt || disk.revision !== note.revision) onReload(disk);
 }

@@ -117,7 +117,7 @@ pub(crate) fn is_public_note_name(name: &str) -> bool {
     name.len() > 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".md")
 }
 
-fn is_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -186,13 +186,13 @@ pub(crate) fn public_note_path(
     Ok(Some(canonical_file))
 }
 
-/// Liste récursivement les fichiers `.md` d'un vault, triés par chemin relatif.
-pub fn list_notes(root: &Path) -> Result<Vec<NoteMeta>, String> {
+fn public_entries(
+    root: &Path,
+) -> Result<impl Iterator<Item = walkdir::Result<walkdir::DirEntry>>, String> {
     if !fs::symlink_metadata(root).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
         return Err("Aucun vault ouvert.".into());
     }
-    let mut notes = Vec::new();
-    for entry in WalkDir::new(root)
+    Ok(WalkDir::new(root)
         .follow_links(false)
         .follow_root_links(false)
         .into_iter()
@@ -201,8 +201,58 @@ pub fn list_notes(root: &Path) -> Result<Vec<NoteMeta>, String> {
                 || (e.file_name().to_str().is_some_and(is_public_component)
                     && !e.file_type().is_symlink()
                     && (!cfg!(windows) || e.metadata().map_or(true, |meta| !is_link(&meta))))
-        })
-    {
+        }))
+}
+
+/// Physical public folders, including empty folders. The root is `""`.
+pub fn list_folders(root: &Path) -> Result<Vec<String>, String> {
+    let mut folders = Vec::new();
+    for entry in public_entries(root)? {
+        let entry = entry.map_err(|e| format!("Erreur de parcours du vault : {e}"))?;
+        if entry.file_type().is_dir() {
+            let relative = entry.path().strip_prefix(root).map_err(|e| e.to_string())?;
+            folders.push(display_path(relative));
+        }
+    }
+    folders.sort_by_cached_key(|path| (path.to_lowercase(), path.clone()));
+    Ok(folders)
+}
+
+/// Validate spelling and each existing component before returning the physical directory.
+pub(crate) fn public_folder_path(root: &Path, folder: &str) -> Result<PathBuf, String> {
+    let folder = folder.replace('\\', "/");
+    let folder = folder.strip_prefix("./").unwrap_or(&folder);
+    let mut path = root.to_path_buf();
+    if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
+        return Err("MOVE_FOLDER: Vault inaccessible.".into());
+    }
+    if !folder.is_empty() {
+        for component in folder.split('/') {
+            if !is_public_component(component) {
+                return Err("MOVE_FOLDER: Chemin de dossier invalide.".into());
+            }
+            path.push(component);
+            if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
+                return Err("MOVE_FOLDER: Dossier absent ou non autorisé.".into());
+            }
+        }
+    }
+    let root = fs::canonicalize(root).map_err(|_| "MOVE_FOLDER: Vault inaccessible.")?;
+    let path = fs::canonicalize(path).map_err(|_| "MOVE_FOLDER: Dossier inaccessible.")?;
+    let actual = display_path(
+        path.strip_prefix(root)
+            .map_err(|_| "MOVE_FOLDER: Dossier hors vault.")?,
+    );
+    if actual != folder && (!cfg!(windows) || actual.to_lowercase() != folder.to_lowercase()) {
+        return Err("MOVE_FOLDER: Alias de dossier non autorisé.".into());
+    }
+    Ok(path)
+}
+
+/// Liste récursivement les fichiers `.md` d'un vault, triés par chemin relatif.
+pub fn list_notes(root: &Path) -> Result<Vec<NoteMeta>, String> {
+    let mut notes = Vec::new();
+    for entry in public_entries(root)? {
         let entry = entry.map_err(|e| format!("Erreur de parcours du vault : {}", e))?;
         if !entry.file_type().is_file() {
             continue;

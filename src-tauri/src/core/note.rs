@@ -1,6 +1,10 @@
 use chrono::{DateTime, SecondsFormat, Utc};
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::{fs, io::Read};
+use std::time::SystemTime;
 
 use super::types::NoteContent;
 use super::vault::{canonicalize_target, display_path, public_note_path};
@@ -60,24 +64,35 @@ pub fn resolve_note_path(root: &Path, relative_path: &str) -> Result<PathBuf, St
     Ok(dunce::simplified(&final_path).to_owned())
 }
 
-/// Écriture atomique : `<name>.tmp.md` puis remplacement de la cible.
-fn atomic_write(target: &Path, content: &str) -> Result<(), String> {
-    let tmp_name = format!(
-        "{}.tmp.md",
-        target
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("note")
-    );
-    let tmp = target.with_file_name(tmp_name);
-    fs::write(&tmp, content).map_err(|e| format!("Écriture temporaire impossible : {}", e))?;
-    match replace_file(&tmp, target) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Err(e)
-        }
+/// Stage a unique `.tmp.md` next to the note before replacing it atomically.
+fn atomic_write(
+    target: &Path,
+    content: &str,
+    check_revision: impl FnOnce() -> Result<(), String>,
+) -> Result<SystemTime, String> {
+    let parent = target.parent().ok_or("Dossier de note invalide.")?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".lgo-note-").suffix(".tmp.md");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Keep the previous umask-based permissions for shared vaults.
+        builder.permissions(fs::Permissions::from_mode(0o666));
     }
+    let mut file = builder
+        .tempfile_in(parent)
+        .map_err(|e| format!("Création temporaire impossible : {e}"))?;
+    file.write_all(content.as_bytes())
+        .map_err(|e| format!("Écriture temporaire impossible : {e}"))?;
+    // Close the handle before reading mtime: Windows finalizes it on close.
+    let tmp = file.into_temp_path();
+    let modified = fs::metadata(&tmp)
+        .and_then(|meta| meta.modified())
+        .map_err(|e| format!("Date de modification temporaire indisponible : {e}"))?;
+    check_revision()?;
+    tmp.persist(target)
+        .map_err(|e| format!("Remplacement atomique impossible : {}", e.error))?;
+    Ok(modified)
 }
 
 #[cfg(windows)]
@@ -106,12 +121,60 @@ pub fn read_note(root: &Path, relative_path: &str) -> Result<NoteContent, String
     if !path.is_file() {
         return Err("Note introuvable.".into());
     }
-    let content = fs::read_to_string(&path).map_err(|e| format!("Lecture impossible : {}", e))?;
-    Ok(NoteContent {
-        relative_path: relative_path.replace('\\', "/"),
+    read_snapshot(&path, &relative_path.replace('\\', "/"), None)
+        .map_err(|e| format!("Lecture impossible : {e}"))
+}
+
+fn note_content(relative_path: String, content: String, modified: SystemTime) -> NoteContent {
+    let mut digest = Sha256::new();
+    let stamp: DateTime<Utc> = modified.into();
+    digest.update(stamp.to_rfc3339_opts(SecondsFormat::Nanos, true));
+    digest.update(content.as_bytes());
+    let mut revision = String::with_capacity(64);
+    for byte in digest.finalize() {
+        let _ = write!(revision, "{byte:02x}");
+    }
+    NoteContent {
+        relative_path,
         content,
-        modified_at: modified_at(&path)?,
-    })
+        modified_at: format_modified_at(modified),
+        revision,
+    }
+}
+
+pub(crate) fn read_snapshot(
+    path: &Path,
+    relative: &str,
+    max_bytes: Option<usize>,
+) -> Result<NoteContent, &'static str> {
+    let file = fs::File::open(path).map_err(|_| "note_unreadable")?;
+    let before = file.metadata().map_err(|_| "note_unreadable")?;
+    if !before.is_file() {
+        return Err("note_unreadable");
+    }
+    if max_bytes.is_some_and(|max| before.len() > max as u64) {
+        return Err("note_limit");
+    }
+    let modified = before.modified().map_err(|_| "note_unreadable")?;
+    let mut bytes = Vec::new();
+    (&file)
+        .take(max_bytes.map_or(u64::MAX, |max| (max as u64).saturating_add(1)))
+        .read_to_end(&mut bytes)
+        .map_err(|_| "note_unreadable")?;
+    if max_bytes.is_some_and(|max| bytes.len() > max) {
+        return Err("note_limit");
+    }
+    let after = file.metadata().map_err(|_| "note_unreadable")?;
+    if modified != after.modified().map_err(|_| "note_unreadable")?
+        || bytes.len() as u64 != after.len()
+    {
+        return Err("note_changed");
+    }
+    Ok(note_content(
+        relative.to_owned(),
+        String::from_utf8(bytes).map_err(|_| "note_encoding")?,
+        modified,
+    ))
 }
 
 /// Read only public notes, with an allocation limit even if a file grows while read.
@@ -123,26 +186,7 @@ pub(crate) fn read_public_note(
     let Some(path) = public_note_path(root, relative)? else {
         return Ok(None);
     };
-    let file = fs::File::open(path).map_err(|_| "note_unreadable")?;
-    let meta = file.metadata().map_err(|_| "note_unreadable")?;
-    if !meta.is_file() {
-        return Err("note_unreadable");
-    }
-    if meta.len() > max_bytes as u64 {
-        return Err("note_limit");
-    }
-    let mut bytes = Vec::new();
-    file.take(max_bytes as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "note_unreadable")?;
-    if bytes.len() > max_bytes {
-        return Err("note_limit");
-    }
-    Ok(Some(NoteContent {
-        relative_path: relative.to_owned(),
-        content: String::from_utf8(bytes).map_err(|_| "note_encoding")?,
-        modified_at: format_modified_at(meta.modified().map_err(|_| "note_unreadable")?),
-    }))
+    read_snapshot(&path, relative, Some(max_bytes)).map(Some)
 }
 
 pub fn save_note(
@@ -151,10 +195,28 @@ pub fn save_note(
     content: &str,
     expected_modified_at: Option<&str>,
 ) -> Result<NoteContent, String> {
+    save_note_revised(root, relative_path, content, expected_modified_at, None)
+}
+
+pub fn save_note_revised(
+    root: &Path,
+    relative_path: &str,
+    content: &str,
+    expected_modified_at: Option<&str>,
+    expected_revision: Option<&str>,
+) -> Result<NoteContent, String> {
+    const CONFLICT: &str = "CONFLICT: La note a changé depuis son ouverture.";
     if content.len() > MAX_NOTE_BYTES {
         return Err("Note trop volumineuse (limite : 10 Mo).".into());
     }
-    let path = resolve_note_path(root, relative_path)?;
+    let path = if expected_revision.is_some() {
+        public_note_path(root, relative_path)
+            .ok()
+            .flatten()
+            .ok_or(CONFLICT)?
+    } else {
+        resolve_note_path(root, relative_path)?
+    };
     if let Some(expected) = expected_modified_at {
         let current = if path.exists() {
             Some(modified_at(&path)?)
@@ -165,12 +227,23 @@ pub fn save_note(
             return Err("CONFLICT: La note a été modifiée en dehors de LGO Sidian. Rechargez-la avant d'enregistrer.".into());
         }
     }
-    atomic_write(&path, content)?;
-    Ok(NoteContent {
-        relative_path: relative_path.replace('\\', "/"),
-        content: content.to_string(),
-        modified_at: modified_at(&path)?,
-    })
+    let modified = atomic_write(&path, content, || {
+        if let Some(revision) = expected_revision {
+            let disk = read_public_note(root, relative_path, MAX_NOTE_BYTES)
+                .ok()
+                .flatten()
+                .ok_or(CONFLICT)?;
+            if disk.revision != revision {
+                return Err(CONFLICT.into());
+            }
+        }
+        Ok(())
+    })?;
+    Ok(note_content(
+        relative_path.replace('\\', "/"),
+        content.to_owned(),
+        modified,
+    ))
 }
 
 fn validate_title(title: &str) -> Result<String, String> {

@@ -15,6 +15,7 @@ pub struct NoteContent {
     pub relative_path: String,
     pub content: String,
     pub modified_at: String,
+    pub revision: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

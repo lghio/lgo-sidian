@@ -20,14 +20,15 @@ use lgo_sidian_lib::core::diagrams::{
 };
 use lgo_sidian_lib::core::indexes::VaultIndexes;
 use lgo_sidian_lib::core::links::backlinks;
-use lgo_sidian_lib::core::note::{create_note, read_note, save_note};
+use lgo_sidian_lib::core::move_note::{move_note, MoveRequest};
+use lgo_sidian_lib::core::note::{create_note, read_note, save_note_revised};
 use lgo_sidian_lib::core::preferences::{
     ensure_config_dir, load_preferences, save_preferences, PreferenceIdentity, Preferences,
 };
 use lgo_sidian_lib::core::render::{render_markdown, render_note_markdown};
 use lgo_sidian_lib::core::tasks::{query_tasks, today_local};
 use lgo_sidian_lib::core::types::{AppInfo, BookmarkList, VaultInfo};
-use lgo_sidian_lib::core::vault::{display_path, list_notes, validate_root};
+use lgo_sidian_lib::core::vault::{display_path, list_folders, list_notes, validate_root};
 use lgo_sidian_lib::core::watch::{EventPage, EventStream, VaultWatcher};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -45,12 +46,12 @@ struct ServerState {
 }
 
 fn api_error(err: String) -> Response {
-    let status = if err.starts_with("CONFLICT:") {
-        StatusCode::CONFLICT
-    } else if err.contains("introuvable") {
-        StatusCode::NOT_FOUND
-    } else {
-        StatusCode::BAD_REQUEST
+    let status = match err.split_once(':').map(|(code, _)| code) {
+        Some("CONFLICT" | "MOVE_EXISTS" | "VAULT_CHANGED") => StatusCode::CONFLICT,
+        Some("MOVE_LIMIT") => StatusCode::PAYLOAD_TOO_LARGE,
+        Some("MOVE_FAILED" | "MOVE_PARTIAL") => StatusCode::INTERNAL_SERVER_ERROR,
+        _ if err.contains("introuvable") => StatusCode::NOT_FOUND,
+        _ => StatusCode::BAD_REQUEST,
     };
     (status, Json(serde_json::json!({ "error": err }))).into_response()
 }
@@ -321,10 +322,12 @@ async fn post_note(State(st): State<Arc<ServerState>>, Json(body): Json<CreateBo
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SaveBody {
     content: String,
-    #[serde(rename = "expectedModifiedAt")]
     expected_modified_at: Option<String>,
+    expected_revision: Option<String>,
+    expected_root: Option<String>,
 }
 
 async fn put_note(
@@ -333,11 +336,15 @@ async fn put_note(
     Json(body): Json<SaveBody>,
 ) -> Response {
     match indexed_mutation(st, move |indexes, root| {
-        let note = save_note(
+        if let Some(expected_root) = body.expected_root.as_deref() {
+            check_root(root, expected_root)?;
+        }
+        let note = save_note_revised(
             root,
             &relative_path,
             &body.content,
             body.expected_modified_at.as_deref(),
+            body.expected_revision.as_deref(),
         )?;
         indexes.record_write(root, &note);
         Ok(note)
@@ -345,6 +352,51 @@ async fn put_note(
     .await
     {
         Ok(note) => Json(note).into_response(),
+        Err(e) => api_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExpectedVault {
+    expected_root: String,
+}
+
+fn check_root(root: &FsPath, expected: &str) -> Result<(), String> {
+    if display_path(root) != expected {
+        return Err("VAULT_CHANGED: L'opération appartient à un autre vault.".into());
+    }
+    Ok(())
+}
+
+async fn get_folders(
+    State(st): State<Arc<ServerState>>,
+    Query(query): Query<ExpectedVault>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        check_root(&st.root, &query.expected_root)?;
+        list_folders(&st.root)
+    })
+    .await
+    {
+        Ok(Ok(folders)) => Json(folders).into_response(),
+        Ok(Err(e)) => api_error(e),
+        Err(_) => api_error("vault_unavailable".into()),
+    }
+}
+
+async fn post_move_note(
+    State(st): State<Arc<ServerState>>,
+    Query(query): Query<ExpectedVault>,
+    Json(request): Json<MoveRequest>,
+) -> Response {
+    match indexed_mutation(st, move |indexes, root| {
+        check_root(root, &query.expected_root)?;
+        move_note(root, indexes, request)
+    })
+    .await
+    {
+        Ok(moved) => Json(moved).into_response(),
         Err(e) => api_error(e),
     }
 }
@@ -655,6 +707,8 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/bookmarks/toggle", post(post_bookmark_toggle))
         .route("/api/links/backlinks", get(get_backlinks))
         .route("/api/vault/events", get(get_events))
+        .route("/api/vault/folders", get(get_folders))
+        .route("/api/vault/move-note", post(post_move_note))
         .route("/api/render", post(render))
         .route("/api/search", post(search))
         .route("/api/tasks/query", post(tasks_query))

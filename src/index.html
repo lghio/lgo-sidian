@@ -58,6 +58,8 @@
           </div>
           <ul id="noteList" class="note-list"></ul>
           <div class="sidebar-foot">
+            <button id="moveNoteBtn" class="btn" type="button" disabled aria-keyshortcuts="Control+Shift+M"
+              data-i18n-title="moveShortcut" title="Ctrl+Maj+M" data-i18n="moveTitle">Déplacer la note</button>
             <button id="deleteNoteBtn" class="btn btn-danger" type="button" data-i18n="deleteNote">Supprimer (Corbeille)</button>
           </div>
         </aside>
@@ -235,6 +237,24 @@
         placeholder="Rechercher une note ou une commande…" data-i18n-placeholder="switcherPlaceholder" />
       <p id="switcherStatus" class="hint" role="status"></p>
       <ul id="switcherList" class="search-results" role="listbox" aria-labelledby="switcherTitle"></ul>
+    </dialog>
+
+    <dialog id="moveDialog" class="dialog search-dialog switcher-dialog" aria-labelledby="moveTitle" aria-describedby="moveSource">
+      <div class="search-dialog-head">
+        <h2 id="moveTitle" data-i18n="moveTitle">Déplacer la note</h2>
+      </div>
+      <p id="moveSource" class="search-result-path"></p>
+      <input id="moveInput" class="search-input" type="text" role="combobox" aria-controls="moveFolders"
+        aria-expanded="false" aria-autocomplete="list" autocomplete="off" maxlength="200"
+        aria-label="Filtrer les dossiers" data-i18n-aria-label="moveFilter"
+        placeholder="Filtrer les dossiers" data-i18n-placeholder="moveFilter" />
+      <p id="moveStatus" class="hint" role="status"></p>
+      <ul id="moveFolders" class="search-results" role="listbox" aria-label="Dossiers de destination"
+        data-i18n-aria-label="moveDestinations"></ul>
+      <div class="dialog-actions">
+        <button id="moveCloseBtn" class="btn" type="button" data-i18n="cancel">Annuler</button>
+        <button id="moveSubmitBtn" class="btn btn-primary" type="button" data-i18n="moveConfirm">Déplacer</button>
+      </div>
     </dialog>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

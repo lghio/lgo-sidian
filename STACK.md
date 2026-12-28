@@ -40,8 +40,8 @@
 │  • Zéro dépendance Tauri : réutilisé par desktop ET serveur HTTP        │
 │  • Vault manager: open/validate root, chemins Windows, ignore rules      │
 │    (.git, .obsidian, .trash, .lgo-sidian), garde `expectedRoot`          │
-│  • Note engine: écriture atomique (<name>.tmp.md -> MoveFileExW/rename), │
-│    lecture, création sans écrasement, suppression `trash`               │
+│  • Note engine: écriture atomique (*.tmp.md -> MoveFileExW/rename),      │
+│    lecture, création, déplacement sans écrasement, suppression `trash`  │
 │  • Markdown: comrak Markdown -> HTML sûr (GFM, frontmatter retiré),      │
 │    [[wiki-links]] & ![[embeds]]                                          │
 │  • Search: SQLite FTS5 + index inversé + distance OSA (sans IA)          │
@@ -103,8 +103,9 @@
 
 ### 3.3 Data & Storage Architecture
 - **Source de vérité des notes** : fichiers `.md` du vault utilisateur. Les index SQLite FTS5 (`app_data_dir()/search-indexes/<sha256>.sqlite3` sur desktop, `LGO_SIDIAN_INDEX_DIR` ou `/app/index` sur serveur) sont des **caches dérivés** : ils peuvent être reconstruits à tout moment (`reindex_vault_cmd` / `POST /api/reindex`) sans perte de données ni modification des `.md`. Un index corrompu est mis en quarantaine puis reconstruit.
-- **Écriture atomique** : `save_note` écrit dans `<name>.tmp.md` dans le même dossier, puis remplace atomiquement la cible (`MoveFileExW` sur Windows, `rename` sur Unix) ; en cas d'échec, le temporaire est supprimé. Limite de taille : 10 Mo.
-- **Conflits de sauvegarde** : `save_note` accepte `expectedModifiedAt` ; si la date de modification réelle diffère, l'enregistrement est refusé avec `CONFLICT:` et le frontend propose de recharger ou conserver les modifications.
+- **Écriture atomique** : `save_note` écrit dans un `.lgo-note-*.tmp.md` exclusif dans le même dossier, puis remplace atomiquement la cible ; en cas d'échec, le temporaire est supprimé. Limite : 10 Mio.
+- **Conflits de sauvegarde** : `NoteContent` inclut `revision` (empreinte opaque du contenu et de la date précise). `save_note` accepte toujours `expectedModifiedAt` et, si fourni, vérifie aussi `expectedRevision` juste avant publication. Un conflit renvoie `CONFLICT:` sans remplacer la note.
+- **Déplacement** : `core/move_note.rs` valide le dossier physique existant et la révision source (Markdown UTF-8 ≤ 10 Mio) ; les dossiers publics incluent la racine `""` et les dossiers vides, pas les symlinks/points de reparse ni dossiers ignorés. Renommage de fichier sans remplacement (`MoveFileExW` sans drapeau sous Windows / `renameat2(RENAME_NOREPLACE)` sous Linux). Si le montage Linux ne prend pas ce renommage en charge, création d'un lien physique exclusif suivie de l'envoi de l'ancien chemin à la corbeille ; `MOVE_PARTIAL` si cette seconde étape échoue. Pas de copie entre volumes. La note garde son nom et ses octets ; les index suivent immédiatement, le favori est migré au mieux et le texte des liens n'est pas réécrit.
 - **Préférences hors vault** : `core/preferences.rs` valide strictement `{ sidebarWidth }` (160..480, défaut 260), recharge le défaut sur absence/corruption et utilise une écriture atomique avec nettoyage du temporaire. Desktop utilise `app_config_dir()/preferences.json` ; le serveur utilise `<SHA-256>.json` par identité dans `LGO_SIDIAN_CONFIG_DIR` (`/app/config` par défaut). Le répertoire de configuration est refusé s'il est dans le vault.
 - **Compatibilité Obsidian** : frontmatter YAML retiré à l'affichage, `[[Note]]`, `[[Note|Alias]]`, `[[Note#Section]]` (cible encodée `vault-note:`), `![[Image.png]]` (cible encodée `vault-asset:`). `![[Note]]` seul sur une ligne et hors code/frontmatter produit un bloc de note en rendu scôpé ; un embed de note inline reste littéral. La résolution des liens et embeds s'appuie sur le catalogue des `.md` visibles.
 - **Garde multi-vault** : les commandes desktop dépendant du vault acceptent `expectedRoot: Option<String>` et échouent (`VAULT_CHANGED:`) si le vault actif a changé. Le verrou de session protège la racine et `VaultIndexes` sérialise CRUD, watcher et réindexation.
@@ -115,7 +116,7 @@
 - **Dépendances Excalidraw** : les overrides npm verrouillent les versions corrigées de `nanoid`, `lodash-es` et `katex` tant que le SDK et ses dépendances transitives ne les adoptent pas. Les réévaluer lors d’une mise à jour du SDK.
 
 ### 3.4 Non implémenté (roadmap / cible)
-- **Renommage / déplacement** (`rename_note`) et mise à jour automatique des wiki-links.
+- **Renommage du fichier** et mise à jour automatique des wiki-links. Le déplacement dans un dossier existant est disponible via `Ctrl+Maj+M`.
 - **Panneaux de liens sortants / liens non résolus** et vue graphe ; seuls les liens entrants ont un panneau.
 - **Commandes dédiées non ajoutées** : `browse_vault_directory` (le picker reste dans le plugin dialog), `get_recent_notes` (tri frontend), `get_latest_release_info` (plugin updater). Pas d'événement `vault://progress`.
 - **Parsing YAML du frontmatter** (aujourd'hui uniquement retiré du rendu).
@@ -135,9 +136,11 @@ Commandes enregistrées par `invoke_handler` (`src-tauri/src/lib.rs`) :
 | Create default vault | `create_default_vault` | `state`, `app` (injectés) | `VaultInfo { rootPath, notes }` (crée `Bienvenue.md` si absent) |
 | Open / switch vault | `open_vault` | `path: String` | `VaultInfo` (l'ancien vault reste actif si la lecture échoue) |
 | Vault tree & notes | `list_notes_cmd` | `expectedRoot: Option<String>` | `Vec<NoteMeta { relativePath, name, modifiedAt, sizeBytes }>` |
-| Read a note | `read_note_cmd` | `relativePath: String, expectedRoot: Option<String>` | `NoteContent { relativePath, content, modifiedAt }` |
+| Read a note | `read_note_cmd` | `relativePath: String, expectedRoot: Option<String>` | `NoteContent { relativePath, content, modifiedAt, revision }` |
 | Create a note | `create_note_cmd` | `folder: Option<String>, title: String, expectedRoot: Option<String>` | `NoteContent` (suffixe ` (2)`… en cas de collision) |
-| Save a note (atomic) | `save_note_cmd` | `relativePath: String, content: String, expectedModifiedAt: Option<String>, expectedRoot: Option<String>` | `NoteContent` (`CONFLICT:` si modifiée ailleurs) |
+| Save a note (atomic) | `save_note_cmd` | `relativePath, content, expectedModifiedAt?, expectedRevision?, expectedRoot?` | `NoteContent` (`CONFLICT:` si modifiée ailleurs) |
+| Dossiers physiques | `list_folders_cmd` | `expectedRoot: String` | `string[]`, chemins relatifs (`""` = racine) |
+| Déplacer une note | `move_note_cmd` | `expectedRoot: String, request: { relativePath, folder, expectedRevision }` | `{ note: NoteContent, bookmarks: string[] \| null }` |
 | Delete to Recycle Bin | `delete_note_cmd` | `relativePath: String, expectedRoot: Option<String>` | `Result<(), String>` (`trash::delete` + cleanup favori + index) |
 | Render Markdown | `render_markdown_cmd` | `content: String, sourcePath?: String, expectedRoot?: String` | `String` (HTML) ; sans `sourcePath`, aucun embed de note n'est transclus |
 | Lister les diagrammes | `list_diagrams_cmd` | `expectedRoot: String` | `[{ relativePath }]` |
@@ -174,8 +177,10 @@ Toutes les routes sauf `GET /api/health` (publique) passent par le middleware `a
 | `GET /api/notes` | `{ rootPath, notes }` (équivalent `open_vault` / `list_notes_cmd`) |
 | `POST /api/notes` | `{ folder?, title }` → `NoteContent` |
 | `GET /api/notes/{*path}` | `NoteContent` |
-| `PUT /api/notes/{*path}` | `{ content, expectedModifiedAt? }` → `NoteContent` |
+| `PUT /api/notes/{*path}` | `{ content, expectedModifiedAt?, expectedRevision?, expectedRoot? }` → `NoteContent` |
 | `DELETE /api/notes/{*path}` | `204` (Corbeille) |
+| `GET /api/vault/folders?expectedRoot=…` | `string[]`, chemins relatifs (`""` = racine) |
+| `POST /api/vault/move-note?expectedRoot=…` | `{ relativePath, folder, expectedRevision }` → `{ note: NoteContent, bookmarks: string[] \| null }` ; `409` si conflit, destination occupée ou vault différent |
 | `POST /api/render` | `{ content, sourcePath? }` → `{ html }` ; `sourcePath` désigne le contexte relatif du texte, éventuellement non sauvegardé |
 | `GET /api/diagrams` / `GET /api/diagrams/{*path}` | Liste `[{ relativePath }]` / lecture `{ relativePath, content, revision }` |
 | `POST /api/diagrams` / `PUT /api/diagrams/{*path}` | Création `{ relativePath, content }` → `201` / sauvegarde `{ content, expectedRevision }` → `200` ; même objet que la lecture ; `409` sur conflit |

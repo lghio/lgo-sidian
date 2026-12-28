@@ -10,6 +10,7 @@ Le même cœur Rust et le même frontend sont exposés de deux façons :
 
 - **4 modes d'édition** : `Édition` (`Ctrl+1`, Markdown brut), `Édition en direct` (`Ctrl+2`, Live Preview façon VS Code/Obsidian : le bloc sous le curseur affiche le code source, le reste est rendu), `Édition + aperçu` (`Ctrl+3`, split avec synchronisation scroll/sélection), `Lecture` (`Ctrl+4`).
 - **Édition confortable** : CodeMirror 6, barre de formatage, `Ctrl+B` / `Ctrl+I` / `Ctrl+`` / `Ctrl+Maj+X`, continuation automatique des listes, `Ctrl+F`, cases à cocher cliquables, tableaux et blocs de code rendus.
+- **Déplacer la note ouverte** : pressez `Ctrl+Maj+M` ou cliquez sur **Déplacer la note** en bas de l’explorateur. Saisissez une partie du chemin pour filtrer les dossiers, puis choisissez la destination à la souris ou avec les flèches et `Entrée`. La racine et les dossiers vides sont proposés. Aucun fichier n’est écrasé et les wiki-links ne sont pas réécrits.
 - **Liens internes** : `[[Note]]`, `[[Note|Alias]]`, `![[Image.png]]` ; autocomplétion `[[` sur les fichiers du vault.
 - **Sécurité des données** : écritures atomiques `<name>.tmp.md` → remplacement, détection de conflit (`expectedModifiedAt`), suppression vers la **Corbeille** (`trash`), HTML brut désactivé, protection contre la traversée de chemins.
 - **i18n** FR (défaut) / EN.
