@@ -176,6 +176,70 @@ test('HTTP API TNR: tasks queries with grouping, errors and CRUD refresh', { ski
   assert.equal(after.data.total, 0);
 });
 
+test('HTTP API TNR: tag tree list, save Orga>Codir, resolve and refresh on note CRUD', { skip }, async () => {
+  const stamp = Date.now();
+  const strip = (nodes) => (nodes || []).map(({ id, label, tag, children }) => ({ id, label, tag, children: strip(children) }));
+  const previous = await api('GET', '/api/tag-tree');
+  assert.equal(previous.status, 200, 'La configuration existante doit être lisible avant le test');
+  const noteIn = (node, rel) => node.notes.some((note) => note.relativePath === rel);
+  const created = [];
+  try {
+    for (const [title, content] of [
+      [`TNR_TAGS_${stamp}_a`, '---\ntags: [Orga]\n---\n# A #orga/codir\n'],
+      [`TNR_TAGS_${stamp}_b`, '# B #organisation `#orga`\n'],
+    ]) {
+      const note = await api('POST', '/api/notes', { title, folder: null });
+      assert.equal(note.status, 201);
+      const saved = await api('PUT', `/api/notes/${encodeURIComponent(note.data.relativePath)}`, {
+        content, expectedModifiedAt: note.data.modifiedAt,
+      });
+      assert.equal(saved.status, 200);
+      created.push(saved.data);
+    }
+    const [a, b] = created.map((note) => note.relativePath);
+
+    assert.equal((await api('GET', '/api/tags', undefined, false)).status, 401);
+    const tags = await api('GET', '/api/tags');
+    assert.equal(tags.status, 200);
+    for (const tag of ['orga', 'orga/codir', 'organisation']) {
+      assert.ok(tags.data.some((entry) => entry.tag === tag && entry.count >= 1), tag);
+    }
+
+    const tree = { version: 1, nodes: [{ id: `orga-${stamp}`, label: 'Orga', tag: '#Orga', children: [
+      { id: `codir-${stamp}`, label: 'Codir', tag: 'orga/codir', children: [] }] }] };
+    const saved = await api('PUT', '/api/tag-tree', tree);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.nodes[0].tag, 'orga');
+    const resolved = await api('GET', '/api/tag-tree');
+    assert.equal(resolved.status, 200);
+    const [orga] = resolved.data.nodes;
+    assert.ok(noteIn(orga, a) && !noteIn(orga, b), 'Correspondance exacte, code exclu');
+    assert.ok(noteIn(orga.children[0], a));
+
+    // Ajout puis retrait d'un tag dans la note B : l'arbre résolu suit.
+    const tagged = await api('PUT', `/api/notes/${encodeURIComponent(b)}`, {
+      content: '# B #ORGA\n', expectedRevision: created[1].revision,
+    });
+    assert.equal(tagged.status, 200);
+    assert.ok(noteIn((await api('GET', '/api/tag-tree')).data.nodes[0], b));
+    const untagged = await api('PUT', `/api/notes/${encodeURIComponent(b)}`, {
+      content: '# B sans tag\n', expectedRevision: tagged.data.revision,
+    });
+    assert.equal(untagged.status, 200);
+    assert.ok(!noteIn((await api('GET', '/api/tag-tree')).data.nodes[0], b));
+
+    const invalid = await api('PUT', '/api/tag-tree', { version: 1, nodes: [{ id: 'x', label: ' ', tag: 'x' }] });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.data.code, 'invalid_tag_tree');
+  } finally {
+    const restored = await api('PUT', '/api/tag-tree', { version: 1, nodes: strip(previous.data?.nodes) });
+    assert.equal(restored.status, 200);
+    for (const note of created) {
+      assert.equal((await api('DELETE', `/api/notes/${encodeURIComponent(note.relativePath)}`)).status, 204);
+    }
+  }
+});
+
 function fixturePath(relative) {
   return join(fixture.local, relative);
 }
@@ -210,6 +274,37 @@ test('HTTP API V2: authenticated backlinks with source, line, alias and stable e
     assert.equal(reply.status, status);
     assert.equal(reply.data.code, code);
     assert.equal(reply.data.error, code);
+  }
+
+  // Markdown links (V3 lot 1): source-relative, %20-decoded, fragment ignored;
+  // the panel refreshes on the next request after the link is removed.
+  const stamp = Date.now();
+  const target = await api('POST', '/api/notes', { title: `TNR_MD ${stamp} cible`, folder: null });
+  assert.equal(target.status, 201);
+  const targetPath = target.data.relativePath;
+  const source = await api('POST', '/api/notes', { title: `TNR_MD_${stamp}_source`, folder: 'Links' });
+  assert.equal(source.status, 201);
+  const sourcePath = source.data.relativePath;
+  assert.equal(sourcePath, `Links/TNR_MD_${stamp}_source.md`);
+  const sourceRoute = `/api/notes/${encodeURIComponent(sourcePath)}`;
+  const backlinksRoute = `/api/links/backlinks?target=${encodeURIComponent(targetPath)}`;
+  try {
+    const linked = await api('PUT', sourceRoute, {
+      content: `# Source\n\nVoir [la cible](../${encodeURI(targetPath)}#section).\n`,
+      expectedModifiedAt: source.data.modifiedAt,
+    });
+    assert.equal(linked.status, 200);
+    assert.deepEqual(await api('GET', backlinksRoute), { status: 200, data: [{ source: sourcePath, line: 3 }] });
+
+    const unlinked = await api('PUT', sourceRoute, {
+      content: '# Source\n\nPlus de lien.\n',
+      expectedModifiedAt: linked.data.modifiedAt,
+    });
+    assert.equal(unlinked.status, 200);
+    assert.deepEqual(await api('GET', backlinksRoute), { status: 200, data: [] });
+  } finally {
+    assert.equal((await api('DELETE', sourceRoute)).status, 204);
+    assert.equal((await api('DELETE', `/api/notes/${encodeURIComponent(targetPath)}`)).status, 204);
   }
 });
 

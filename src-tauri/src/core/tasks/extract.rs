@@ -98,20 +98,30 @@ fn on_completion_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new("\u{1F3C1}\u{FE0F}?[ ]*([a-zA-Z]+)$").expect("regex onCompletion"))
 }
 
+/// Caractères interdits dans le corps d'un tag (après `#`), d'après
+/// `TaskRegularExpressions.hashTags`. Définition unique d'un tag, partagée avec
+/// `core::tags` (arborescence de tags de la barre latérale).
+pub const TAG_FORBIDDEN_CHARS: &str = r#" !@#$%^&*(),.?":{}|<>"#;
+
+/// Caractère autorisé dans un tag (les blancs sont toujours des séparateurs).
+pub fn is_tag_char(c: char) -> bool {
+    !c.is_whitespace() && !TAG_FORBIDDEN_CHARS.contains(c)
+}
+
+fn hashtag_pattern(suffix: &str) -> String {
+    format!(r"(^|\s)#[^{}]+{suffix}", regex::escape(TAG_FORBIDDEN_CHARS))
+}
+
 /// `hashTagsFromEnd` : `(^|\s)#[^ !@#$%^&*(),.?":{}|<>]+$`
 fn hashtag_end_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(^|\s)#[^ !@#$%^&*(),.?":{}|<>]+$"#).expect("regex hashTagsFromEnd")
-    })
+    RE.get_or_init(|| Regex::new(&hashtag_pattern("$")).expect("regex hashTagsFromEnd"))
 }
 
 /// `Task.extractHashtags` : `(^|\s)#[^ !@#$%^&*(),.?":{}|<>]+` (global)
 fn hashtag_all_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(^|\s)#[^ !@#$%^&*(),.?":{}|<>]+"#).expect("regex hashTags")
-    })
+    RE.get_or_init(|| Regex::new(&hashtag_pattern("")).expect("regex hashTags"))
 }
 
 /// `fieldRegex('🆔', '([a-zA-Z0-9-_]+)')`
@@ -653,6 +663,21 @@ mod tests {
         assert_eq!(task.tags, vec!["#foo/bar-baz"]);
         let task = first("- [ ] url http://x/#frag pas un tag\n").unwrap();
         assert_eq!(task.tags, Vec::<String>::new());
+    }
+
+    #[test]
+    fn shared_tag_definition_keeps_the_original_task_regex() {
+        let original = Regex::new(r#"(^|\s)#[^ !@#$%^&*(),.?":{}|<>]+"#).unwrap();
+        for sample in [
+            "a #lgo #p1", "#début", "x#no", "#foo/bar-baz.", "(#x) #y,z", "#a!b #c?d", "#\u{e9}t\u{e9}",
+            "#a[b] #c;d #e'f", "# titre", "#tab\tsuite", "#q\"r #s:t #u{v} #w|x #y<z>",
+        ] {
+            let expected: Vec<&str> = original.find_iter(sample).map(|m| m.as_str()).collect();
+            let shared: Vec<&str> = hashtag_all_regex().find_iter(sample).map(|m| m.as_str()).collect();
+            assert_eq!(shared, expected, "sample: {sample}");
+        }
+        assert!(is_tag_char('é') && is_tag_char('/') && is_tag_char('-'));
+        assert!(!is_tag_char(' ') && !is_tag_char('\t') && !is_tag_char('#') && !is_tag_char(','));
     }
 
     #[test]

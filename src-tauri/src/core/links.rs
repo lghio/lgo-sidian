@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::note::{read_public_note, MAX_NOTE_BYTES};
 use super::render::{markdown_options, strip_frontmatter};
-use super::vault::{list_notes, normalize_public_note, public_note_path};
+use super::vault::{is_public_note_name, list_notes, normalize_public_note, public_note_path};
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Backlink {
@@ -44,16 +44,30 @@ impl Link<'_> {
     }
 }
 
+/// A CommonMark link node (inline or resolved reference): raw destination and
+/// the 1-based body line of its usage (never the reference definition line).
+pub(crate) struct MarkdownLink {
+    pub url: String,
+    pub line: usize,
+}
+
 /// Use the Markdown parser for code/HTML boundaries (including nested fences and
 /// multiline code spans); scan the original source for exact spelling and positions.
 pub(crate) fn extract_links(body: &str) -> Vec<Link<'_>> {
+    scan_links(body, false).0
+}
+
+/// Wiki links plus CommonMark link nodes, from a single parse of the body.
+fn scan_links(body: &str, markdown: bool) -> (Vec<Link<'_>>, Vec<MarkdownLink>) {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re =
         RE.get_or_init(|| Regex::new(r"(!?)\[\[([^\[\]|\r\n]+)(?:\|([^\[\]\r\n]*))?\]\]").unwrap());
     let candidates: Vec<_> = re.captures_iter(body).collect();
-    if candidates.is_empty() {
-        return Vec::new();
+    // Every CommonMark link (inline or reference usage) needs a `[`.
+    if candidates.is_empty() && !(markdown && body.contains('[')) {
+        return (Vec::new(), Vec::new());
     }
+    let mut markdown_links = Vec::new();
 
     // The contents of a wiki link are literal, not inline HTML/Markdown. Mask
     // them in the boundary pass, preserving byte offsets and backtick runs.
@@ -77,6 +91,14 @@ pub(crate) fn extract_links(body: &str) -> Vec<Link<'_>> {
     let mut excluded = Vec::new();
     for node in doc.descendants() {
         let data = node.data.borrow();
+        if markdown {
+            if let NodeValue::Link(link) = &data.value {
+                markdown_links.push(MarkdownLink {
+                    url: link.url.clone(),
+                    line: data.sourcepos.start.line,
+                });
+            }
+        }
         let block = matches!(
             data.value,
             NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_)
@@ -112,7 +134,7 @@ pub(crate) fn extract_links(body: &str) -> Vec<Link<'_>> {
     }
     excluded.sort_unstable();
     let mut excluded = excluded.into_iter().peekable();
-    candidates
+    let links = candidates
         .into_iter()
         .filter_map(|caps| {
             let raw = caps.get(0).unwrap();
@@ -148,7 +170,8 @@ pub(crate) fn extract_links(body: &str) -> Vec<Link<'_>> {
                 standalone: body[starts[line - 1]..line_end].trim() == raw.as_str(),
             })
         })
-        .collect()
+        .collect();
+    (links, markdown_links)
 }
 
 pub(crate) fn normalize_newlines(input: &str) -> Cow<'_, str> {
@@ -237,6 +260,40 @@ impl NoteCatalog {
                 .map(|&i| self.paths[i].as_str())
         }))
     }
+
+    /// A Markdown link destination is a percent-encoded path relative to the
+    /// source note's folder. No basename fallback: only that exact note counts.
+    /// Schemes (`http:`, `file:`, `C:`…), absolute paths, anchors only,
+    /// non-`.md` attachments and paths escaping the vault resolve to `None`.
+    pub fn resolve_markdown(&self, source: &str, url: &str) -> Option<&str> {
+        static SCHEME: OnceLock<Regex> = OnceLock::new();
+        let scheme = SCHEME.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.\-]*:").unwrap());
+        // Split the fragment before decoding so `%23` stays part of the name.
+        let raw = url.split_once('#').map_or(url, |(path, _)| path);
+        if raw.is_empty() || scheme.is_match(raw) {
+            return None;
+        }
+        let decoded = percent_encoding::percent_decode_str(raw)
+            .decode_utf8()
+            .ok()?
+            .replace('\\', "/");
+        if decoded.starts_with('/') || !is_public_note_name(&decoded) {
+            return None;
+        }
+        let mut parts: Vec<&str> = source.split('/').collect();
+        parts.pop();
+        for part in decoded.split('/') {
+            match part {
+                "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                _ => parts.push(part),
+            }
+        }
+        let path = normalize_public_note(&parts.join("/")).ok()?;
+        self.path(&path)
+    }
 }
 
 pub(crate) fn split_fragment(target: &str) -> (&str, Option<&str>) {
@@ -268,7 +325,9 @@ pub fn backlinks(root: &Path, target: &str) -> Result<Vec<Backlink>, &'static st
             .iter()
             .filter(|&&byte| byte == b'\n')
             .count();
-        for link in extract_links(body) {
+        let (wiki, markdown) = scan_links(body, true);
+        let start = results.len();
+        for link in wiki {
             if !link.is_image()
                 && !link.is_diagram()
                 && catalog.resolve(source, link.target) == Ok(Some(target))
@@ -279,6 +338,21 @@ pub fn backlinks(root: &Path, target: &str) -> Result<Vec<Backlink>, &'static st
                     alias: link.alias.map(str::to_owned),
                 });
             }
+        }
+        // One entry per link (no per-line dedup, as for wiki links); Markdown
+        // links carry no alias. Keep each source's entries in line order.
+        let wiki_count = results.len();
+        for link in markdown {
+            if catalog.resolve_markdown(source, &link.url) == Some(target) {
+                results.push(Backlink {
+                    source: source.clone(),
+                    line: skipped_lines + link.line,
+                    alias: None,
+                });
+            }
+        }
+        if results.len() > wiki_count {
+            results[start..].sort_by_key(|backlink| backlink.line);
         }
     }
     Ok(results)
@@ -340,6 +414,159 @@ mod tests {
         ] {
             assert_eq!(backlinks(root, path), Err("invalid_link_target"), "{path}");
         }
+    }
+
+    fn lines(links: &[Backlink]) -> Vec<(&str, usize, Option<&str>)> {
+        links
+            .iter()
+            .map(|b| (b.source.as_str(), b.line, b.alias.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn markdown_links_count_as_source_relative_backlinks() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        for folder in ["A", "B", ".obsidian"] {
+            fs::create_dir(root.join(folder)).unwrap();
+        }
+        for path in ["Target note.md", "A/Same.md", "B/Same.md", "pic.png"] {
+            fs::write(root.join(path), "").unwrap();
+        }
+        fs::write(
+            root.join(".obsidian/Hidden.md"),
+            "[x](../Target%20note.md)",
+        )
+        .unwrap();
+        fs::write(root.join("B/Source.md"), "[s](Same.md)\n").unwrap();
+        fs::write(
+            root.join("Root.md"),
+            "[r](./Target%20note.md) [dup](Target%20note.md#a%20b) [[Target note]]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("A/Source.md"),
+            concat!(
+                "---\r\nlink: \"[x](../Target%20note.md)\"\r\n---\r\n",
+                "[plain](../Target%20note.md#section)\r\n",
+                "[[Target note]] and [usage][r]\r\n",
+                "[same](Same.md) [other](../B/Same.md)\r\n",
+                "`[code](../Target%20note.md)`\r\n",
+                "<a href=\"../Target%20note.md\">html</a>\r\n",
+                "![img](../Target%20note.md)\r\n",
+                "[http](http://x/Target%20note.md) [file](file:///Target%20note.md) ",
+                "[abs](/Target%20note.md) [unc](//x/Target%20note.md) [anchor](#Target) ",
+                "[png](../pic.png) [missing](Target%20note.md) [escape](../../Target%20note.md) ",
+                "[drive](C:/Target%20note.md) [slash](%2FTarget%20note.md) [hidden](../.obsidian/Hidden.md)\r\n",
+                "\r\n",
+                "- item\r\n",
+                "  continued [list](<../Target note.md>)\r\n",
+                "\r\n",
+                "> quote [q](./../Target%20note.md)\r\n",
+                "\r\n",
+                "```\r\n[fenced](../Target%20note.md)\r\n```\r\n",
+                "\r\n",
+                "[r]: ../Target%20note.md\r\n",
+            ),
+        )
+        .unwrap();
+
+        assert_eq!(
+            lines(&backlinks(root, "Target note.md").unwrap()),
+            [
+                ("A/Source.md", 4, None),
+                ("A/Source.md", 5, None),
+                ("A/Source.md", 5, None),
+                ("A/Source.md", 13, None),
+                ("A/Source.md", 15, None),
+                ("Root.md", 1, None),
+                ("Root.md", 1, None),
+                ("Root.md", 1, None),
+            ]
+        );
+        // Same basename in two folders: only the path-relative note matches.
+        assert_eq!(
+            lines(&backlinks(root, "A/Same.md").unwrap()),
+            [("A/Source.md", 6, None)]
+        );
+        assert_eq!(
+            lines(&backlinks(root, "B/Same.md").unwrap()),
+            [("A/Source.md", 6, None), ("B/Source.md", 1, None)]
+        );
+
+        let catalog = NoteCatalog::build(root).unwrap();
+        let resolve = |url| catalog.resolve_markdown("A/Source.md", url);
+        assert_eq!(resolve("../Target%20note.md#x%20y"), Some("Target note.md"));
+        assert_eq!(resolve("./../A/./Same.md"), Some("A/Same.md"));
+        for url in [
+            "",
+            "#Target",
+            "Same",
+            "../pic.png",
+            "../Target%2520note.md",
+            "../Target%20note.md%23x",
+            "A//Same.md",
+            "mailto:Same.md",
+            "\\Target%20note.md",
+            "..\\..\\Target%20note.md",
+            "../.obsidian/Hidden.md",
+        ] {
+            assert_eq!(resolve(url), None, "{url}");
+        }
+        assert_eq!(resolve("..\\B\\Same.md"), Some("B/Same.md"));
+    }
+
+    /// `cargo test --release --lib backlinks_latency -- --ignored --nocapture`
+    #[test]
+    #[ignore = "latency measurement"]
+    fn backlinks_latency_on_a_generated_vault() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let notes = 2000;
+        for folder in 0..20 {
+            fs::create_dir(root.join(format!("F{folder:02}"))).unwrap();
+        }
+        let filler = "Lorem ipsum *dolor* sit amet, `code` and **bold** text.\n".repeat(40);
+        for i in 0..notes {
+            let path = format!("F{:02}/Note {i}.md", i % 20);
+            let content = format!(
+                "---\ntags: [bench]\n---\n# Note {i}\n\n[[Note {}]] [md](../F{:02}/Note%20{}.md#h)\n\n{filler}\n[ref][r]\n\n[r]: ../Target.md\n",
+                (i + 1) % notes,
+                (i + 7) % 20,
+                (i + 7) % notes,
+            );
+            fs::write(root.join(path), content).unwrap();
+        }
+        fs::write(root.join("Target.md"), "# Target\n").unwrap();
+        for run in 0..3 {
+            let started = std::time::Instant::now();
+            let found = backlinks(root, "Target.md").unwrap();
+            println!(
+                "run {run}: {notes} notes, {} backlinks in {:?}",
+                found.len(),
+                started.elapsed()
+            );
+            assert_eq!(found.len(), notes);
+        }
+        // Breakdown: catalog + guarded reads, then wiki-only vs wiki+Markdown scan.
+        let started = std::time::Instant::now();
+        let catalog = NoteCatalog::build(root).unwrap();
+        let bodies: Vec<_> = catalog
+            .paths
+            .iter()
+            .filter_map(|p| read_public_note(root, p, MAX_NOTE_BYTES).ok().flatten())
+            .map(|note| note.content)
+            .collect();
+        let io = started.elapsed();
+        let started = std::time::Instant::now();
+        let wiki: usize = bodies.iter().map(|b| scan_links(b, false).0.len()).sum();
+        let wiki_only = started.elapsed();
+        let started = std::time::Instant::now();
+        let both: usize = bodies.iter().map(|b| scan_links(b, true).1.len()).sum();
+        println!(
+            "catalog+reads {io:?}; wiki-only scan {wiki_only:?} ({wiki}); wiki+markdown scan {:?} ({both})",
+            started.elapsed()
+        );
     }
 
     #[test]

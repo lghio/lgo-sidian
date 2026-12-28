@@ -6,22 +6,26 @@ A **local-first** Markdown knowledge base intended to **replace Obsidian**. Note
 
 The UI is available in French (default) and English via the language selector (`src/js/i18n.js` + `messages.js` + `data-i18n*`). Repository: **https://github.com/lghio/lgo-sidian** (public).
 
-**État du code** : **0.5.0** ajoute le déplacement des notes Markdown et est déployée dans Docker local. Dernière release Windows : [`v0.4.2`](https://github.com/lghio/lgo-sidian/releases/tag/v0.4.2), avec l’éditeur officiel draw.io v33.0.9 hors ligne intégré en Live Preview et Édition. Pas de tag ni de release Windows pour la 0.5.0. La validation fonctionnelle dans WebView2 sur un profil isolé reste à faire.
+**État du code** : `main` est en **0.5.0** depuis [`c387e87`](https://github.com/lghio/lgo-sidian/commit/c387e8760727ae3b6aaf37b92db9efb65ffc7ce4). Docker local déploie cette version avec le déplacement des notes Markdown. Dernière release Windows : [`v0.4.2`](https://github.com/lghio/lgo-sidian/releases/tag/v0.4.2), avec l’éditeur officiel draw.io v33.0.9 hors ligne intégré en Live Preview et Édition. Pas de tag ni de release Windows pour la 0.5.0. La validation fonctionnelle dans WebView2 sur un profil isolé reste à faire.
 - Cœur Rust partagé (`src-tauri/src/core/`, **aucune dépendance Tauri**) : vault local, lecture/écriture atomique, création, suppression vers la Corbeille, rendu Markdown `comrak` + `[[wiki-links]]`, préférences strictes et index de recherche dérivé.
 - Deux enveloppes au-dessus du même cœur : **Tauri v2 desktop** (`src-tauri/src/lib.rs`, feature `desktop` par défaut) et **serveur HTTP `axum`** (`src-tauri/src/bin/server.rs`, feature `server`, `--no-default-features --features server`, utilisé par Docker local et NAS). Les deux binaires sont séparés par des **features Cargo exclusives** (`required-features`) pour que `tauri build` n'embarque que `lgo-sidian.exe`.
 - Frontend Vite + CodeMirror 6 unique (`src/`), transporteur dual (`src/js/transport.js`), **4 modes** : `edit` (texte brut, `Ctrl+1`), `live` (Live Preview façon VS Code : le bloc sous le curseur en source, le reste rendu par bloc, `Ctrl+2`), `split` (edit-preview côte à côte avec sync scroll/sélection, `Ctrl+3`), `view` (lecture seule, `Ctrl+4`), barre de formatage + raccourcis (`Ctrl+B/I/`, `Maj+X`), continuation de listes, recherche `Ctrl+F`, autocomplétion `[[` sur les notes du vault, sauvegarde auto + `Ctrl+S`, contrôle de conflit, i18n FR (défaut) / EN, badge de version dans la barre supérieure (`applyAppVersion` lu via `getAppInfo`, échec non bloquant).
-- **Desktop Windows [v0.4.0 publié](https://github.com/lghio/lgo-sidian/releases/tag/v0.4.0)** : [CI Windows](https://github.com/lghio/lgo-sidian/actions/runs/52148125723) réussie. Setup NSIS x64, `.sig` et `latest.json` vérifiés ; signature de l’installateur vérifiée avec la clé publique Tauri. Installation WebView2 et cycle de mise à jour réel à tester.
-- **Explorateur du vault** dans le panel gauche : toolbar de 3 icônes avec tooltips (type Obsidian `workspace-tab-header-container`) — **Explorateur de fichiers** (arborescence, dossiers pliables, état persisté), **Fichiers récents** (20 dernières notes modifiées, date + heure) et **Bookmarks** (favoris du vault) ; le filtre s'applique aux trois vues. Favori basculé par une icône marque-page au survol de chaque note ; persistance dans `<vault>/.lgo-sidian/bookmarks.json` (synchronisé avec le vault, dossier ignoré par l'explorateur), cleanup automatique à la suppression d'une note.
+- **Desktop Windows [v0.4.2 publié](https://github.com/lghio/lgo-sidian/releases/tag/v0.4.2)** : setup NSIS x64, `.sig` et `latest.json` présents sur GitHub. Installation WebView2 et cycle de mise à jour réel à tester.
+- **Explorateur du vault** dans le panel gauche : toolbar de 4 icônes avec tooltips (type Obsidian `workspace-tab-header-container`) — **Explorateur de fichiers** (arborescence, dossiers pliables, état persisté), **Fichiers récents** (20 dernières notes modifiées, date + heure), **Bookmarks** (favoris du vault) et **Tags** (V3 locale, arbre de tags choisi par l'utilisateur) ; le filtre s'applique aux quatre vues. Favori basculé par une icône marque-page au survol de chaque note ; persistance dans `<vault>/.lgo-sidian/bookmarks.json` (synchronisé avec le vault, dossier ignoré par l'explorateur), cleanup automatique à la suppression d'une note.
 - **Split bar verticale accessible** entre sidebar et vue principale : Pointer Events, clavier, reset `Entrée`/double-clic, largeur 160..480 px (défaut 260 px), mobile 150 px et préférences par utilisateur/runtime.
-- **Recherche lexicale floue sans IA** dans titres/contenus : panneau `Ctrl/Cmd+K`, normalisation Unicode, distance OSA bornée, multi-mots classés, extraits sûrs et index SQLite FTS5 persistant hors vault. Ce n'est pas un RAG génératif.
+- **Recherche lexicale floue sans IA** dans titres/contenus : panneau `Ctrl/Cmd+Maj+F` (alias `Ctrl/Cmd+K`), normalisation Unicode, distance OSA bornée, multi-mots classés, extraits sûrs et index SQLite FTS5 persistant hors vault. Ce n'est pas un RAG génératif.
 - **V2 — liens et navigation** : « Liens entrants » affiche les sources et les lignes cliquables, ou un état vide explicite. `Ctrl/Cmd+P` ouvre le switcher flou FR/EN des notes et commandes. `![[Note|Alias]]` seul sur une ligne affiche un embed en live (hors curseur), split et lecture, sans frontmatter ni HTML brut. Un clic sur le titre ouvre la note embarquée.
 - **V2 — changements externes et menu** : `notify` réconcilie les `.md` visibles et les caches avant d'émettre les changements. L'UI rafraîchit l'explorateur, les récents, la recherche active et les rendus dérivés sans écraser la note modifiée localement. Le menu Windows suit la langue et les modes de l'UI ; son action Quitter n'aboutit qu'après sauvegarde. Le menu DOM web reste inchangé.
+- **V3 (locale, non publiée ; [plan](./PLAN/V3.md) lots 1–3)** : « Liens entrants » compte aussi les liens Markdown `[t](chemin.md#frag)` et les liens de référence résolus (`core/links.rs`, aucun changement d'API). Vue **Tags** : arbre de nœuds `{ label, tag }` imbriquables, ordonnés par l'utilisateur, listant à plat les notes au tag exact ; configuration `<vault>/.lgo-sidian/tag-tree.json` et index dérivé `core/tags.rs`. `src/js/shortcuts.js` centralise les raccourcis : la palette `Ctrl/Cmd+P` les affiche, `Ctrl/Cmd+Maj+F` ouvre la recherche du vault (`Ctrl/Cmd+K` alias, `Ctrl/Cmd+F` inchangé dans la note).
 - **Déplacer une note (`Ctrl+Maj+M`)** : en Edit, Live, Split ou Lecture, le raccourci et le bouton ouvrent un sélecteur FR/EN de dossiers physiques (racine, dossiers vides, filtre sans accents, flèches/Entrée/Échap). La note reste ouverte au nouveau chemin ; l'explorateur, les récents, les favoris et les vues dérivées sont rafraîchis. Aucun renommage du fichier ni réécriture des wiki-links ; les diagrammes natifs ne sont pas concernés.
-- **Diagrammes locaux (0.4.0)** : panneau FR/EN pour créer, importer, modifier et exporter `.excalidraw` et `.drawio`, stockés dans le vault (UTF-8, 2 Mio, révisions de contenu et écritures atomiques). SDK officiel Excalidraw et polices locales. **Depuis la 0.4.2**, l’éditeur officiel draw.io v33.0.9 est utilisé hors ligne. Il est extrait d’une archive dont le SHA-256 est épinglé (`scripts/drawio-assets.mjs`) et servi sous `/drawio/v33.0.9/` dans une iframe isolée (`sandbox="allow-scripts"`, origine opaque, CSP). Il s’ouvre directement dans la note, en Live Preview et en Edit (`inlineDrawio.js`). Le brouillon, le `Ctrl+S`, le contrôle de révision (409) et la conservation du XML et des annotations (`drawioRoundTrip.js`) sont gérés. `[[chemin.extension]]` ouvre le diagramme et `![[chemin.extension]]` ajoute son aperçu PNG en Live Preview (StateField), Split et Lecture. Ni service externe, ni collaboration, ni partage. Voir les limites dans le [README](./README.md).
+- **Diagrammes locaux** : panneau FR/EN pour créer, importer, modifier et exporter `.excalidraw` et `.drawio`, stockés dans le vault (UTF-8, 2 Mio, révisions de contenu et écritures atomiques). SDK officiel Excalidraw et polices locales. Depuis la 0.4.2, l’éditeur officiel draw.io v33.0.9 fonctionne hors ligne dans une iframe isolée (`sandbox="allow-scripts"`, origine opaque, CSP), depuis une archive vérifiée par `scripts/drawio-assets.mjs`. La barre de formatage propose désormais un bouton pour chaque format : création locale, insertion d’un embed au curseur sans supprimer le texte et ouverture de l’éditeur. Voir le [README](./README.md).
 - **Requêtes de tâches compatibles Obsidian Tasks** : les blocs ` ```tasks ` des modes lecture/split affichent des résultats groupés/triés issus d'un **portage Rust ciblé** (`core/tasks/`, sémantique et regex d'Obsidian Tasks réimplémentées, attribution MIT dans `THIRD_PARTY_NOTICES.md`, aucun code TS ni JS embarqué). Sous-ensemble documenté : filtres (`done`/`not done` par types de statut, `status.type is`, tags insensibles à la casse, textes `path`/`root`/`folder`/`filename`/`heading`/`description`/`recurrence`, priorité, dates `today`/`tomorrow`/`yesterday` avec `starts` incluant les sans-date et `happens` en OR, `is recurring`, `exclude sub-items`, booléens `AND`/`OR`/`NOT`/`XOR`), tri utilisateur + critères par défaut Tasks (status.type, urgence, due, priority, path), groupement multi-niveaux (`path` sans `.md`, `status`, `status.type`, priorités, urgence, tags multi-appartenance, dates), `limit`/`limit groups`, `show/hide group count`, `explain`, `reverse`, plafond dur 2000, erreurs avec numéro de ligne (instructions inconnues ou non supportées : layout/regex/fonctions JS). Cache dérivé en mémoire invalidé au changement de vault, mis à jour au CRUD, reconstruit à la réindexation ; V1 **lecture seule** : clic → note/ligne source, pas d'édition ni de Live Preview widget (V1.1).
-- **Docker local 0.5.0** sur **http://localhost:3038** (`.\rebuild_local_docker.ps1 -UseCache`, 2026-12-28). Frontend HTTP 200 avec bouton « Déplacer la note » ; `/api/health` confirme `status: ok`, `version: 0.5.0`. Montages du vault, des préférences (`/app/config`) et de l'index (`/app/index`) inchangés. Accès Android possible depuis le Wi-Fi local ou Tailscale, sans Syncthing.
+- **Docker local 0.5.0** sur **http://localhost:3038**. Après le déploiement du déplacement, `.\rebuild_local_docker.ps1 -UseCache -FrontendOnly` (2026-12-28) a déployé les boutons Excalidraw et draw.io sans redémarrer le serveur ni modifier les volumes. Frontend HTTP 200 et `/api/health` OK. Le code des boutons reste local, sans commit ni release.
+- **Limite Docker Desktop** : sur le montage Windows isolé testé, la sauvegarde depuis le conteneur peut rendre le fichier illisible directement depuis Windows ; il reste lisible par l'application. Reproduit en 0.4.2 avant l'ajout du déplacement.
 - Dépôt publié sur **https://github.com/lghio/lgo-sidian** (branche `main`, commit initial `44096da`).
 - **TNR du déplacement (0.5.0)** : `npm test` passe (**124 JS + 10 HTTP ignorés sans fixture**, **115 Rust lib**). Avec les seules features serveur : **114 lib + 11 serveur**. La suite HTTP passe **10/10** sur un serveur Windows et un vault authentifié isolé. Les déplacements clavier et souris dans Edge ont conservé le brouillon et refusé l'écrasement sur un montage Windows Docker Desktop isolé. WebView2 natif et installation NSIS non testés.
+- **TNR des boutons diagrammes** : `npm test` passe (build Vite, 133 JS, 115 Rust lib ; 10 HTTP ignorés sans fixture). Les 10 HTTP passent séparément sur fixture isolée. Chromium valide, pour les deux formats, la création, la sauvegarde et la réouverture après rechargement. Le parcours draw.io préexistant passe aussi. WebView2 natif non testé.
+- **TNR V3 (2026-12-28)** : `npm test` passe (build, **157 JS = 146 réussis + 11 HTTP ignorés sans fixture**, **126 Rust lib + 1 ignoré** de latence). Features serveur : **125 lib + 12 bin**. `cargo check --all-targets` OK (avertissement `axum` inutilisé préexistant en build desktop). HTTP **11/11** sur vault temporaire isolé et token jetable (157/157 JS, 0 ignoré) ; 56 contrôles HTTP de bord (fichier corrompu `409` octets inchangés, limites `400`). Smoke Playwright Edge headless 20/20. Non vérifié : WebView2/Tauri natif, `Cmd` macOS, `AltGr` sur clavier physique, conservation du brouillon pendant le rafraîchissement de la vue Tags, Docker non reconstruit. Les tests navigateur diagrammes préexistants (`drawio-browser.py`, `excalidraw-browser.py`) sont restés bloqués plus de 6 min : à rejouer. Pas de commit, push, bump ni release ; SemVer suggérée mineure (0.6.0), en attente de décision.
 - Baseline publiée : **82 JS réussis + 3 HTTP ignorés, 93 Rust lib, 7/7 serveur**. Releases `v0.2.0` à `v0.2.3` publiées (`v0.2.3` : run `51961955493` success) ; `v0.2.4` publiée — échec initial du run `52123360383` (test `create_save_read_and_conflict` sensible à la précision ms du filesystem Actions), fix `fix(test)` `e9369b2`, tag recentré, run `52124093212` success ; l'installation réelle et le cycle de mise à jour restent à tester.
 
 ## Stack
@@ -31,7 +35,7 @@ The UI is available in French (default) and English via the language selector (`
 | Desktop Framework | Tauri v2 (Rust shell + native Windows WebView2), feature `desktop` (défaut) |
 | Shared Core | `src-tauri/src/core/` — Rust pur, sans Tauri, réutilisé par le desktop et le serveur HTTP |
 | HTTP Shell | `axum` + `tokio` (`src-tauri/src/bin/server.rs`, compiled with `--no-default-features`), tokens Bearer optionnels via `LGO_SIDIAN_TOKEN` et/ou `LGO_SIDIAN_TOKENS` ; préférences par empreinte SHA-256 |
-| Frontend | HTML5 + Vanilla JS (ES modules) + CodeMirror 6 + CSS design tokens (RGAA / WCAG 2.1 AA), Vite (`src/` → `src-tauri/target/frontend-dist/`), 4 modes `edit` / `live` / `split` / `view`, split bar accessible (`sidebar.js`), recherche floue `Ctrl/Cmd+K` (`search.js`), barre de formatage et autocomplétion `[[` |
+| Frontend | HTML5 + Vanilla JS (ES modules) + CodeMirror 6 + CSS design tokens (RGAA / WCAG 2.1 AA), Vite (`src/` → `src-tauri/target/frontend-dist/`), 4 modes `edit` / `live` / `split` / `view`, split bar accessible (`sidebar.js`), recherche floue `Ctrl/Cmd+Maj+F` / `Ctrl/Cmd+K` (`search.js`), raccourcis centralisés (`shortcuts.js`), vue Tags (`tagTreeView.js`), barre de formatage et autocomplétion `[[` |
 | Frontend–Backend IPC | `src/js/transport.js` : Tauri `invoke` et événements en desktop, `fetch('/api/*')` et long-poll authentifiable en web |
 | Note Storage | Plain `.md` files in the user's vault; temporary `.tmp.md` in the same folder and atomic replacement. Move without replacement on Windows/Linux. |
 | Search Index | SQLite FTS5 + dictionnaire lexical et distance OSA dans `core/search.rs` ; index dérivé/reconstructible hors vault, desktop dans `app_data_dir()/search-indexes/`, serveur dans `/app/index` |
@@ -68,11 +72,15 @@ lgo-sidian/
 │   ├── tasks.md                         # Plan requêtes de tâches compatibles Obsidian Tasks (V1 implémentée, V1.1 en attente)
 │   ├── files-view.md                    # Plan vue « Files » façon Obsidian
 │   ├── evol-v2.md                       # Plan local et non suivi ; V2 livrée au code, section 5 adaptée à l'édition locale
+│   ├── V3.md                            # Plan V3 : liens Markdown entrants, vue Tags, raccourcis (lots 1–3 implémentés localement)
 │   └── search.md                        # Plan local et non suivi : recherche étendue aux fichiers non Markdown
 ├── scripts/
-│   └── gen-icons.mjs                  # Génère les icônes PNG/ICO placeholder du bundle
+│   ├── gen-icons.mjs                  # Génère les icônes PNG/ICO placeholder du bundle
+│   ├── drawio-assets.mjs              # Prépare les assets draw.io hors ligne au build
+│   └── drawio-frame/                 # Page d'embed isolée, pont de messages et attributions
 ├── tests/
 │   ├── fixtures/live-preview.md       # Fixture Live Preview autonome, suivi hors vault/
+│   ├── fixtures/rectangle.excalidraw.md # Fixture Markdown Excalidraw
 │   ├── modes.test.mjs                 # 4 modes, i18n, décodage wiki-links
 │   ├── formatting.test.mjs            # Formatage, listes, autocomplétion [[, snippets
 │   ├── livePreview.test.mjs           # Rendu Live Preview (plugin + StateField des blocs)
@@ -88,9 +96,15 @@ lgo-sidian/
 │   ├── tasks.test.mjs                 # Blocs tasks : helpers purs, rendu DOM sûr, états et messages FR/EN
 │   ├── bookmarks.test.mjs             # Normalisation, ajout/retrait et filtrage des favoris
 │   ├── diagrams.test.mjs              # Chemins, embeds et projection des scènes Excalidraw
+│   ├── drawioInline.test.mjs           # Widgets d’édition intégrée et conservation du document draw.io
+│   ├── drawio-browser.py              # TNR optionnelle draw.io dans Edge sur fixture isolée
+│   ├── excalidrawInNote.test.mjs       # Insertion au curseur et gardes de création des deux formats
+│   ├── excalidraw-browser.py           # Chromium isolé : Excalidraw, --drawio ou --http
 │   ├── backlinks.test.mjs             # Panneau et navigation note/ligne
 │   ├── vaultWatcher.test.mjs          # Regroupement et réconciliation, garde dirty
-│   ├── quickSwitcher.test.mjs         # Ctrl/Cmd+P, fuzzy notes et commandes
+│   ├── quickSwitcher.test.mjs         # Ctrl/Cmd+P, fuzzy notes et commandes, affichage des raccourcis
+│   ├── shortcuts.test.mjs             # Libellés par plateforme, touches physiques Ctrl+1..4, AltGr, alias recherche
+│   ├── tagTree.test.mjs               # Helpers purs de l'arbre de tags : réordonner, indenter, supprimer, filtrer
 │   ├── nativeMenu.test.mjs            # État du menu natif et sauvegarde avant de quitter
 │   └── api.test.mjs                   # TNR HTTP authentifiée et isolée, CRUD et limites de diagrammes inclus
 ├── src/                               # Frontend Vite partagé (desktop + web)
@@ -108,13 +122,17 @@ lgo-sidian/
 │       ├── i18n.js / messages.js      # FR (défaut) / EN
 │       ├── modes.js / utils.js        # Modes edit/live/split/view, toasts, liens, dates, badge de version
 │       ├── sidebar.js                 # Split bar verticale accessible, clamp pur et persistance
-│       ├── search.js                  # Panneau Ctrl/Cmd+K, debounce et extraits text/mark sans HTML injecté
+│       ├── search.js                  # Panneau Ctrl/Cmd+Maj+F (alias K), debounce et extraits text/mark sans HTML injecté
+│       ├── shortcuts.js               # Source unique des raccourcis : correspondance clavier et libellés par plateforme
+│       ├── tagTree.js / tagTreeView.js  # Helpers purs de l'arbre de tags + vue Tags de la sidebar
 │       ├── tasks.js                   # Hydratation des blocs `tasks`, rendu DOM sûr, groupes et navigation note/ligne
 │       ├── backlinks.js / embeds.js / vaultWatcher.js / quickSwitcher.js / nativeMenu.js  # Panneau backlinks, embeds, réconciliation UI, palette, menu
 │       ├── diagrams/                  # Dialogues, chemins, aperçus, éditeurs et exports
 │       │   ├── dialog.js / paths.js / previews.js / engines.js
-│       │   ├── excalidraw.js / excalidrawModel.js
-│       │   └── drawioOfficial.js / drawioRoundTrip.js / inlineDrawio.js / inlineDrawioField.js / drawioModel.js / drawioRender.js
+│       │   ├── excalidraw.js / excalidrawModel.js / excalidrawMarkdown.js
+│       │   ├── drawioOfficial.js / drawioRoundTrip.js / drawioModel.js / drawioRender.js
+│       │   ├── insertDiagram.js       # Création locale et insertion d’un embed au curseur
+│       │   └── inlineDiagram.js / inlineDiagramField.js  # Contrôleur et widgets CodeMirror des deux éditeurs
 │       └── bookmarks.js               # Helpers purs favoris : normalisation, toggle, filtrage (testés TNR)
 ├── src-tauri/
 │   ├── Cargo.toml / Cargo.lock        # Deux bins séparés par features : lgo-sidian (desktop, défaut), lgo-sidian-server (feature server)
@@ -125,14 +143,15 @@ lgo-sidian/
 │       ├── main.rs / lib.rs           # Entrée desktop + commandes Tauri (feature desktop) ; lib.rs porte `mod native_menu`
 │       ├── native_menu.rs             # Menu natif Windows, état FR/EN et événements d'action
 │       ├── core.rs / core/{types,vault,note,preferences,search,render,bookmarks}.rs  # Cœur Rust partagé
-│       ├── core/{links,watch,indexes}.rs  # Résolution des liens, watcher et historique borné, index dérivés sérialisés
+│       ├── core/{links,watch,indexes}.rs  # Résolution des liens (wiki + Markdown), watcher et historique borné, index dérivés sérialisés
+│       ├── core/tags.rs               # Index dérivé tag → notes et configuration validée `tag-tree.json`
 │       ├── core/move_note.rs          # Revérification de la source, déplacement sans remplacement, index et favoris
 │       ├── core/diagrams.rs           # Stockage natif borné et contrôle des révisions de diagrammes
 │       ├── core/tasks/                # Requêtes `tasks` : extraction, parseur, moteur, index (sans Tauri)
 │       │   ├── mod.rs                 # `query_tasks()` + réexport du module
 │       │   ├── status.rs             # StatusType, Priority, registre de statuts par défaut Tasks
 │       │   ├── model.rs               # TaskItem, dates valid|invalid|absent, types sérialisés camelCase
-│       │   ├── extract.rs             # Extraction des lignes de tâche (regex Tasks, frontmatter/fences exclus)
+│   │   ├── extract.rs             # Extraction des lignes de tâche (regex Tasks, frontmatter/fences exclus) ; définition unique d'un tag
 │       │   ├── parse.rs               # Scanner (continuations), instructions, filtres booléens
 │       │   ├── engine.rs              # Évaluation, urgence, tri, groupement, limites, explain
 │       │   └── index.rs               # TaskIndex : cache dérivé par note, build/upsert/remove
@@ -197,8 +216,17 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - **Index dérivé, jamais source** : `VaultIndexes` sérialise CRUD, watcher et réindexation pour un vault. `notify` fournit des indices ; la réconciliation observe les `.md` listables (sans notes temporaires, dossiers ignorés ni liens symboliques) et met à jour Recherche/Tasks avant publication. Si la surveillance native ne démarre pas, repli par métadonnées toutes les 2 s (ne voit pas une édition à taille et date identiques). Une discontinuité de l'historique HTTP déclenche un re-listing via `resync`.
 - **Résolution des liens** : le fragment `#titre` identifie la note, pas une section transcluse. Un nom nu préfère le dossier source, puis la racine, puis un résultat trié stable ; `./` est relatif à la source, les autres chemins explicites le sont au vault. Frontmatter, code et HTML brut exclus de l'extraction. Les blocs `![[…]]` passent par comrak dans les trois modes rendus, avec limites de profondeur (4), de tentatives (24) et de contenu transclus (1 Mio) par rendu. Les embeds de note inline restent littéraux ; le traitement des images est conservé.
 
+### V3 — liens Markdown, tags et raccourcis (locale, non publiée)
+- **Liens Markdown entrants** (`core/links.rs`) : liens directs et liens de référence résolus (ligne d'utilisation), chemin relatif au dossier de la note source (`./`, `../` dans le vault), sans repli par nom. Fragment séparé avant un seul décodage pourcent ; recherche insensible à la casse dans le catalogue, comme les wiki-links. Ignorés : schémas (`http`, `file:`, `mailto`, `C:`), chemins absolus, ancres seules, images (un lien entourant une image compte), non-`.md`, cibles absentes, masquées, `.tmp.md` ou hors vault ; frontmatter, code et HTML exclus. Pas d'alias, une entrée par lien (pas de dédoublonnage par ligne). Réponse `{ source, line, alias? }` inchangée.
+- **Latence des backlinks** : recalcul à chaque requête, sans cache. Test ignoré `backlinks_latency_on_a_generated_vault` : 2000 notes ≈ 1,3–1,5 s en release (features serveur), ~3 s en debug, dont ~3/4 en lectures de fichiers ; un index reste à évaluer.
+- **Tags** : définition unique partagée avec `core/tasks/extract.rs` — frontmatter `tags:` (liste, `[a, b]`, chaîne séparée par espaces/virgules) et `#tag` du corps hors code, HTML, commentaires et liens ; normalisés en minuscules sans `#`, correspondance exacte (`#orga` ≠ `#orga/rh` ≠ `#organisation`). Limite connue : les tags numériques (`#1`) comptent, comme dans les tâches mais pas dans Obsidian. Index dérivé dans `VaultIndexes` (`core/tags.rs`), mis à jour au CRUD, au déplacement, par le watcher, à la réindexation et au changement de vault.
+- **`tag-tree.json`** : `<vault>/.lgo-sidian/tag-tree.json` = `{"version":1,"nodes":[{"id","label","tag","children":[]}]}`, écriture atomique, absent → arbre vide. Corrompu → `409 tag_tree_corrupt`, erreur UI avec Réessayer, édition désactivée, `PUT` refusé, fichier jamais réécrit. Validation stricte (`400 invalid_tag_tree`) : version 1, champs inconnus refusés, ≤ 500 nœuds, profondeur ≤ 8, ids `[A-Za-z0-9_-]{1,64}` uniques, libellé rogné non vide ≤ 120 caractères sans caractère de contrôle. Erreurs internes `tag_tree_unavailable` / `tags_unavailable` (500). Deux nœuds peuvent porter le même tag.
+- **Vue Tags** (`tagTreeView.js` + helpers purs `tagTree.js`) : notes par nœud triées par nom, chemin en info-bulle, compteur, état vide explicite, pliage persisté (`localStorage.tagTreeOpen`). Gestion entièrement au clavier ; supprimer un nœud promeut ses enfants à sa place et ne touche aucune note. Pas de glisser-déposer.
+- **Raccourcis** (`shortcuts.js`, source unique) : la palette affiche le raccourci (texte pour lecteur d'écran + `aria-keyshortcuts`, `⌘`/`⇧⌘` sur macOS). `Ctrl+1..4` reconnus par touche physique (AZERTY sans `Maj`), `Ctrl+Maj+chiffre` gardé comme alias masqué, `AltGr` exclu. `Ctrl/Cmd+Maj+F` ouvre la recherche du vault avec focus, depuis l'éditeur ou l'explorateur ; `Ctrl/Cmd+K` alias ; `Ctrl+Maj+K` revient à CodeMirror (suppression de ligne).
+
 ### Diagrammes locaux
 - **Stockage hors index Markdown** : chemins avec extension relatifs à la racine du vault, dossiers visibles existants, liens symboliques et points de reparse exclus. La création ne remplace jamais un fichier. La sauvegarde compare la révision SHA-256 avant remplacement atomique. Rouvrir un diagramme pour voir ses changements externes.
+- **Création depuis la note** : insertion de `![[chemin.extension]]` sur sa propre ligne, sans supprimer le texte sélectionné. Création du fichier et sauvegarde Markdown séparées : si le contexte change pendant la création, aucun embed n’est inséré dans une autre note et le fichier créé reste accessible dans le panneau Diagrammes.
 - **Rendu isolé** : polices Excalidraw locales, XML draw.io sans DTD et décompression bornée. Liens explicites `vault-diagram:` ; les notes affichent un aperçu PNG, pas le SVG ou le HTML du fichier. Pour draw.io, première page en aperçu, page active en export ; les styles et tracés avancés peuvent différer.
 
 ### Conventions de développement (calquées sur `lgo-video-shrinker`)
@@ -228,7 +256,7 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | Delete to Recycle Bin | `delete_note_cmd({ relativePath })` |
 | Render Markdown (GFM + wiki-links + embeds) | `render_markdown_cmd({ content, sourcePath?, expectedRoot? })` → `String` (HTML) ; expansion seulement avec `sourcePath` |
 | Diagrammes natifs | `list_diagrams_cmd({ expectedRoot })`, `read_diagram_cmd({ relativePath, expectedRoot })`, `create_diagram_cmd({ relativePath, content, expectedRoot })`, `save_diagram_cmd({ relativePath, content, expectedRevision, expectedRoot })` ; liste `[{ relativePath }]`, lecture/écritures `{ relativePath, content, revision }` |
-| Liens entrants | `get_backlinks_cmd({ target, expectedRoot? })` → `[{ source, line, alias? }]` ; `target` relatif au vault, `line` à partir de 1 |
+| Liens entrants | `get_backlinks_cmd({ target, expectedRoot? })` → `[{ source, line, alias? }]` ; wiki-links, embeds et liens Markdown/de référence (sans alias) ; `target` relatif au vault, `line` à partir de 1 |
 | Load global preferences | `load_preferences_cmd` → `Preferences` ; défaut si absent/corrompu dans `app_config_dir()/preferences.json` |
 | Save global preferences | `save_preferences_cmd({ preferences: { sidebarWidth } })` → `Preferences` ; entier 160..480, champs inconnus refusés, écriture atomique |
 | Recherche lexicale floue | `search_notes_cmd({ query, limit? })` → `SearchResponse` ; FTS5 + distance OSA, extraits structurés |
@@ -236,6 +264,9 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | Reconstruire l’index | `reindex_vault_cmd()` → `ReindexStatus` (reconstruit aussi l'index des tâches) |
 | Lister les favoris | `list_bookmarks_cmd({ expectedRoot })` → `BookmarkList { bookmarks }` |
 | Basculer un favori | `toggle_bookmark_cmd({ relativePath, expectedRoot })` → `BookmarkList` ; note `.md` existante requise |
+| Lister les tags du vault | `list_tags_cmd({ expectedRoot })` → `[{ tag, count }]` |
+| Lire l'arborescence de tags | `get_tag_tree_cmd({ expectedRoot })` → arbre résolu `{ version, nodes: [{ id, label, tag, count, notes, children }] }` ; `tag_tree_corrupt` si le fichier est illisible |
+| Enregistrer l'arborescence de tags | `save_tag_tree_cmd({ tree: { version: 1, nodes }, expectedRoot })` → arbre résolu ; `invalid_tag_tree` / `tag_tree_corrupt` (jamais d'écrasement) |
 | Menu natif Windows | `set_menu_state_cmd({ language, mode })` ; `quit_app_cmd()` après garde de sauvegarde UI |
 | Événement de vault | `vault://event` → `{ kind: "create" / "update" / "delete", path, rootPath }` |
 | Événement du menu natif | `menu://action` → identifiant chaîne d'une action (voir STACK §4.2) |
@@ -254,7 +285,7 @@ Les commandes Tauri dépendant du vault acceptent `expectedRoot` (obligatoire po
 | `PUT /api/notes/{*path}` | `save_note_cmd` | `{ content, expectedModifiedAt?, expectedRevision?, expectedRoot? }`, 409 en cas de conflit |
 | `DELETE /api/notes/{*path}` | `delete_note_cmd` | 204, suppression vers la Corbeille |
 | `GET /api/vault/folders?expectedRoot=…` | `list_folders_cmd` | Dossiers physiques relatifs `string[]` (`""` = racine) |
-| `POST /api/vault/move-note?expectedRoot=…` | `move_note_cmd` | `{ relativePath, folder, expectedRevision }` → `{ note, bookmarks }` ; 409 si source obsolète/absente, cible occupée ou vault différent |
+| `POST /api/vault/move-note?expectedRoot=…` | `move_note_cmd` | `{ relativePath, folder, expectedRevision }` → `{ note, bookmarks }` ; `409` si source obsolète/absente, cible occupée ou vault différent ; `500 MOVE_PARTIAL` si le lien de destination existe mais que la mise à la corbeille de la source a échoué |
 | `GET`, `POST /api/diagrams` | `list_diagrams_cmd`, `create_diagram_cmd` | Liste ou création sans écrasement (`201`) |
 | `GET`, `PUT /api/diagrams/{*path}` | `read_diagram_cmd`, `save_diagram_cmd` | Contenu natif + révision ; `expectedRevision` obligatoire pour sauvegarder, `409` si changé |
 | `POST /api/render` | `render_markdown_cmd` | `{ content, sourcePath? }` → `{ html }` |
@@ -267,6 +298,11 @@ Les commandes Tauri dépendant du vault acceptent `expectedRoot` (obligatoire po
 | `POST /api/reindex` | `reindex_vault_cmd` | `{ notesIndexed, indexedAt }` ; reconstruction manuelle (recherche + tâches) |
 | `GET /api/bookmarks` | `list_bookmarks_cmd` | `{ bookmarks: string[] }` ; `<vault>/.lgo-sidian/bookmarks.json`, liste vide si absent/corrompu |
 | `POST /api/bookmarks/toggle` | `toggle_bookmark_cmd` | `{ relativePath }` → `{ bookmarks }` à jour ; `404` si note inexistante |
+| `GET /api/tags` | `list_tags_cmd` | `[{ tag, count }]` |
+| `GET /api/tag-tree` | `get_tag_tree_cmd` | Arbre résolu ; `<vault>/.lgo-sidian/tag-tree.json`, vide si absent ; `409 tag_tree_corrupt` |
+| `PUT /api/tag-tree` | `save_tag_tree_cmd` | `{ version: 1, nodes }` → arbre résolu ; `400 invalid_tag_tree`, `409 tag_tree_corrupt`, `500 tag_tree_unavailable` |
+
+Les boutons de création de diagrammes dans la note réutilisent les commandes Tauri et routes HTTP existantes ; l’insertion Markdown est gérée côté frontend.
 
 Diagrammes : `413 diagram_too_large` au-delà de 2 Mio UTF-8 décodés et `413 diagram_body_too_large` au-delà de la limite du corps JSON Axum, distincte du plafond de 13 Mio du proxy nginx. La TNR envoie exactement le premier octet hors limite : avec un transfert encore en cours lors du rejet, une connexion HTTP native peut se fermer avant lecture du `413`.
 
@@ -320,11 +356,13 @@ node --test tests/api.test.mjs
 - ✅ Live Preview robuste sur les notes à frontmatter YAML / tableaux / blocs de code (widgets multi-lignes via StateField, aucun `RangeError`) ; cache HTTP nginx maîtrisé (`no-cache` sur index.html, assets immutables)
 - ✅ Serveur HTTP `axum` + Docker local **0.5.0** opérationnel sur **http://localhost:3038** ; montages du vault, des préférences et de l'index conservés.
 - ✅ Dépôt GitHub public : https://github.com/lghio/lgo-sidian (dernière release Windows : `v0.4.2`).
-- ✅ Recherche lexicale floue desktop/HTTP : panneau dédié `Ctrl/Cmd+K`, FTS5 persistant hors vault, fautes/variantes et multi-mots classés, extraits sûrs FR/EN
+- ✅ Recherche lexicale floue desktop/HTTP : panneau dédié `Ctrl/Cmd+Maj+F` (alias `Ctrl/Cmd+K`), FTS5 persistant hors vault, fautes/variantes et multi-mots classés, extraits sûrs FR/EN
 - ✅ V2 : backlinks, embeds de notes, watcher et rafraîchissement des vues, menu Windows natif FR/EN et palette `Ctrl/Cmd+P`.
 - ✅ Diagrammes locaux : création, import, édition et export PNG/SVG des fichiers Excalidraw et draw.io.
+- ✅ Boutons Excalidraw et draw.io : création et édition intégrées à la note en Édition et Live Preview. En Split, la création ou le clic sur le titre de l’aperçu ouvre le panneau Diagrammes ; en Lecture, seul le clic sur le titre permet de rouvrir le dessin.
 - ✅ Déplacement Markdown par `Ctrl+Maj+M` ou bouton en bas de l’explorateur : filtre FR/EN, racine et dossiers vides, sauvegarde préalable, sans écrasement.
-- ✅ Desktop **v0.4.0 publié** : setup NSIS x64 signé, `.sig` et `latest.json` vérifiés. Installation WebView2 et cycle de mise à jour réel à tester.
+- ✅ V3 locale, non publiée (TNR PASS 2026-12-28) : backlinks des liens Markdown et de référence ; 4ᵉ vue **Tags** (arbre persistant `tag-tree.json`, `GET /api/tags`, `GET`/`PUT /api/tag-tree`) ; raccourcis affichés dans la palette et recherche du vault `Ctrl/Cmd+Maj+F`. WebView2 natif et Docker non vérifiés.
+- ✅ Desktop **v0.4.2 publié** : setup NSIS x64, `.sig` et `latest.json` disponibles. Installation WebView2 et cycle de mise à jour réel à tester.
 - ✅ CSP configurée desktop (`tauri.conf.json`, `script-src 'self' 'unsafe-inline'` pour l'IPC Tauri) et web (`nginx.conf`, `script-src 'self'` strict) : `default-src 'self'`, `style-src 'self' 'unsafe-inline'` (CodeMirror), headers `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` ; vérifiée sur Docker (`/`, `/assets/*`, `/api/*`)
 - ✅ Binaires desktop/serveur séparés par features Cargo (`desktop` défaut / `server`) : plus de risque d'embarquer le mauvais binaire dans le NSIS
 - ✅ Toolbar 3 vues + Bookmarks : icônes SVG avec tooltips i18n FR/EN dans la sidebar, favori au survol des notes, persistance `<vault>/.lgo-sidian/bookmarks.json` partagée desktop/HTTP (`GET /api/bookmarks`, `POST /api/bookmarks/toggle`), cleanup à la suppression ; 6 tests Rust + 4 tests JS + 2 tests HTTP validés sur fixture isolée (73/73 JS, 33/33 Rust lib, 6/6 serveur)
@@ -334,8 +372,9 @@ node --test tests/api.test.mjs
 ## Next steps
 
 1. Configurer `LGO_SIDIAN_HOST_VAULT` et des tokens individuels à haute entropie pour l'accès distant.
-2. Valider dans le navigateur et WebView2 : recherche `Ctrl/Cmd+K`, pertinence/surlignage, ouverture des notes, split bar tactile, persistance après rechargement et changement de token.
+2. Valider dans le navigateur et WebView2 : recherche `Ctrl/Cmd+Maj+F` (alias `Ctrl/Cmd+K`), pertinence/surlignage, ouverture des notes, split bar tactile, persistance après rechargement et changement de token.
 3. Tester l'UI depuis Android (`http://192.168.1.14:3038` en Wi-Fi ou `http://100.94.5.19:3038` via Tailscale) et ajuster l'ergonomie tactile.
 4. `tasks` V1.1 (cf. `PLAN/tasks.md`) : widget Live Preview pour les blocs `tasks` hors curseur, cocher/décocher depuis les résultats avec gestion de conflit, plages de dates et dates naturelles, statuts personnalisés, `status.name`, placeholders `{{query.file.*}}`.
-5. Valider les lots V2 et diagrammes dans WebView2 sur un profil Windows isolé : Quitter après modification et après conflit, ouverture et export PNG/SVG des deux formats. Restent hors périmètre : dossiers vides, thème sombre, à-propos et recherche étendue (`PLAN/search.md`).
-6. Installer le [setup signé v0.4.0](https://github.com/lghio/lgo-sidian/releases/tag/v0.4.0), valider WebView2 et tester la mise à jour depuis la v0.2.4 sur un profil Windows isolé.
+5. Valider le déplacement et les diagrammes dans WebView2 sur un profil Windows isolé : raccourci et bouton, Quitter après modification et après conflit, ouverture et export PNG/SVG. Les dossiers vides restent masqués dans l'explorateur, mais sont proposés comme destinations de déplacement. Thème sombre, à-propos et recherche étendue (`PLAN/search.md`) restent hors périmètre.
+6. Installer le [setup signé v0.4.2](https://github.com/lghio/lgo-sidian/releases/tag/v0.4.2), valider WebView2 et tester la mise à jour depuis une version publiée antérieure sur un profil Windows isolé.
+7. V3 : valider sous WebView2 (vue Tags, raccourcis, `AltGr` sur clavier physique, `Cmd` sur macOS), la conservation du brouillon pendant le rafraîchissement de la vue Tags, rejouer `drawio-browser.py` / `excalidraw-browser.py`, puis décider de la publication (mineure 0.6.0 suggérée). Évaluer un index des backlinks pour les grands vaults.

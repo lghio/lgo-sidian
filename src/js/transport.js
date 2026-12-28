@@ -245,6 +245,28 @@ export async function toggleBookmark(relativePath, expectedRoot) {
   return data?.bookmarks ?? [];
 }
 
+/** Tags du vault avec leur nombre de notes : `[{ tag, count }]`. */
+export async function listTags(expectedRoot) {
+  const data = IS_TAURI
+    ? await invoke('list_tags_cmd', { expectedRoot })
+    : await request('GET', '/api/tags');
+  return Array.isArray(data) ? data : [];
+}
+
+/** Arbre de tags résolu : `{ version, nodes: [{ id, label, tag, count, notes, children }] }`. */
+export async function getTagTree(expectedRoot) {
+  return IS_TAURI
+    ? invoke('get_tag_tree_cmd', { expectedRoot })
+    : request('GET', '/api/tag-tree');
+}
+
+/** Enregistre la configuration `{ version, nodes }` et renvoie l'arbre résolu. */
+export async function saveTagTree(tree, expectedRoot) {
+  return IS_TAURI
+    ? invoke('save_tag_tree_cmd', { tree, expectedRoot })
+    : request('PUT', '/api/tag-tree', tree);
+}
+
 export async function reindexVault(expectedRoot) {
   return IS_TAURI
     ? invoke('reindex_vault_cmd', { expectedRoot })

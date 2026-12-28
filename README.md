@@ -16,7 +16,7 @@ Le même cœur Rust et le même frontend sont exposés de deux façons :
 - **i18n** FR (défaut) / EN.
 - **Desktop Windows** : setup NSIS avec auto-update signé, contrôle au démarrage, dialogue FR/EN avec version et notes, installation passive après sauvegarde préalable des notes modifiées, puis redémarrage NSIS. Build local `setup.exe` + `.sig` validé ; cycle réel à tester. Bouton manuel réservé à Tauri ; aucun appel updater sur le web.
 - **Sidebar redimensionnable** : poignée verticale souris/tactile et clavier (flèches, `Maj` + flèches, `Home`/`End`) ; `Entrée` ou double-clic réinitialise à 260 px. La préférence globale est synchronisée par identité/runtime, avec cache local de secours.
-- **Recherche lexicale floue** : panneau dédié (`Ctrl/Cmd+K`), titres et contenu, accents/casse, petites fautes OSA, requêtes multi-mots classées, boost phrase/titre et extraits surlignés sans injection HTML. Ce n’est **pas un RAG génératif** : aucun IA, embedding ou service externe.
+- **Recherche lexicale floue** : panneau dédié (`Ctrl/Cmd+Maj+F`, alias `Ctrl/Cmd+K` ; `Ctrl/Cmd+F` reste la recherche dans la note ouverte), titres et contenu, accents/casse, petites fautes OSA, requêtes multi-mots classées, boost phrase/titre et extraits surlignés sans injection HTML. Ce n’est **pas un RAG génératif** : aucun IA, embedding ou service externe.
 
 ## Lot V2 — candidat v0.3.0, sans release
 
@@ -25,6 +25,13 @@ Le même cœur Rust et le même frontend sont exposés de deux façons :
 - **Surveillance du vault** : les modifications externes mettent à jour l'explorateur, les récents, la recherche et les tâches. Si la note ouverte est modifiée localement, son texte est conservé.
 - **Palette `Ctrl/Cmd+P`** : recherchez une note ou une commande par correspondance floue ; choisissez au clavier ou à la souris.
 - **Menu natif Windows** : langue et mode suivent l'interface ; l'action Quitter est annulée si la note modifiée ne peut pas être sauvegardée. Le menu web ne change pas.
+
+## Lot V3 — local, non publié
+
+- **Liens entrants Markdown** : en plus des `[[liens]]`, le panneau compte les liens Markdown `[texte](chemin.md#section)` et les liens de référence résolus (ligne d’utilisation, pas de définition). Le chemin est relatif au dossier de la note source (`./` et `../` acceptés dans le vault, sans recherche par nom ailleurs) ; le fragment est ignoré et `%20` décodé une fois. Casse ignorée comme pour les wiki-links. Sont ignorés : liens externes (`http:`, `file:`, `mailto:`, `C:`), chemins absolus, ancres seules, images (un lien qui entoure une image compte), fichiers non `.md`, cibles absentes, masquées ou hors vault, frontmatter, code et HTML brut. Une entrée par lien, sans alias.
+- **Vue Tags** : 4ᵉ icône de la barre latérale, après Bookmarks ; le filtre s’y applique. Créez un arbre de nœuds (libellé + tag), imbriquez-les et choisissez leur ordre. Chaque nœud liste à plat les notes portant **exactement** son tag (`#orga` n’inclut ni `#orga/rh` ni `#organisation`), triées par nom, avec leur nombre et le chemin en info-bulle ; un nœud enfant filtre sur son propre tag. Une note taguée deux fois apparaît dans deux nœuds, sans être copiée ni déplacée. Gestion au clavier : ajout avec autocomplétion des tags du vault (`#` facultatif), renommage, monter/descendre, indenter/désindenter, suppression (les enfants prennent la place du nœud ; aucune note n’est modifiée). Pas de glisser-déposer. Tags lus dans le frontmatter (`tags:` en liste, `[a, b]` ou chaîne) et dans le corps (`#tag`, hors code, HTML, commentaires et liens), insensibles à la casse. L’arbre est enregistré dans `<vault>/.lgo-sidian/tag-tree.json` (partagé desktop/Web) ; s’il est corrompu, la vue affiche une erreur avec **Réessayer** et ne l’écrase jamais. Limites : un tag numérique (`#1`) compte, contrairement à Obsidian ; deux nœuds peuvent porter le même tag.
+- **Raccourcis** : la palette `Ctrl/Cmd+P` affiche le raccourci des commandes qui en ont un (`Ctrl+1` à `Ctrl+4`, `Ctrl+E`, `Ctrl+Maj+F` ; `⌘`/`⇧⌘` sur macOS), lisible par les lecteurs d’écran. `Ctrl/Cmd+Maj+F` ouvre la recherche du vault, curseur dans le champ, depuis l’éditeur ou l’explorateur. `Ctrl+1` à `Ctrl+4` suivent la touche physique (AZERTY sans `Maj`) ; `AltGr` est exclu et `Ctrl+Maj+K` supprime de nouveau la ligne dans l’éditeur.
+- **API** : `GET /api/tags`, `GET /api/tag-tree` et `PUT /api/tag-tree` (équivalents Tauri `list_tags_cmd`, `get_tag_tree_cmd`, `save_tag_tree_cmd`) ; détail dans [STACK.md](./STACK.md).
 
 ## Diagrammes locaux
 

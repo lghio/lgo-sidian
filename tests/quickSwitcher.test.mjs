@@ -52,6 +52,7 @@ function fixture() {
   }
   const [dialog, input, list, status, closeButton, editor, actionFocus] = Array.from({ length: 7 }, node);
   doc.defaultView = node();
+  doc.defaultView.navigator = { platform: 'Win32' };
   doc.body = node();
   dialog.open = false;
   dialog.showModal = () => { dialog.open = true; };
@@ -74,6 +75,15 @@ test('opening, keyboard/click selection and Escape respect focus and run only th
   const open = () => doc.defaultView.emit('keydown', { key: 'p', ctrlKey: true });
   open();
   assert.equal(doc.activeElement, input);
+  const [modeOption, newNoteOption] = list.children;
+  const [head] = modeOption.children;
+  const [, keys, spoken] = head.children;
+  assert.equal(keys.textContent, 'Ctrl+2');
+  assert.equal(keys.attrs.get('aria-hidden'), 'true');
+  assert.equal(spoken.textContent, ' (raccourci : Ctrl+2)');
+  assert.equal(modeOption.attrs.get('aria-keyshortcuts'), 'Control+2');
+  assert.equal(newNoteOption.children[0].children.length, 1, 'no shortcut shown without a binding');
+  assert.equal(newNoteOption.attrs.has('aria-keyshortcuts'), false);
   assert.equal(input.attrs.get('aria-expanded'), 'true');
   input.emit('keydown', { key: 'ArrowDown' });
   assert.equal(list.children[1].attrs.get('aria-selected'), 'true');

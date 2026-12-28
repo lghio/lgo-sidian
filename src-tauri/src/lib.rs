@@ -29,6 +29,9 @@ mod desktop {
     };
     use crate::core::render::{render_markdown, render_note_markdown};
     use crate::core::search::{ReindexStatus, SearchIndex, SearchResponse};
+    use crate::core::tags::{
+        load_tag_tree, save_tag_tree, tag_tree_from_value, ResolvedTagTree, TagCount,
+    };
     use crate::core::tasks::{query_tasks, today_local, TaskQueryResult};
     use crate::core::types::{AppInfo, BookmarkList, NoteContent, NoteMeta, VaultInfo};
     use crate::core::vault::{
@@ -335,6 +338,42 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn list_tags_cmd(
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<Vec<TagCount>, String> {
+        vault_operation(&state, expected_root, |root, indexes| {
+            Ok(indexes.tags(root)?.tags())
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn get_tag_tree_cmd(
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<ResolvedTagTree, String> {
+        vault_operation(&state, expected_root, |root, indexes| {
+            let tree = load_tag_tree(root)?;
+            Ok(indexes.tags(root)?.resolve(&tree))
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn save_tag_tree_cmd(
+        tree: serde_json::Value,
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<ResolvedTagTree, String> {
+        vault_operation(&state, expected_root, move |root, indexes| {
+            let tree = save_tag_tree(root, tag_tree_from_value(tree)?)?;
+            Ok(indexes.tags(root)?.resolve(&tree))
+        })
+        .await
+    }
+
+    #[tauri::command]
     async fn get_backlinks_cmd(
         target: String,
         expected_root: Option<String>,
@@ -472,6 +511,9 @@ mod desktop {
                 save_diagram_cmd,
                 list_bookmarks_cmd,
                 toggle_bookmark_cmd,
+                list_tags_cmd,
+                get_tag_tree_cmd,
+                save_tag_tree_cmd,
                 get_backlinks_cmd,
                 render_markdown_cmd,
                 load_preferences_cmd,

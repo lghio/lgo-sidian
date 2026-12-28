@@ -18,8 +18,8 @@ cargo test --manifest-path src-tauri/Cargo.toml --bin lgo-sidian-server
 
 # TNR HTTP UNIQUEMENT contre une fixture isolée (jamais le vault personnel)
 $env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
-# Si la fixture exige un token jetable :
-$env:LGO_SIDIAN_TEST_TOKEN = '<token-jetable>'; $env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
+# Si la fixture exige un token jetable (serveur LGO_SIDIAN_REQUIRE_AUTH=true) et un vault temporaire vide :
+$env:LGO_SIDIAN_TEST_TOKEN = '<token-jetable>'; $env:LGO_SIDIAN_TEST_VAULT = '<%TEMP%\lgo-sidian-http-*\vault>'; $env:LGO_SIDIAN_TEST_URL = 'http://localhost:<port-fixture>'; npm run test:js
 
 # Étapes isolées
 npm run build                  # Vite -> src-tauri/target/frontend-dist/
@@ -34,7 +34,7 @@ cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 
 - `tests/modes.test.mjs` : 4 modes (`edit`, `live`, `split`, `view`), cycle, i18n, décodage `[[...]]`
 - `tests/formatting.test.mjs` : wrap/unwrap gras/italique/barré/code, titres, listes/tâches/citations, continuation `Enter`, autocomplétion `[[`, snippets
-- `tests/api.test.mjs` : health, CRUD, conflit `409`, rendu `comrak`/wiki-links, suppression Corbeille (ignoré si `LGO_SIDIAN_TEST_URL` absent)
+- `tests/api.test.mjs` : health, CRUD, conflit `409`, rendu `comrak`/wiki-links, suppression Corbeille, backlinks Markdown, tags et `tag-tree` (ignoré si `LGO_SIDIAN_TEST_URL` absent). Les mutations exigent aussi `LGO_SIDIAN_TEST_VAULT` pointant vers un vault vide `%TEMP%\lgo-sidian-http-*\vault`, servi par un serveur lancé avec `LGO_SIDIAN_REQUIRE_AUTH=true` et un token jetable (`LGO_SIDIAN_TEST_TOKEN`) ; voir [DOCKER-LOCAL.md](../../../DOCKER-LOCAL.md#tnr-http-sur-fixture-isolée).
 - Rust (`src-tauri/src/core/`) : normalisation chemins Windows, traversal, ignore rules, écriture atomique, conflit `expectedModifiedAt`, frontmatter, HTML échappé
 
 ## Procédure

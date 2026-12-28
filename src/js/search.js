@@ -1,10 +1,12 @@
 import { t } from './i18n.js';
+import { matchesCommand } from './shortcuts.js';
 
 export const SEARCH_DEBOUNCE_MS = 250;
 export const SEARCH_RESULT_LIMIT = 50;
 
+/** Ctrl/Cmd+Maj+F, avec Ctrl/Cmd+K en alias (capturé avant CodeMirror). */
 export function isSearchShortcut(event) {
-  return (event.ctrlKey || event.metaKey) && !event.altKey && event.key?.toLowerCase() === 'k';
+  return matchesCommand(event, 'search');
 }
 
 /** Ajoute des segments sans interpréter leur contenu comme du HTML. */

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::search::{ReindexStatus, SearchIndex};
+use super::tags::TagIndex;
 use super::tasks::TaskIndex;
 use super::types::NoteContent;
 use super::vault::{display_path, normalize_public_note, public_note_path};
@@ -12,6 +13,7 @@ pub struct VaultIndexes {
     path: Option<PathBuf>,
     search: Option<SearchIndex>,
     tasks: Option<TaskIndex>,
+    tags: Option<TagIndex>,
     rebuild_search: bool,
 }
 
@@ -43,12 +45,20 @@ impl VaultIndexes {
         Ok(self.tasks.as_ref().unwrap())
     }
 
+    pub fn tags(&mut self, root: &Path) -> Result<&TagIndex, String> {
+        if self.tags.is_none() {
+            self.tags = Some(TagIndex::build(root)?);
+        }
+        Ok(self.tags.as_ref().unwrap())
+    }
+
     pub fn reindex(&mut self, root: &Path) -> Result<ReindexStatus, String> {
         let result = self.search(root).and_then(|index| index.rebuild(root));
         if result.is_err() {
             self.invalidate_search();
         }
         self.tasks = TaskIndex::build(root).ok();
+        self.tags = TagIndex::build(root).ok();
         result
     }
 
@@ -94,6 +104,9 @@ impl VaultIndexes {
         if let Some(tasks) = self.tasks.as_mut() {
             tasks.upsert_note(&note.relative_path, &note.content);
         }
+        if let Some(tags) = self.tags.as_mut() {
+            tags.upsert_note(&note.relative_path, &note.content);
+        }
     }
 
     pub fn remove(&mut self, path: &str) {
@@ -106,6 +119,9 @@ impl VaultIndexes {
         }
         if let Some(tasks) = self.tasks.as_mut() {
             tasks.remove_note(path);
+        }
+        if let Some(tags) = self.tags.as_mut() {
+            tags.remove_note(path);
         }
     }
 }

@@ -1,5 +1,6 @@
-import { t } from './i18n.js';
+import { getLanguage, t } from './i18n.js';
 import { MESSAGES } from './messages.js';
+import { commandShortcutLabel, isMacPlatform } from './shortcuts.js';
 
 const normalize = (value) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 
@@ -78,10 +79,28 @@ export function initQuickSwitcher({ dialog, input, list, status, closeButton, ge
       const label = doc.createElement('span');
       label.className = 'search-result-title';
       label.textContent = item.label;
+      const head = doc.createElement('span');
+      head.className = 'switcher-head';
+      head.append(label);
+      const shortcut = item.command
+        ? commandShortcutLabel(item.command, { mac: isMacPlatform(doc.defaultView?.navigator), lang: getLanguage() })
+        : null;
+      if (shortcut) {
+        // Visuel (⌘/⇧ sur macOS) masqué aux lecteurs d’écran, remplacé par un texte explicite.
+        const keys = doc.createElement('kbd');
+        keys.className = 'switcher-shortcut';
+        keys.setAttribute('aria-hidden', 'true');
+        keys.textContent = shortcut.text;
+        const spoken = doc.createElement('span');
+        spoken.className = 'visually-hidden';
+        spoken.textContent = ` (${t('switcherShortcut').replace('{keys}', shortcut.spoken)})`;
+        head.append(keys, spoken);
+        option.setAttribute('aria-keyshortcuts', shortcut.aria);
+      }
       const detail = doc.createElement('span');
       detail.className = 'search-result-path';
       detail.textContent = item.detail;
-      option.append(label, detail);
+      option.append(head, detail);
       option.addEventListener('click', () => choose(index));
       list.append(option);
     }

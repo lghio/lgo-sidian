@@ -28,7 +28,7 @@
 │  │ Frontend UI (Vanilla JS ES modules + CodeMirror 6 + CSS tokens)   │  │
 │  │  • Vault explorer (arborescence, favoris, fichiers récents)        │  │
 │  │  • Markdown editor + live preview / reading view (4 modes)        │  │
-│  │  • Wiki-link autocomplete, recherche floue Ctrl/Cmd+K             │  │
+│  │  • Wiki-link autocomplete, recherche floue Ctrl/Cmd+Maj+F         │  │
 │  │  • Split bar verticale, sélection vault, bannière de mise à jour  │  │
 │  │  • i18n EN/FR (data-i18n*), RGAA / WCAG 2.1 AA palette            │  │
 │  └───────────────┬───────────────────────────────────▲───────────────┘  │
@@ -155,6 +155,9 @@ Commandes enregistrées par `invoke_handler` (`src-tauri/src/lib.rs`) :
 | Save global preferences | `save_preferences_cmd` | `preferences: { sidebarWidth: integer 160..480 }` | `Result<Preferences, String>` ; `app_config_dir()/preferences.json`, écriture atomique |
 | List bookmarks | `list_bookmarks_cmd` | `expectedRoot: Option<String>` | `Result<BookmarkList { bookmarks }, String>` ; `<vault>/.lgo-sidian/bookmarks.json`, défaut si absent/corrompu |
 | Toggle bookmark | `toggle_bookmark_cmd` | `relativePath: String, expectedRoot: Option<String>` | `Result<BookmarkList, String>` ; note `.md` existante requise, écriture atomique |
+| List tags | `list_tags_cmd` | `expectedRoot: Option<String>` | `Result<Vec<{ tag, count }>, String>` ; tags normalisés (minuscules, sans `#`) triés, index dérivé |
+| Get tag tree | `get_tag_tree_cmd` | `expectedRoot: Option<String>` | `Result<{ version, nodes: [{ id, label, tag, count, notes: [{ relativePath, name }], children }] }, String>` ; `<vault>/.lgo-sidian/tag-tree.json`, arbre vide si absent, `tag_tree_corrupt` si illisible (jamais réécrit) |
+| Save tag tree | `save_tag_tree_cmd` | `tree: { version: 1, nodes: [{ id, label, tag, children }] }, expectedRoot: Option<String>` | `Result<arbre résolu, String>` ; validation stricte (`invalid_tag_tree`), écriture atomique, refus `tag_tree_corrupt` si le fichier existant est illisible |
 | État du menu natif | `set_menu_state_cmd` | `language: "fr" / "en", mode: "edit" / "live" / "split" / "view"` | `Result<(), String>` ; libellés et coche du mode courant |
 | Quitter | `quit_app_cmd` | Aucun | Ferme l'application ; l'UI l'appelle uniquement après la garde de sauvegarde |
 
@@ -193,6 +196,9 @@ Toutes les routes sauf `GET /api/health` (publique) passent par le middleware `a
 | `PUT /api/preferences` | `{ sidebarWidth: integer 160..480 }`, `deny_unknown_fields`, écriture atomique `<64hex>.json` dans `LGO_SIDIAN_CONFIG_DIR` |
 | `GET /api/bookmarks` | `{ bookmarks: string[] }` (chemins relatifs `.md`, triés, dédupliqués) ; liste vide si absent/corrompu |
 | `POST /api/bookmarks/toggle` | `{ relativePath }` → `{ bookmarks: string[] }` à jour ; `404` si la note n'existe pas ; écriture atomique |
+| `GET /api/tags` | `[{ tag, count }]` (tags du vault normalisés, triés) |
+| `GET /api/tag-tree` | Arbre résolu `{ version, nodes: [{ id, label, tag, count, notes, children }] }` ; arbre vide si absent ; `409 tag_tree_corrupt` si le fichier est illisible |
+| `PUT /api/tag-tree` | `{ version: 1, nodes }` → arbre résolu ; `400 invalid_tag_tree` ; `409 tag_tree_corrupt` (fichier existant jamais écrasé) ; `500 tag_tree_unavailable` |
 
 Variables d'environnement du serveur : `LGO_SIDIAN_VAULT` (`/app/vault`), `LGO_SIDIAN_CONFIG_DIR` (`/app/config`), `LGO_SIDIAN_INDEX_DIR` (`/app/index`), `LGO_SIDIAN_BIND` (`127.0.0.1:8000`), `LGO_SIDIAN_TOKEN`, `LGO_SIDIAN_TOKENS`, `LGO_SIDIAN_REQUIRE_AUTH`.
 
@@ -265,7 +271,7 @@ lgo-sidian/
 │       ├── editor.js                  # CodeMirror 6, keymaps, recherche, autocomplétion [[
 │       ├── formatting.js / livePreview.js  # Helpers de formatage + plugin Live Preview
 │       ├── sidebar.js                 # Split bar verticale, clamp pur et préférences
-│       ├── search.js                  # Panneau Ctrl/Cmd+K, debounce, extraits text/mark
+│       ├── search.js                  # Panneau Ctrl/Cmd+Maj+F (alias Ctrl/Cmd+K), debounce, extraits text/mark
 │       ├── backlinks.js / embeds.js / quickSwitcher.js / vaultWatcher.js / nativeMenu.js
 │       ├── bookmarks.js               # Helpers purs favoris
 │       └── modes.js / i18n.js / messages.js / utils.js

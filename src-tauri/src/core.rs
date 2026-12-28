@@ -8,6 +8,7 @@ pub mod note;
 pub mod preferences;
 pub mod render;
 pub mod search;
+pub mod tags;
 pub mod tasks;
 pub mod types;
 pub mod vault;

@@ -26,6 +26,10 @@ use lgo_sidian_lib::core::preferences::{
     ensure_config_dir, load_preferences, save_preferences, PreferenceIdentity, Preferences,
 };
 use lgo_sidian_lib::core::render::{render_markdown, render_note_markdown};
+use lgo_sidian_lib::core::tags::{
+    load_tag_tree, save_tag_tree, tag_tree_from_value, INVALID_TAG_TREE, TAG_TREE_CORRUPT,
+    TAG_TREE_UNAVAILABLE,
+};
 use lgo_sidian_lib::core::tasks::{query_tasks, today_local};
 use lgo_sidian_lib::core::types::{AppInfo, BookmarkList, VaultInfo};
 use lgo_sidian_lib::core::vault::{display_path, list_folders, list_notes, validate_root};
@@ -682,6 +686,60 @@ async fn tasks_query(
     }
 }
 
+fn tag_tree_error(error: String) -> Response {
+    let (status, code) = match error.as_str() {
+        TAG_TREE_CORRUPT => (StatusCode::CONFLICT, TAG_TREE_CORRUPT),
+        INVALID_TAG_TREE => (StatusCode::BAD_REQUEST, INVALID_TAG_TREE),
+        TAG_TREE_UNAVAILABLE => (StatusCode::INTERNAL_SERVER_ERROR, TAG_TREE_UNAVAILABLE),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "tags_unavailable"),
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": code, "code": code })),
+    )
+        .into_response()
+}
+
+/// Tags du vault avec leur nombre de notes (autocomplétion de l'arbre).
+async fn get_tags(State(st): State<Arc<ServerState>>) -> Response {
+    match indexed_mutation(st, |indexes, root| Ok(indexes.tags(root)?.tags())).await {
+        Ok(tags) => Json(tags).into_response(),
+        Err(error) => tag_tree_error(error),
+    }
+}
+
+/// Arbre de tags résolu (nœuds + notes à plat). Un fichier corrompu → 409.
+async fn get_tag_tree(State(st): State<Arc<ServerState>>) -> Response {
+    match indexed_mutation(st, |indexes, root| {
+        let tree = load_tag_tree(root)?;
+        Ok(indexes.tags(root)?.resolve(&tree))
+    })
+    .await
+    {
+        Ok(tree) => Json(tree).into_response(),
+        Err(error) => tag_tree_error(error),
+    }
+}
+
+/// Enregistre l'arbre (validation stricte, écriture atomique) et le renvoie résolu.
+async fn put_tag_tree(
+    State(st): State<Arc<ServerState>>,
+    payload: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let Ok(Json(value)) = payload else {
+        return tag_tree_error(INVALID_TAG_TREE.to_string());
+    };
+    match indexed_mutation(st, move |indexes, root| {
+        let tree = save_tag_tree(root, tag_tree_from_value(value)?)?;
+        Ok(indexes.tags(root)?.resolve(&tree))
+    })
+    .await
+    {
+        Ok(tree) => Json(tree).into_response(),
+        Err(error) => tag_tree_error(error),
+    }
+}
+
 fn build_app(st: Arc<ServerState>) -> Router {
     Router::new()
         .route("/api/health", get(health))
@@ -705,6 +763,8 @@ fn build_app(st: Arc<ServerState>) -> Router {
         )
         .route("/api/bookmarks", get(get_bookmarks))
         .route("/api/bookmarks/toggle", post(post_bookmark_toggle))
+        .route("/api/tags", get(get_tags))
+        .route("/api/tag-tree", get(get_tag_tree).put(put_tag_tree))
         .route("/api/links/backlinks", get(get_backlinks))
         .route("/api/vault/events", get(get_events))
         .route("/api/vault/folders", get(get_folders))
@@ -1621,6 +1681,103 @@ mod tests {
         .await;
         let after_delete = json_body(response).await;
         assert_eq!(after_delete["total"], 0);
+
+        drop(app);
+        drop(state);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn tag_tree_http_auth_validation_crud_and_corrupt_file() {
+        use lgo_sidian_lib::core::tags::tag_tree_path;
+        let token = "test-tag-tree-http-token";
+        let (state, app, base) = tasks_fixture(token);
+        fs::write(state.root.join("Work/Beta.md"), "---\ntags: [Orga/Codir]\n---\n# Beta #orga\n").unwrap();
+
+        for (method, uri) in [(Method::GET, "/api/tags"), (Method::GET, "/api/tag-tree"), (Method::PUT, "/api/tag-tree")] {
+            let response = send_json(app.clone(), method, uri, None, serde_json::json!({})).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
+
+        // Fichier absent → arbre vide ; tags du vault avec leurs comptes.
+        let response = send(app.clone(), Method::GET, "/api/tag-tree", Some(token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await, serde_json::json!({"version": 1, "nodes": []}));
+        let response = send(app.clone(), Method::GET, "/api/tags", Some(token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!([
+                {"tag": "lgo", "count": 1},
+                {"tag": "orga", "count": 1},
+                {"tag": "orga/codir", "count": 1},
+                {"tag": "p1", "count": 1},
+            ])
+        );
+
+        // Enregistrement Orga > Codir puis arbre résolu (correspondance exacte).
+        let tree = serde_json::json!({"version": 1, "nodes": [{
+            "id": "orga", "label": " Orga ", "tag": "#Orga",
+            "children": [{"id": "codir", "label": "Codir", "tag": "orga/codir", "children": []}]
+        }]});
+        let response = send_json(app.clone(), Method::PUT, "/api/tag-tree", Some(token), tree).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let resolved = json_body(response).await;
+        assert_eq!(resolved["nodes"][0]["label"], "Orga");
+        assert_eq!(resolved["nodes"][0]["tag"], "orga");
+        assert_eq!(resolved["nodes"][0]["count"], 1);
+        assert_eq!(resolved["nodes"][0]["notes"][0], serde_json::json!({"relativePath": "Work/Beta.md", "name": "Beta"}));
+        assert_eq!(resolved["nodes"][0]["children"][0]["count"], 1);
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(tag_tree_path(&state.root)).unwrap()).unwrap();
+        assert_eq!(saved["nodes"][0]["children"][0]["id"], "codir");
+        assert!(saved["nodes"][0].get("count").is_none(), "seule la config est écrite");
+
+        // Le CRUD de note met à jour l'arbre résolu.
+        let response = send_json(
+            app.clone(),
+            Method::PUT,
+            "/api/notes/Work/Alpha.md",
+            Some(token),
+            serde_json::json!({"content": "# Alpha #ORGA\n"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = send(app.clone(), Method::GET, "/api/tag-tree", Some(token)).await;
+        let resolved = json_body(response).await;
+        assert_eq!(resolved["nodes"][0]["count"], 2);
+        assert_eq!(resolved["nodes"][0]["notes"][0]["relativePath"], "Work/Alpha.md");
+
+        // Entrées invalides → 400 sans toucher au fichier.
+        let before = fs::read(tag_tree_path(&state.root)).unwrap();
+        for payload in [
+            serde_json::json!({"version": 2, "nodes": []}),
+            serde_json::json!({"version": 1, "nodes": [{"id": "a", "label": "", "tag": "x"}]}),
+            serde_json::json!({"version": 1, "nodes": [{"id": "a", "label": "A", "tag": "a b"}]}),
+            serde_json::json!({"version": 1, "nodes": [], "extra": true}),
+            serde_json::json!("pas un arbre"),
+        ] {
+            let response = send_json(app.clone(), Method::PUT, "/api/tag-tree", Some(token), payload).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(json_body(response).await["code"], "invalid_tag_tree");
+        }
+        assert_eq!(fs::read(tag_tree_path(&state.root)).unwrap(), before);
+
+        // Fichier corrompu → 409 en lecture et refus d'écrasement.
+        fs::write(tag_tree_path(&state.root), "{ corrompu").unwrap();
+        let response = send(app.clone(), Method::GET, "/api/tag-tree", Some(token)).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(response).await["code"], "tag_tree_corrupt");
+        let response = send_json(
+            app.clone(),
+            Method::PUT,
+            "/api/tag-tree",
+            Some(token),
+            serde_json::json!({"version": 1, "nodes": []}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(fs::read_to_string(tag_tree_path(&state.root)).unwrap(), "{ corrompu");
 
         drop(app);
         drop(state);

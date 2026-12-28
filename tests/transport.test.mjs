@@ -332,3 +332,50 @@ test('Tauri uses the scoped embed/backlink and native menu command contracts', a
     ['plugin:event|unlisten', 'vault://event'],
   ]);
 });
+
+test('tag tree uses GET /api/tags, GET+PUT /api/tag-tree and guarded Tauri commands', async (t) => {
+  const root = 'C:/Vault Tags';
+  const tags = [{ tag: 'orga', count: 2 }];
+  const resolved = { version: 1, nodes: [] };
+  const config = { version: 1, nodes: [{ id: 'orga', label: 'Orga', tag: 'orga', children: [] }] };
+  const fetchCalls = [];
+  runtime(t, {}, async (path, options) => {
+    fetchCalls.push({ path, options });
+    if (options.method === 'PUT' && JSON.parse(options.body).version !== 1) {
+      return { ok: false, status: 400, json: async () => ({ error: 'invalid_tag_tree', code: 'invalid_tag_tree' }) };
+    }
+    return { ok: true, status: 200, json: async () => (path === '/api/tags' ? tags : resolved) };
+  });
+  const web = await import('../src/js/transport.js?tag-tree-web');
+  web.setWebToken('tag-token');
+  assert.deepEqual(await web.listTags(root), tags);
+  assert.deepEqual(await web.getTagTree(root), resolved);
+  assert.deepEqual(await web.saveTagTree(config, root), resolved);
+  await assert.rejects(web.saveTagTree({ version: 9, nodes: [] }, root), (error) => {
+    assert.equal(error.code, 'invalid_tag_tree');
+    assert.equal(error.status, 400);
+    return true;
+  });
+  assert.deepEqual(fetchCalls.map(({ path, options }) => [path, options.method, options.headers.Authorization]), [
+    ['/api/tags', 'GET', 'Bearer tag-token'],
+    ['/api/tag-tree', 'GET', 'Bearer tag-token'],
+    ['/api/tag-tree', 'PUT', 'Bearer tag-token'],
+    ['/api/tag-tree', 'PUT', 'Bearer tag-token'],
+  ]);
+  assert.deepEqual(JSON.parse(fetchCalls[2].options.body), config);
+
+  const invokes = [];
+  window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+    invokes.push([cmd, args]);
+    return cmd === 'list_tags_cmd' ? tags : resolved;
+  } };
+  const desktop = await import('../src/js/transport.js?tag-tree-tauri');
+  assert.deepEqual(await desktop.listTags(root), tags);
+  assert.deepEqual(await desktop.getTagTree(root), resolved);
+  assert.deepEqual(await desktop.saveTagTree(config, root), resolved);
+  assert.deepEqual(invokes, [
+    ['list_tags_cmd', { expectedRoot: root }],
+    ['get_tag_tree_cmd', { expectedRoot: root }],
+    ['save_tag_tree_cmd', { tree: config, expectedRoot: root }],
+  ]);
+});

@@ -7,7 +7,9 @@ import {
   listBookmarks, toggleBookmark, queryTasks, getBacklinks, subscribeVaultEvents,
   setMenuState, subscribeMenuActions, quitApp,
   listFolders, moveNote,
+  listTags, getTagTree, saveTagTree,
 } from './transport.js';
+import { createTagTreeView } from './tagTreeView.js';
 import {
   normalizeBookmarkList, isBookmarked, bookmarkedNotes,
 } from './bookmarks.js';
@@ -23,6 +25,7 @@ import { changeVaultSafely } from './vaultTransition.js';
 import { createUpdaterController } from './updater.js';
 import { initBacklinks } from './backlinks.js';
 import { initQuickSwitcher } from './quickSwitcher.js';
+import { commandForEvent } from './shortcuts.js';
 import { batchVaultEvents, reconcileWatchedNote } from './vaultWatcher.js';
 import { createMenuStateSync, quitSafely } from './nativeMenu.js';
 import { memoizeEmbedRenderer, translateEmbedErrors } from './embeds.js';
@@ -54,7 +57,7 @@ const state = {
   saveTimer: null,
   previewTimer: null,
   filter: '',
-  view: ['files', 'recent', 'bookmarks'].includes(localStorage.getItem('sidebarView'))
+  view: ['files', 'recent', 'bookmarks', 'tags'].includes(localStorage.getItem('sidebarView'))
     ? localStorage.getItem('sidebarView')
     : 'files',
   bookmarks: [],
@@ -85,6 +88,23 @@ let statusKey = 'noNote';
 let statusClass = '';
 const syncMenu = createMenuStateSync(setMenuState);
 const isLocked = () => state.vaultTransition || state.quitting || state.moving;
+
+// Vue « Tags » : arborescence configurable (fichier .lgo-sidian/tag-tree.json).
+// Les notes sont listées à plat sous chaque nœud ; un clic ouvre la note.
+const tagTreeView = createTagTreeView({
+  getTagTree,
+  saveTagTree,
+  listTags,
+  getRoot: () => state.rootPath,
+  isLocked,
+  renderNote: (note) => {
+    const meta = state.notes.find((n) => n.relativePath === note.relativePath) || note;
+    const folder = note.relativePath.split('/').slice(0, -1).join('/');
+    return renderNoteItem(meta, folder);
+  },
+  requestRender: () => { if (state.view === 'tags') renderNoteList(); },
+  onError: showToast,
+});
 
 function syncPreviewScroll() {
   if (state.mode !== 'split' || syncingScroll || !state.current) return;
@@ -321,6 +341,7 @@ function renderNoteList() {
   const visible = state.notes.filter((n) => !filterActive || n.relativePath.toLowerCase().includes(q));
   if (state.view === 'recent') renderRecentList(visible);
   else if (state.view === 'bookmarks') renderBookmarkList(visible);
+  else if (state.view === 'tags') tagTreeView.render($('noteList'), state.filter);
   else renderTreeList(visible, filterActive);
   $('deleteNoteBtn').disabled = isLocked() || !state.current || state.noteMissing;
   $('moveNoteBtn').disabled = !canMoveNote();
@@ -380,13 +401,15 @@ function renderBookmarkList(visible) {
 }
 
 function applySidebarView(view) {
-  state.view = ['files', 'recent', 'bookmarks'].includes(view) ? view : 'files';
+  state.view = ['files', 'recent', 'bookmarks', 'tags'].includes(view) ? view : 'files';
   localStorage.setItem('sidebarView', state.view);
   $('viewFilesBtn').setAttribute('aria-pressed', String(state.view === 'files'));
   $('viewRecentBtn').setAttribute('aria-pressed', String(state.view === 'recent'));
   $('viewBookmarksBtn').setAttribute('aria-pressed', String(state.view === 'bookmarks'));
+  $('viewTagsBtn').setAttribute('aria-pressed', String(state.view === 'tags'));
   renderNoteList();
 }
+
 
 function showWelcome(show) {
   $('welcome').hidden = !show;
@@ -428,6 +451,7 @@ function setVault(info) {
   state.rootPath = info.rootPath;
   state.notes = info.notes;
   state.bookmarks = [];
+  tagTreeView.reset();
   localStorage.setItem('vaultPath', info.rootPath);
   $('vaultName').textContent = info.rootPath;
   clearCurrent();
@@ -599,6 +623,8 @@ function refreshDerivedViews() {
   if (state.vaultTransition) return;
   refreshBacklinks();
   searchController?.refreshActive();
+  // L'index des tags a changé côté backend : relit l'arbre résolu (pas la note ouverte).
+  tagTreeView.invalidate(state.view === 'tags');
   if (state.current?.content.includes('![[')) {
     refreshLiveEmbeds();
     if (['split', 'view'].includes(state.mode)) {
@@ -964,6 +990,7 @@ const actions = [
   { id: 'view-files', labelKey: 'viewFilesTooltip', run: () => applySidebarView('files') },
   { id: 'view-recent', labelKey: 'viewRecentTooltip', run: () => applySidebarView('recent') },
   { id: 'view-bookmarks', labelKey: 'viewBookmarksTooltip', run: () => applySidebarView('bookmarks') },
+  { id: 'view-tags', labelKey: 'viewTagsTooltip', run: () => applySidebarView('tags') },
 ];
 
 const nativeActions = new Set(['new-note', 'open-vault', 'preferences', ...MODES.map((mode) => `mode-${mode}`)]);
@@ -1146,6 +1173,7 @@ async function init() {
     switcher?.refresh();
     inlineDiagram.refreshLanguage();
     editor.redrawInlineDiagrams();
+    if (state.view === 'tags') renderNoteList();
     translateEmbedErrors($('preview'));
     translateEmbedErrors($('cmHost'));
     if (IS_TAURI) void syncMenu(getLanguage(), state.mode);
@@ -1157,6 +1185,7 @@ async function init() {
   $('viewFilesBtn').addEventListener('click', () => applySidebarView('files'));
   $('viewRecentBtn').addEventListener('click', () => applySidebarView('recent'));
   $('viewBookmarksBtn').addEventListener('click', () => applySidebarView('bookmarks'));
+  $('viewTagsBtn').addEventListener('click', () => applySidebarView('tags'));
   applySidebarView(state.view);
   $('newNoteBtn').addEventListener('click', showNewNoteDialog);
   $('newNoteForm').addEventListener('submit', async (e) => {
@@ -1249,13 +1278,14 @@ async function init() {
     openWikiLink(link);
   });
 
+  const modeShortcutIds = [...MODES.map((mode) => `mode-${mode}`), 'next-mode'];
   window.addEventListener('keydown', (e) => {
     if (!(e.ctrlKey || e.metaKey) || hasModal()) return;
-    if (e.key === '1') applyMode('edit');
-    else if (e.key === '2') applyMode('live');
-    else if (e.key === '3') applyMode('split');
-    else if (e.key === '4') applyMode('view');
-    else if (e.key.toLowerCase() === 'e') applyMode(nextMode(state.mode));
+    const id = commandForEvent(e, modeShortcutIds);
+    if (!id) return;
+    e.preventDefault();
+    if (id === 'next-mode') applyMode(nextMode(state.mode));
+    else applyMode(id.slice('mode-'.length));
   });
 
   const savedPath = localStorage.getItem('vaultPath');
