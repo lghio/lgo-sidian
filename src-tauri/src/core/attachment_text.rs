@@ -3,11 +3,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
 use image::{imageops::FilterType, GrayImage, ImageReader};
+use lopdf::{Document, LoadOptions};
 
-use super::attachments::read_attachment;
+use super::attachments::{attachment_mime, read_attachment};
 
 pub const BATCH_SIZE: usize = 32;
-const MAX_TEXT_CHARS: usize = 16_000;
+const MAX_OCR_CHARS: usize = 16_000;
+const MAX_PDF_CHARS: usize = 100_000;
+const MAX_PDF_PAGES: usize = 500;
+const MAX_PDF_STREAM_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct Job {
     pub id: i64,
@@ -17,32 +21,77 @@ pub struct Job {
 }
 
 pub enum Outcome {
-    Image(Job, Result<String, &'static str>),
-    Unavailable,
+    Text(Job, Result<String, &'static str>),
+    OcrUnavailable,
 }
 
 pub fn start(root: PathBuf, jobs: Vec<Job>) -> Result<Receiver<Outcome>, String> {
     let (send, receive) = mpsc::channel();
     std::thread::Builder::new()
-        .name("attachment-ocr".into())
+        .name("attachment-text".into())
         .spawn(move || {
-            let Ok(engine) = platform::Engine::new() else {
-                eprintln!("Image OCR unavailable: no local OCR engine or language installed");
-                let _ = send.send(Outcome::Unavailable);
-                return;
-            };
+            let mut ocr = None;
             for job in jobs {
-                let result = read_attachment(&root, &job.path)
-                    .and_then(|(_, bytes)| grayscale(&bytes, engine.max_dimension))
-                    .and_then(|image| engine.recognize(&image))
-                    .map(|text| text.chars().take(MAX_TEXT_CHARS).collect());
-                if send.send(Outcome::Image(job, result)).is_err() {
+                let result = if attachment_mime(&job.path) == Some("application/pdf") {
+                    read_attachment(&root, &job.path).and_then(|(_, bytes)| extract_pdf(&bytes))
+                } else {
+                    if ocr.is_none() {
+                        let engine = platform::Engine::new();
+                        if engine.is_err() && send.send(Outcome::OcrUnavailable).is_err() {
+                            break;
+                        }
+                        ocr = Some(engine);
+                    }
+                    let Some(Ok(engine)) = &ocr else { continue };
+                    read_attachment(&root, &job.path)
+                        .and_then(|(_, bytes)| grayscale(&bytes, engine.max_dimension))
+                        .and_then(|image| engine.recognize(&image))
+                        .map(|text| text.chars().take(MAX_OCR_CHARS).collect())
+                };
+                if send.send(Outcome::Text(job, result)).is_err() {
                     break;
                 }
             }
         })
-        .map_err(|_| "ocr_worker_unavailable".to_owned())?;
+        .map_err(|_| "attachment_text_worker_unavailable".to_owned())?;
     Ok(receive)
+}
+
+fn extract_pdf(bytes: &[u8]) -> Result<String, &'static str> {
+    let document = Document::load_mem_with_options(
+        bytes,
+        LoadOptions::with_max_decompressed_size(MAX_PDF_STREAM_BYTES),
+    )
+    .map_err(|_| "pdf_unreadable")?;
+    if document.is_encrypted() || document.was_encrypted() {
+        return Err("pdf_encrypted");
+    }
+
+    let pages = document.page_iter().take(MAX_PDF_PAGES + 1).count();
+    if pages == 0 || pages > MAX_PDF_PAGES {
+        return Err("pdf_page_count_unsupported");
+    }
+    let mut text = String::new();
+    let mut remaining = MAX_PDF_CHARS;
+    for page in 1..=pages as u32 {
+        let extracted = document
+            .extract_text_with_limit(&[page], MAX_PDF_STREAM_BYTES)
+            .map_err(|_| "pdf_text_unreadable")?;
+        for character in extracted
+            .trim()
+            .chars()
+            .chain(std::iter::once('\n'))
+            .take(remaining)
+        {
+            text.push(character);
+            remaining -= 1;
+        }
+        if remaining == 0 {
+            break;
+        }
+    }
+    text.truncate(text.trim_end().len());
+    Ok(text)
 }
 
 fn grayscale(bytes: &[u8], max_dimension: u32) -> Result<GrayImage, &'static str> {

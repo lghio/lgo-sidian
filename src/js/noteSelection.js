@@ -1,11 +1,11 @@
 import { ensureNoteSaved } from './utils.js';
 
-export async function selectNoteSafely({
+export async function selectFileSafely({
   relativePath,
   isSelectionCurrent,
   isDirty,
   saveCurrent,
-  readNote,
+  readFile,
   onSelected,
   onSaveError,
   onReadError,
@@ -17,9 +17,14 @@ export async function selectNoteSafely({
     return 'save-failed';
   }
 
+  if (!readFile) {
+    onSelected();
+    return 'selected';
+  }
+
   let note;
   try {
-    note = await readNote(relativePath);
+    note = await readFile(relativePath);
   } catch (error) {
     if (!isSelectionCurrent()) return 'stale';
     onReadError(error);

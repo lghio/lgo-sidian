@@ -201,6 +201,8 @@ export const MESSAGES = {
   searchOcrPending: ['Analyse locale du texte des images en cours…', 'Recognizing image text locally…'],
   searchOcrFailed: ['Certaines images n’ont pas pu être analysées ; leur nom reste recherchable.', 'Some images could not be processed; their names are still searchable.'],
   searchOcrUnavailable: ['OCR local indisponible : vérifiez que le moteur et une langue OCR sont installés.', 'Local OCR unavailable: check that an OCR engine and a recognition language are installed.'],
+  searchPdfPending: ['Indexation locale du texte des PDF en cours…', 'Indexing PDF text locally…'],
+  searchPdfFailed: ['Le texte de certains PDF n’a pas pu être indexé ; leur nom reste recherchable.', 'Some PDFs could not be indexed for text; their names are still searchable.'],
   attachmentListError: ['Impossible de lister les pièces jointes.', 'Could not list attachments.'],
   attachmentClose: ['Fermer l’aperçu', 'Close preview'],
   attachmentLoading: ['Chargement de l’aperçu…', 'Loading preview…'],

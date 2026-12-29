@@ -136,9 +136,9 @@ impl VaultIndexes {
         Ok(())
     }
 
-    pub fn poll_ocr(&mut self, root: &Path) -> Result<(), String> {
+    pub fn poll_attachment_text(&mut self, root: &Path) -> Result<(), String> {
         if let Some(index) = self.search.as_mut() {
-            index.poll_ocr(root)?;
+            index.poll_attachment_text(root)?;
         }
         Ok(())
     }

@@ -229,7 +229,7 @@ impl Reconciliation<'_> {
             }
             add(kind, path);
         }
-        indexes.poll_ocr(self.root)?;
+        indexes.poll_attachment_text(self.root)?;
         *self.previous = current;
         Ok(VaultChanges {
             events,

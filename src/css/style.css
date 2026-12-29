@@ -160,8 +160,8 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .welcome p { color: var(--text-muted); line-height: 1.6; }
 .welcome-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 20px; }
 
-.editor-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.editor-view[hidden], .welcome[hidden] { display: none; }
+.editor-view, .attachment-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.editor-view[hidden], .attachment-view[hidden], .welcome[hidden] { display: none; }
 .note-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 6px 14px; border-bottom: 1px solid var(--border); background: var(--bg-alt); min-height: 36px;
@@ -304,14 +304,13 @@ pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: 
 .search-result-path { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .search-result-snippet { line-height: 1.45; overflow-wrap: anywhere; }
 .search-result-snippet mark { background: #fff0a8; color: inherit; }
-.attachment-dialog[open] { display: flex; flex-direction: column; width: min(940px, 94vw); height: 90vh; box-sizing: border-box; }
-.attachment-dialog h2 { overflow-wrap: anywhere; }
+.attachment-view h2 { margin: 0; font-size: inherit; overflow-wrap: anywhere; }
 .attachment-body { flex: 1; min-height: 0; overflow: auto; text-align: center; padding: 8px; }
 .attachment-body img, .attachment-body canvas { max-width: 100%; height: auto; }
 .attachment-body img { max-height: 100%; object-fit: contain; }
-.attachment-pages { display: flex; align-items: center; justify-content: center; gap: 12px; }
+.attachment-pages { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px; }
 .attachment-pages[hidden], .attachment-status:empty { display: none; }
-.attachment-status { margin: 4px 0; }
+.attachment-status { margin: 4px 14px; }
 .switcher-dialog ul { list-style: none; margin: 0; padding: 2px; }
 .switcher-dialog input { margin-block: 8px; }
 .switcher-dialog [aria-selected="true"] {

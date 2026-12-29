@@ -21,7 +21,7 @@ import { applyAppVersion, decodeWikiTarget, formatDate, formatDateTime, parseSto
 import { initSidebar, renderMarkdownNoteCount, SIDEBAR_STORAGE_KEY } from './sidebar.js';
 import { initSearch } from './search.js';
 import { initTasks } from './tasks.js';
-import { selectNoteSafely, navigateToNoteLine } from './noteSelection.js';
+import { selectFileSafely, navigateToNoteLine } from './noteSelection.js';
 import { changeVaultSafely } from './vaultTransition.js';
 import { createUpdaterController } from './updater.js';
 import { initBacklinks } from './backlinks.js';
@@ -48,6 +48,7 @@ const drawingButtons = document.querySelectorAll('.format-bar button[data-create
 const state = {
   notes: [],
   attachments: [],
+  attachment: null,
   current: null, // { relativePath, content, modifiedAt, revision }
   dirty: false,
   vaultTransition: false,
@@ -164,6 +165,7 @@ function showUnsaved() {
 }
 
 function applyMode(mode) {
+  if (state.attachment) return;
   const next = normalizeMode(mode);
   if (!['edit', 'live'].includes(next) && inlineDiagram?.redirectToSession()) return;
   state.mode = next;
@@ -296,7 +298,7 @@ function renderNoteItem(note, subText) {
   btn.type = 'button';
   btn.className = 'note-item';
   btn.title = note.relativePath;
-  btn.setAttribute('aria-current', String(state.current?.relativePath === note.relativePath));
+  btn.setAttribute('aria-current', String((state.attachment ?? state.current?.relativePath) === note.relativePath));
   btn.textContent = note.name;
   const sub = document.createElement('span');
   sub.className = 'note-sub';
@@ -420,9 +422,10 @@ function applySidebarView(view) {
 }
 
 
-function showWelcome(show) {
-  $('welcome').hidden = !show;
-  $('editorView').hidden = show;
+function updateWorkspace() {
+  $('welcome').hidden = Boolean(state.rootPath);
+  $('editorView').hidden = !state.rootPath || Boolean(state.attachment);
+  $('attachmentView').hidden = !state.attachment;
 }
 
 function setVaultTransition(active) {
@@ -430,7 +433,6 @@ function setVaultTransition(active) {
   if (active) {
     selectToken += 1;
     stopWatchingVault();
-    attachmentViewer?.close();
   }
   updateInputLock();
   if (!active) {
@@ -444,6 +446,9 @@ function setVaultTransition(active) {
 
 function updateInputLock() {
   const locked = isLocked();
+  updateWorkspace();
+  $('attachmentView').inert = locked;
+  document.querySelectorAll('.mode-btn').forEach((button) => { button.disabled = Boolean(state.attachment); });
   editor.setReadOnly(locked || !state.current);
   document.querySelectorAll('.format-bar button').forEach((button) => { button.disabled = locked || !state.current; });
   updateDrawingButtons();
@@ -465,11 +470,16 @@ function setVault(info) {
   tagTreeView.reset();
   localStorage.setItem('vaultPath', info.rootPath);
   $('vaultName').textContent = info.rootPath;
+  clearAttachment();
   clearCurrent();
-  showWelcome(false);
   if (!state.vaultTransition) watchVault();
   void loadBookmarksForVault();
   void refreshAttachments();
+}
+
+function clearAttachment() {
+  state.attachment = null;
+  attachmentViewer.close();
 }
 
 function clearCurrent(status = 'noNote') {
@@ -646,8 +656,14 @@ async function refreshAttachments() {
 }
 
 function openAttachment(path) {
-  if (isLocked() || !state.rootPath || inlineDiagram?.redirectToSession() || hasModal()) return;
-  return attachmentViewer.open(path, state.rootPath);
+  if (hasModal()) return 'stale';
+  return selectFile(path, {
+    onSelected: (_file, rootPath) => {
+      state.attachment = path;
+      clearCurrent();
+      void attachmentViewer.open(path, rootPath);
+    },
+  });
 }
 
 function refreshDerivedViews() {
@@ -751,21 +767,33 @@ function watchVault() {
   });
 }
 
-async function selectNote(relativePath) {
+async function selectFile(relativePath, { readFile, onSelected, onReadError }) {
   if (isLocked() || !state.rootPath || inlineDiagram?.redirectToSession()) return 'stale';
   const token = ++selectToken;
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
-  const selection = selectNoteSafely({
+  const selection = selectFileSafely({
     relativePath,
     isSelectionCurrent: () => !isLocked() && !inlineDiagram?.active &&
       token === selectToken && epoch === state.vaultEpoch && rootPath === state.rootPath,
     isDirty: () => state.dirty,
     saveCurrent: () => saveCurrent(false),
-    readNote: (path) => readNote(path, rootPath),
+    readFile: readFile && ((path) => readFile(path, rootPath)),
     onSaveError: () => showToast(t('noteSaveRequired')),
+    onReadError,
+    onSelected: (file) => onSelected(file, rootPath),
+  });
+  pendingSelection = selection;
+  try { return await selection; }
+  finally { if (pendingSelection === selection) pendingSelection = undefined; }
+}
+
+function selectNote(relativePath) {
+  return selectFile(relativePath, {
+    readFile: readNote,
     onReadError: (error) => showToast(String(error)),
     onSelected: (note) => {
+      clearAttachment();
       state.current = note;
       state.dirty = false;
       state.noteMissing = false;
@@ -774,7 +802,6 @@ async function selectNote(relativePath) {
       $('preview').replaceChildren();
       $('noteTitle').textContent = note.relativePath;
       setStatus('saved');
-      showWelcome(false);
       updateInputLock();
       refreshBacklinks();
       schedulePreview();
@@ -782,9 +809,6 @@ async function selectNote(relativePath) {
       else editor.focus();
     },
   });
-  pendingSelection = selection;
-  try { return await selection; }
-  finally { if (pendingSelection === selection) pendingSelection = undefined; }
 }
 
 function vaultTransitionOptions(openSelectedVault, previousRoot) {
@@ -1019,8 +1043,8 @@ function showPreferences() {
 }
 
 const actions = [
-  ...MODES.map((mode) => ({ id: `mode-${mode}`, labelKey: modeLabelKey(mode), run: () => applyMode(mode) })),
-  { id: 'next-mode', labelKey: 'switcherNextMode', run: () => applyMode(nextMode(state.mode)) },
+  ...MODES.map((mode) => ({ id: `mode-${mode}`, labelKey: modeLabelKey(mode), run: () => applyMode(mode), available: () => !state.attachment })),
+  { id: 'next-mode', labelKey: 'switcherNextMode', run: () => applyMode(nextMode(state.mode)), available: () => !state.attachment },
   { id: 'new-note', labelKey: 'newNote', run: showNewNoteDialog, available: () => Boolean(state.rootPath) },
   { id: 'diagrams', labelKey: 'diagrams', run: () => diagrams?.open(), available: () => Boolean(state.rootPath) },
   { id: 'open-vault', labelKey: IS_TAURI ? 'openVault' : 'connectServer', run: openVaultDialog },
@@ -1075,10 +1099,17 @@ async function init() {
     onPersistenceError: () => showToast(t('preferencesSaveFailed')),
   });
   attachmentViewer = initAttachmentViewer({
-    dialog: $('attachmentDialog'), title: $('attachmentTitle'), close: $('attachmentCloseBtn'),
+    title: $('attachmentTitle'),
     body: $('attachmentBody'), status: $('attachmentStatus'), controls: $('attachmentPages'),
     previous: $('attachmentPrevious'), next: $('attachmentNext'), pageNumber: $('attachmentPageNumber'),
     read: readAttachment,
+  });
+  $('attachmentCloseBtn').addEventListener('click', () => {
+    if (isLocked() || !state.attachment) return;
+    selectToken += 1;
+    clearAttachment();
+    updateInputLock();
+    $('noteFilter').focus();
   });
   searchController = initSearch({
     searchNotes: searchCurrentVault,
@@ -1327,7 +1358,7 @@ async function init() {
 
   const modeShortcutIds = [...MODES.map((mode) => `mode-${mode}`), 'next-mode'];
   window.addEventListener('keydown', (e) => {
-    if (!(e.ctrlKey || e.metaKey) || hasModal()) return;
+    if (!(e.ctrlKey || e.metaKey) || hasModal() || state.attachment) return;
     const id = commandForEvent(e, modeShortcutIds);
     if (!id) return;
     e.preventDefault();
@@ -1341,13 +1372,11 @@ async function init() {
     try { setVault(await (IS_TAURI ? openVault(savedPath) : openServerVault())); }
     catch (e) {
       if (IS_TAURI) localStorage.removeItem('vaultPath');
-      showWelcome(true);
       if (e.status === 401) showToast(t('tokenRequired'));
     } finally {
       setVaultTransition(false);
     }
   } else {
-    showWelcome(true);
     updateInputLock();
   }
 

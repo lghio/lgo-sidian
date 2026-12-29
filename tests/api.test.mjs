@@ -5,6 +5,7 @@ import { mkdir, readFile, readdir, realpath, rename, unlink, utimes, writeFile }
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 
 // Start a native fixture server with auth required and separate temp config/index
 // dirs. Pass its numeric loopback origin, disposable bearer, and the same fresh
@@ -134,11 +135,27 @@ test('HTTP API TNR: bookmarks list, toggle and cleanup on delete', { skip }, asy
   assert.ok(!afterDelete.data.bookmarks.some((p) => p.toLowerCase() === rel.toLowerCase()));
 });
 
-test('HTTP API TNR: PDF listing, exact extension search and authenticated binary preview', { skip }, async () => {
+test('HTTP API TNR: PDF listing, filename and embedded text search, and authenticated binary preview', { skip }, async () => {
   const name = 'TNR Bilan202601 é.pdf';
   const path = join(fixture.local, name);
   const route = `/api/attachments/${encodeURIComponent(name)}`;
-  const bytes = Buffer.from('%PDF-1.7\n%TNR fixture\n');
+  const content = 'BT /F1 14 Tf 50 100 Td (Silhouette) Tj ET\n';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${content.length} >>\nstream\n${content}endstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let pdf = '%PDF-1.7\n';
+  const offsets = objects.map((object, i) => {
+    const offset = pdf.length;
+    pdf += `${i + 1} 0 obj\n${object}\nendobj\n`;
+    return String(offset).padStart(10, '0') + ' 00000 n \n';
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  const bytes = Buffer.from(pdf);
   await writeFile(path, bytes, { flag: 'wx' });
   try {
     assert.equal((await api('GET', '/api/attachments', undefined, false)).status, 401);
@@ -159,6 +176,20 @@ test('HTTP API TNR: PDF listing, exact extension search and authenticated binary
     assert.equal(found.status, 200);
     assert.deepEqual(found.data.results.map((result) => [result.relativePath, result.kind]), [[name, 'pdf']]);
     assert.equal((await api('POST', '/api/search', { query: '.pdf 2027' })).data.results.length, 0);
+    const deadline = performance.now() + 5_000;
+    for (;;) {
+      const { status, data } = await api('POST', '/api/search', { query: '.pdf silhouette' });
+      assert.equal(status, 200);
+      assert.equal(typeof data.pdfPending, 'number');
+      if (!data.pdfPending) {
+        assert.equal(data.pdfFailed, 0);
+        assert.deepEqual(data.results.map((result) => [result.relativePath, result.kind]), [[name, 'pdf']]);
+        assert.ok(data.results[0].snippet.some((segment) => segment.match && segment.text === 'Silhouette'));
+        break;
+      }
+      assert.ok(performance.now() < deadline, 'PDF text indexing timed out');
+      await delay(50);
+    }
     assert.ok(!(await api('GET', '/api/notes')).data.notes.some((note) => note.relativePath === name));
   } finally {
     await unlink(path);

@@ -1,6 +1,6 @@
 [package]
 name = "lgo-sidian"
-version = "0.6.1"
+version = "0.6.3"
 description = "Éditeur Markdown local-first (Tauri v2 + serveur HTTP)"
 authors = ["lghio"]
 edition = "2021"
@@ -40,6 +40,7 @@ tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.37", features = ["bundled-full"] }
 unicode-normalization = "0.1"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+lopdf = { version = "0.48", default-features = false }
 notify = { version = "8", optional = true, default-features = false, features = ["macos_fsevent"] }
 
 tauri = { version = "2", optional = true, features = [] }

@@ -67,7 +67,8 @@ test('watch refreshes only the active nonempty search and a superseded result ca
   const reindex = element({ disabled: false });
   const elements = {
     searchDialog: dialog, searchInput: input, searchStatus: status, reindexBtn: reindex,
-    searchBtn: element(), searchCloseBtn: element(), searchResults: element(), searchOcrStatus: element(),
+    searchBtn: element(), searchCloseBtn: element(), searchResults: element(),
+    searchOcrStatus: element(), searchPdfStatus: element(),
   };
   for (const [name, value] of [
     ['document', { getElementById: (id) => elements[id] }],

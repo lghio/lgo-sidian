@@ -31,7 +31,8 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
   const closeButton = document.getElementById('searchCloseBtn');
   const reindexButton = document.getElementById('reindexBtn');
   const ocrStatus = document.getElementById('searchOcrStatus');
-  if (!dialog || !button || !input || !results || !status || !closeButton || !reindexButton || !ocrStatus) {
+  const pdfStatus = document.getElementById('searchPdfStatus');
+  if (!dialog || !button || !input || !results || !status || !closeButton || !reindexButton || !ocrStatus || !pdfStatus) {
     return null;
   }
 
@@ -40,11 +41,15 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
   let statusKey = 'searchEmpty';
   let statusDetail = '';
   let ocrKey;
+  let pdfKey;
 
-  function setOcrStatus(key) {
-    ocrKey = key;
-    ocrStatus.hidden = !key;
-    ocrStatus.textContent = key ? t(key) : '';
+  function setIndexStatus(ocr, pdf) {
+    ocrKey = ocr;
+    pdfKey = pdf;
+    for (const [element, key] of [[ocrStatus, ocr], [pdfStatus, pdf]]) {
+      element.hidden = !key;
+      element.textContent = key ? t(key) : '';
+    }
   }
 
   function setStatus(key, detail = '') {
@@ -64,7 +69,7 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
   async function openResult(result) {
     try {
       if (result.kind === 'pdf' || result.kind === 'image') {
-        close();
+        dialog.close('attachment');
         await onOpenAttachment(result.relativePath);
         return;
       }
@@ -77,9 +82,12 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
 
   function renderResults(response) {
     const focusedPath = document.activeElement?.dataset?.path;
-    setOcrStatus(response.ocrUnavailable ? 'searchOcrUnavailable'
-      : response.ocrPending ? 'searchOcrPending'
-        : response.ocrFailed ? 'searchOcrFailed' : undefined);
+    setIndexStatus(
+      response.ocrUnavailable ? 'searchOcrUnavailable'
+        : response.ocrPending ? 'searchOcrPending'
+          : response.ocrFailed ? 'searchOcrFailed' : undefined,
+      response.pdfPending ? 'searchPdfPending' : response.pdfFailed ? 'searchPdfFailed' : undefined,
+    );
     results.replaceChildren();
     if (!response.results.length) {
       setStatus('searchNoResults');
@@ -128,7 +136,7 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
     if (!query) {
       results.replaceChildren();
       setStatus('searchEmpty');
-      setOcrStatus();
+      setIndexStatus();
       return;
     }
     if (typeof searchNotes !== 'function') {
@@ -140,20 +148,23 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
       const response = await searchNotes(query, SEARCH_RESULT_LIMIT);
       if (current !== generation) return;
       renderResults(response);
-      if (response.ocrPending && !response.ocrUnavailable && dialog.open) {
+      if ((response.pdfPending || (response.ocrPending && !response.ocrUnavailable)) && dialog.open) {
         timer = setTimeout(() => runSearch(true), 1500);
       }
     } catch {
       if (current !== generation) return;
       results.replaceChildren();
       setStatus('searchError');
-      setOcrStatus();
+      setIndexStatus();
     }
   }
 
   function open() {
     if (!dialog.open && document.querySelector('dialog[open]')) return;
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) {
+      dialog.returnValue = '';
+      dialog.showModal();
+    }
     input.focus();
     input.select();
     if (input.value.trim()) runSearch();
@@ -164,13 +175,13 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
   dialog.addEventListener('close', () => {
     generation += 1;
     clearTimeout(timer);
-    if (!document.querySelector('dialog[open]')) button.focus();
+    if (dialog.returnValue !== 'attachment' && !document.querySelector('dialog[open]')) button.focus();
   });
   input.addEventListener('input', () => {
     clearTimeout(timer);
     generation += 1;
     results.replaceChildren();
-    setOcrStatus();
+    setIndexStatus();
     const query = input.value.trim();
     if (!query) {
       setStatus('searchEmpty');
@@ -219,6 +230,6 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
     refreshActive: () => {
       if (dialog.open && input.value.trim() && !reindexButton.disabled) void runSearch();
     },
-    refreshStatus: () => { setStatus(statusKey, statusDetail); setOcrStatus(ocrKey); },
+    refreshStatus: () => { setStatus(statusKey, statusDetail); setIndexStatus(ocrKey, pdfKey); },
   };
 }

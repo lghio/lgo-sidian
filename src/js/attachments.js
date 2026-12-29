@@ -21,9 +21,9 @@ export function matchesAttachment(path, filter) {
   });
 }
 
-export function initAttachmentViewer({ dialog, title, close, body, status, controls, previous, next, pageNumber, read }) {
+export function initAttachmentViewer({ title, body, status, controls, previous, next, pageNumber, read }) {
   let active;
-  const current = (view) => active === view && dialog.open;
+  const current = (view) => active === view;
   const setStatus = (key) => { status.textContent = key ? t(key) : ''; };
 
   function dispose() {
@@ -75,16 +75,11 @@ export function initAttachmentViewer({ dialog, title, close, body, status, contr
     }
   }
 
-  close.addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => { if (!dialog.open) dispose(); });
   previous.addEventListener('click', () => { if (active?.document) void renderPage(active, active.page - 1); });
   next.addEventListener('click', () => { if (active?.document) void renderPage(active, active.page + 1); });
 
   return {
-    close() {
-      if (dialog.open) dialog.close();
-      dispose();
-    },
+    close: dispose,
     async open(path, root) {
       dispose();
       const view = { abort: new AbortController(), page: 1 };
@@ -92,7 +87,7 @@ export function initAttachmentViewer({ dialog, title, close, body, status, contr
       title.textContent = path;
       controls.hidden = true;
       setStatus('attachmentLoading');
-      dialog.showModal();
+      title.focus();
       try {
         const { type, bytes } = await read(path, root, view.abort.signal);
         if (!current(view)) return;
