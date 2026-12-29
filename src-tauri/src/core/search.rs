@@ -5,12 +5,14 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
+use super::attachment_ocr::{self, Job, Outcome};
 use super::note::{read_public_note, MAX_NOTE_BYTES};
-use super::types::NoteContent;
-use super::vault::list_notes;
+use super::types::{NoteContent, NoteMeta};
+use super::vault::{is_public_note_name, list_searchable_files};
 
 pub const DEFAULT_SEARCH_LIMIT: usize = 50;
 pub const MAX_SEARCH_LIMIT: usize = 100;
@@ -35,10 +37,29 @@ pub struct SnippetSegment {
 pub struct SearchResult {
     pub relative_path: String,
     pub title: String,
+    pub kind: SearchKind,
     pub score: i32,
     pub matched_term_count: usize,
     pub total_term_count: usize,
     pub snippet: Vec<SnippetSegment>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchKind {
+    Markdown,
+    Pdf,
+    Image,
+}
+
+impl SearchKind {
+    fn for_extension(extension: &str) -> Self {
+        match extension {
+            "md" => Self::Markdown,
+            "pdf" => Self::Pdf,
+            _ => Self::Image,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,18 +67,24 @@ pub struct SearchResult {
 pub struct SearchResponse {
     pub results: Vec<SearchResult>,
     pub truncated: bool,
+    pub ocr_pending: usize,
+    pub ocr_failed: usize,
+    pub ocr_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReindexStatus {
     pub notes_indexed: usize,
+    pub attachments_indexed: usize,
     pub indexed_at: String,
 }
 
 pub struct SearchIndex {
     conn: Connection,
     dirty: bool,
+    ocr: Option<Receiver<Outcome>>,
+    ocr_unavailable: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -67,8 +94,10 @@ struct TermMatch {
 }
 
 struct Candidate {
+    id: i64,
     relative_path: String,
     title: String,
+    kind: SearchKind,
     score: i32,
     matched: usize,
     total: usize,
@@ -159,20 +188,37 @@ pub fn osa_distance_within(a: &str, b: &str, max_distance: usize) -> Option<usiz
     (distance <= max_distance).then_some(distance)
 }
 
-pub fn parse_query(query: &str) -> Result<Vec<String>, String> {
+struct SearchQuery {
+    terms: Vec<String>,
+    extensions: HashSet<String>,
+}
+
+fn parse_query(query: &str) -> Result<SearchQuery, String> {
     let length = query.chars().count();
     if !(1..=MAX_QUERY_CHARS).contains(&length) {
         return Err(format!(
             "invalid_query: 1..{MAX_QUERY_CHARS} characters required"
         ));
     }
-    let terms = tokenize(query);
-    if terms.is_empty() || terms.len() > MAX_QUERY_TERMS {
+    let mut terms = Vec::new();
+    let mut extensions = HashSet::new();
+    for word in normalize_text(query).split_whitespace() {
+        if let Some(ext) = word.strip_prefix('.').filter(|ext| {
+            *ext == "md"
+                || super::attachments::attachment_mime(&format!("file.{ext}")).is_some()
+                    && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        }) {
+            extensions.insert(ext.to_owned());
+        } else {
+            terms.extend(tokenize(word));
+        }
+    }
+    if !(1..=MAX_QUERY_TERMS).contains(&(terms.len() + extensions.len())) {
         return Err(format!(
             "invalid_query: 1..{MAX_QUERY_TERMS} alphanumeric terms required"
         ));
     }
-    Ok(terms)
+    Ok(SearchQuery { terms, extensions })
 }
 
 pub fn validate_limit(limit: Option<u32>) -> Result<usize, String> {
@@ -187,9 +233,14 @@ fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn status(count: usize) -> ReindexStatus {
+fn status(files: &[NoteMeta]) -> ReindexStatus {
+    let notes_indexed = files
+        .iter()
+        .filter(|file| is_public_note_name(&file.relative_path))
+        .count();
     ReindexStatus {
-        notes_indexed: count,
+        notes_indexed,
+        attachments_indexed: files.len() - notes_indexed,
         indexed_at: now(),
     }
 }
@@ -270,7 +321,30 @@ impl SearchIndex {
             CREATE INDEX IF NOT EXISTS terms_length_idx ON terms(length(term));",
         )
         .map_err(|error| error.to_string())?;
-        Ok(Self { conn, dirty: false })
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        if version == 0 {
+            conn.execute_batch(
+                "BEGIN;
+                ALTER TABLE notes ADD COLUMN extension TEXT NOT NULL DEFAULT 'md';
+                ALTER TABLE notes ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE notes ADD COLUMN ocr_text TEXT;
+                ALTER TABLE notes ADD COLUMN ocr_failed INTEGER NOT NULL DEFAULT 0;
+                CREATE INDEX notes_extension_idx ON notes(extension);
+                PRAGMA user_version = 1;
+                COMMIT;",
+            )
+            .map_err(|error| error.to_string())?;
+        } else if version != 1 {
+            return Err("unsupported_search_index_version".into());
+        }
+        Ok(Self {
+            conn,
+            dirty: false,
+            ocr: None,
+            ocr_unavailable: false,
+        })
     }
 
     pub fn open_or_reconcile(path: &Path, root: &Path) -> Result<(Self, ReindexStatus), String> {
@@ -307,13 +381,18 @@ impl SearchIndex {
     }
 
     pub fn rebuild(&mut self, root: &Path) -> Result<ReindexStatus, String> {
-        let notes = list_notes(root)?;
+        let files = list_searchable_files(root)?;
+        self.ocr = None;
+        self.ocr_unavailable = false;
         let result = (|| {
             let tx = self.conn.transaction().map_err(|error| error.to_string())?;
             tx.execute_batch("DELETE FROM terms; DELETE FROM notes_fts; DELETE FROM notes;")
                 .map_err(|error| error.to_string())?;
-            for meta in &notes {
-                if let Ok(Some(note)) = read_public_note(root, &meta.relative_path, MAX_NOTE_BYTES)
+            for meta in &files {
+                if !is_public_note_name(&meta.relative_path) {
+                    upsert_attachment_tx(&tx, meta)?;
+                } else if let Ok(Some(note)) =
+                    read_public_note(root, &meta.relative_path, MAX_NOTE_BYTES)
                 {
                     upsert_tx(&tx, &note)?;
                 }
@@ -324,7 +403,8 @@ impl SearchIndex {
         match result {
             Ok(()) => {
                 self.dirty = false;
-                Ok(status(notes.len()))
+                self.poll_ocr(root)?;
+                Ok(status(&files))
             }
             Err(error) => {
                 self.dirty = true;
@@ -334,28 +414,28 @@ impl SearchIndex {
     }
 
     pub fn reconcile(&mut self, root: &Path) -> Result<ReindexStatus, String> {
-        let notes = list_notes(root)?;
+        let files = list_searchable_files(root)?;
         let mut existing = HashMap::new();
         {
             let mut statement = self
                 .conn
-                .prepare("SELECT id, relative_path, modified_at FROM notes")
+                .prepare("SELECT relative_path, modified_at, size_bytes FROM notes")
                 .map_err(|error| error.to_string())?;
             let rows = statement
                 .query_map([], |row| {
                     Ok((
-                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
+                        row.get::<_, u64>(2)?,
                     ))
                 })
                 .map_err(|error| error.to_string())?;
             for row in rows {
-                let (id, path, modified) = row.map_err(|error| error.to_string())?;
-                existing.insert(path, (id, modified));
+                let (path, modified, size) = row.map_err(|error| error.to_string())?;
+                existing.insert(path, (modified, size));
             }
         }
-        let current: HashSet<String> = notes
+        let current: HashSet<String> = files
             .iter()
             .map(|note| note.relative_path.clone())
             .collect();
@@ -367,20 +447,93 @@ impl SearchIndex {
         for path in missing {
             self.remove_note(&path)?;
         }
-        for meta in &notes {
+        for meta in &files {
+            let note = is_public_note_name(&meta.relative_path);
             let unchanged = existing
                 .get(&meta.relative_path)
-                .map(|(_, modified)| modified == &meta.modified_at)
+                .map(|(modified, size)| {
+                    modified == &meta.modified_at && (note || *size == meta.size_bytes)
+                })
                 .unwrap_or(false);
             if !unchanged {
-                match read_public_note(root, &meta.relative_path, MAX_NOTE_BYTES) {
-                    Ok(Some(note)) => self.upsert_note(&note)?,
-                    _ => self.remove_note(&meta.relative_path)?,
+                if !note {
+                    self.upsert_attachment(meta)?;
+                } else {
+                    match read_public_note(root, &meta.relative_path, MAX_NOTE_BYTES) {
+                        Ok(Some(note)) => self.upsert_note(&note)?,
+                        _ => self.remove_note(&meta.relative_path)?,
+                    }
                 }
             }
         }
         self.dirty = false;
-        Ok(status(notes.len()))
+        self.poll_ocr(root)?;
+        Ok(status(&files))
+    }
+
+    pub fn upsert_attachment(&mut self, meta: &NoteMeta) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|error| error.to_string())?;
+        upsert_attachment_tx(&tx, meta)?;
+        tx.commit().map_err(|error| error.to_string())
+    }
+
+    pub fn poll_ocr(&mut self, root: &Path) -> Result<(), String> {
+        while let Some(worker) = &self.ocr {
+            match worker.try_recv() {
+                Ok(Outcome::Image(job, result)) => self.store_ocr(job, result)?,
+                Ok(Outcome::Unavailable) => {
+                    self.ocr_unavailable = true;
+                    self.ocr = None;
+                }
+                Err(TryRecvError::Disconnected) => self.ocr = None,
+                Err(TryRecvError::Empty) => return Ok(()),
+            }
+        }
+        if self.ocr_unavailable {
+            return Ok(());
+        }
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, relative_path, modified_at, size_bytes FROM notes
+             WHERE extension NOT IN ('md', 'pdf') AND ocr_text IS NULL ORDER BY id LIMIT ?1",
+            )
+            .map_err(|error| error.to_string())?;
+        let jobs = statement
+            .query_map([attachment_ocr::BATCH_SIZE], |row| {
+                Ok(Job {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    modified_at: row.get(2)?,
+                    size: row.get(3)?,
+                })
+            })
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .map_err(|error| error.to_string())?;
+        if !jobs.is_empty() {
+            self.ocr = Some(attachment_ocr::start(root.to_path_buf(), jobs)?);
+        }
+        Ok(())
+    }
+
+    fn store_ocr(&mut self, job: Job, result: Result<String, &'static str>) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|error| error.to_string())?;
+        let (text, failed) = match result {
+            Ok(text) => (text, false),
+            Err(code) => {
+                eprintln!("Image OCR could not index an attachment: {code}");
+                (String::new(), true)
+            }
+        };
+        let updated = tx.execute(
+            "UPDATE notes SET ocr_text = ?1, ocr_failed = ?2
+             WHERE id = ?3 AND relative_path = ?4 AND modified_at = ?5 AND size_bytes = ?6 AND ocr_text IS NULL",
+            rusqlite::params![text, failed, job.id, job.path, job.modified_at, job.size],
+        ).map_err(|error| error.to_string())?;
+        if updated != 0 && !text.is_empty() {
+            index_content(&tx, job.id, &text)?;
+        }
+        tx.commit().map_err(|error| error.to_string())
     }
 
     pub fn upsert_note(&mut self, note: &NoteContent) -> Result<(), String> {
@@ -415,29 +568,47 @@ impl SearchIndex {
         query: &str,
         limit: Option<u32>,
     ) -> Result<SearchResponse, String> {
+        let SearchQuery { terms, extensions } = parse_query(query)?;
+        let limit = validate_limit(limit)?;
         if self.dirty {
             self.reconcile(root)?;
         }
-        let terms = parse_query(query)?;
-        let limit = validate_limit(limit)?;
+        self.poll_ocr(root)?;
+        if extensions.len() > 1 {
+            return Ok(SearchResponse {
+                results: Vec::new(),
+                truncated: false,
+                ocr_pending: 0,
+                ocr_failed: 0,
+                ocr_unavailable: false,
+            });
+        }
+        let extension = extensions.iter().next().map(String::as_str);
         let mut truncated = false;
         let mut matches: HashMap<i64, Vec<Option<TermMatch>>> = HashMap::new();
 
         for (term_index, term) in terms.iter().enumerate() {
-            let threshold = max_distance_for_term(term);
+            let threshold = if extension.is_some() && term.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                0
+            } else {
+                max_distance_for_term(term)
+            };
             let term_length = term.chars().count();
             let mut variants = vec![(term.clone(), 0usize)];
             if threshold > 0 {
                 let mut accepted = Vec::new();
                 let mut statement = self
                     .conn
-                    .prepare("SELECT DISTINCT term FROM terms WHERE length(term) BETWEEN ?1 AND ?2")
+                    .prepare("SELECT DISTINCT term FROM terms WHERE length(term) BETWEEN ?1 AND ?2
+                              AND (?3 IS NULL OR note_id IN (SELECT id FROM notes WHERE extension = ?3))")
                     .map_err(|error| error.to_string())?;
                 let rows = statement
                     .query_map(
-                        [
+                        rusqlite::params![
                             term_length.saturating_sub(threshold),
                             term_length + threshold,
+                            extension,
                         ],
                         |row| row.get::<_, String>(0),
                     )
@@ -469,10 +640,11 @@ impl SearchIndex {
             'variants: for (variant, distance) in variants {
                 let mut statement = self
                     .conn
-                    .prepare("SELECT note_id, in_title FROM terms WHERE term = ?1")
+                    .prepare("SELECT note_id, in_title FROM terms WHERE term = ?1
+                              AND (?2 IS NULL OR note_id IN (SELECT id FROM notes WHERE extension = ?2))")
                     .map_err(|error| error.to_string())?;
                 let rows = statement
-                    .query_map([variant], |row| {
+                    .query_map(rusqlite::params![variant, extension], |row| {
                         Ok((row.get::<_, i64>(0)?, row.get::<_, i32>(1)? != 0))
                     })
                     .map_err(|error| error.to_string())?;
@@ -499,15 +671,66 @@ impl SearchIndex {
                     }
                 }
             }
+            // Asset filenames often contain dates or identifiers without word boundaries.
+            if extension != Some("md") {
+                let mut statement = self.conn.prepare(
+                    "SELECT notes.id FROM notes_fts JOIN notes ON notes.id = notes_fts.rowid
+                     WHERE extension != 'md' AND (?2 IS NULL OR extension = ?2) AND instr(title_norm, ?1) > 0
+                     LIMIT ?3",
+                ).map_err(|error| error.to_string())?;
+                let ids = statement
+                    .query_map(
+                        rusqlite::params![term, extension, MAX_CANDIDATE_NOTES + 1],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(|error| error.to_string())?;
+                for id in ids {
+                    let id = id.map_err(|error| error.to_string())?;
+                    if !matches.contains_key(&id) && matches.len() >= MAX_CANDIDATE_NOTES {
+                        truncated = true;
+                        continue;
+                    }
+                    matches.entry(id).or_insert_with(|| vec![None; terms.len()])[term_index] =
+                        Some(TermMatch {
+                            distance: 0,
+                            in_title: true,
+                        });
+                }
+            }
         }
 
+        if terms.is_empty() {
+            let mut statement = self
+                .conn
+                .prepare(
+                    "SELECT id FROM notes WHERE extension = ?1 ORDER BY relative_path LIMIT ?2",
+                )
+                .map_err(|error| error.to_string())?;
+            let ids = statement
+                .query_map(rusqlite::params![extension, limit + 1], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(|error| error.to_string())?;
+            for id in ids {
+                matches.insert(id.map_err(|error| error.to_string())?, Vec::new());
+            }
+        }
         let phrase = terms.join(" ");
-        let title_phrases = self.phrase_matches(&phrase, "title_norm")?;
-        let content_phrases = self.phrase_matches(&phrase, "content_norm")?;
+        let (title_phrases, content_phrases) = if terms.is_empty() {
+            (HashSet::new(), HashSet::new())
+        } else {
+            (
+                self.phrase_matches(&phrase, "title_norm")?,
+                self.phrase_matches(&phrase, "content_norm")?,
+            )
+        };
         let mut candidates = Vec::new();
         for (id, found) in &matches {
             let matched = found.iter().filter(|value| value.is_some()).count();
             let complete = matched == terms.len();
+            if extension.is_some() && !complete {
+                continue;
+            }
             let exact = found
                 .iter()
                 .filter_map(|value| *value)
@@ -530,20 +753,28 @@ impl SearchIndex {
             if content_phrases.contains(id) {
                 score += 200;
             }
-            let (relative_path, title) = self
+            let (relative_path, title, ext) = self
                 .conn
                 .query_row(
-                    "SELECT relative_path, title FROM notes WHERE id = ?1",
+                    "SELECT relative_path, title, extension FROM notes WHERE id = ?1",
                     [id],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
                 )
                 .map_err(|error| error.to_string())?;
             candidates.push(Candidate {
+                id: *id,
                 relative_path,
                 title,
+                kind: SearchKind::for_extension(&ext),
                 score,
-                matched,
-                total: terms.len(),
+                matched: matched + extensions.len(),
+                total: terms.len() + extensions.len(),
                 complete,
             });
         }
@@ -561,24 +792,51 @@ impl SearchIndex {
 
         let mut results = Vec::new();
         for candidate in candidates {
-            let Ok(Some(note)) = read_public_note(root, &candidate.relative_path, MAX_NOTE_BYTES)
-            else {
-                continue;
+            let content = match candidate.kind {
+                SearchKind::Markdown => {
+                    let Ok(Some(note)) =
+                        read_public_note(root, &candidate.relative_path, MAX_NOTE_BYTES)
+                    else {
+                        continue;
+                    };
+                    note.content
+                }
+                SearchKind::Image => self
+                    .conn
+                    .query_row(
+                        "SELECT coalesce(ocr_text, '') FROM notes WHERE id = ?1",
+                        [candidate.id],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| error.to_string())?,
+                SearchKind::Pdf => String::new(),
             };
-            let mut snippet = build_snippet(&note.content, &terms, SNIPPET_CHARS);
+            let mut snippet = build_snippet(&content, &terms, SNIPPET_CHARS);
             if snippet.iter().all(|segment| !segment.matched) {
                 snippet = build_snippet(&candidate.title, &terms, SNIPPET_CHARS);
             }
             results.push(SearchResult {
                 relative_path: candidate.relative_path,
                 title: candidate.title,
+                kind: candidate.kind,
                 score: candidate.score,
                 matched_term_count: candidate.matched,
                 total_term_count: candidate.total,
                 snippet,
             });
         }
-        Ok(SearchResponse { results, truncated })
+        let (ocr_pending, ocr_failed) = self.conn.query_row(
+            "SELECT count(*) FILTER (WHERE ocr_text IS NULL), count(*) FILTER (WHERE ocr_failed)
+             FROM notes WHERE extension NOT IN ('md', 'pdf') AND (?1 IS NULL OR extension = ?1)",
+            [extension], |row| Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?)),
+        ).map_err(|error| error.to_string())?;
+        Ok(SearchResponse {
+            results,
+            truncated,
+            ocr_pending,
+            ocr_failed,
+            ocr_unavailable: self.ocr_unavailable && ocr_pending > 0,
+        })
     }
 
     fn phrase_matches(&self, phrase: &str, column: &str) -> Result<HashSet<i64>, String> {
@@ -601,49 +859,79 @@ impl SearchIndex {
 
 fn upsert_tx(tx: &Transaction, note: &NoteContent) -> Result<(), String> {
     let title = note_title(&note.relative_path);
-    let title_norm = normalize_text(&title);
-    let content_norm = normalize_text(&note.content);
-    let existing = tx
-        .query_row(
-            "SELECT id FROM notes WHERE relative_path = ?1",
-            [&note.relative_path],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
+    upsert_document(
+        tx,
+        &note.relative_path,
+        &title,
+        &note.modified_at,
+        "md",
+        0,
+        &note.content,
+    )
+}
+
+fn upsert_attachment_tx(tx: &Transaction, file: &NoteMeta) -> Result<(), String> {
+    let ext = file
+        .name
+        .rsplit_once('.')
+        .ok_or("invalid_attachment")?
+        .1
+        .to_ascii_lowercase();
+    upsert_document(
+        tx,
+        &file.relative_path,
+        &file.name,
+        &file.modified_at,
+        &ext,
+        file.size_bytes,
+        "",
+    )
+}
+
+fn upsert_document(
+    tx: &Transaction,
+    path: &str,
+    title: &str,
+    modified_at: &str,
+    ext: &str,
+    size: u64,
+    content: &str,
+) -> Result<(), String> {
+    let title_norm = normalize_text(title);
+    let id = tx.query_row(
+        "INSERT INTO notes(relative_path, title, modified_at, extension, size_bytes) VALUES(?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(relative_path) DO UPDATE SET title = excluded.title, modified_at = excluded.modified_at,
+         extension = excluded.extension, size_bytes = excluded.size_bytes, ocr_text = NULL, ocr_failed = 0 RETURNING id",
+        rusqlite::params![path, title, modified_at, ext, size], |row| row.get::<_, i64>(0),
+    ).map_err(|error| error.to_string())?;
+    tx.execute("DELETE FROM terms WHERE note_id = ?1", [id])
         .map_err(|error| error.to_string())?;
-    let id = if let Some(id) = existing {
-        tx.execute("DELETE FROM terms WHERE note_id = ?1", [id])
-            .map_err(|error| error.to_string())?;
-        tx.execute("DELETE FROM notes_fts WHERE rowid = ?1", [id])
-            .map_err(|error| error.to_string())?;
-        tx.execute(
-            "UPDATE notes SET title = ?1, modified_at = ?2 WHERE id = ?3",
-            rusqlite::params![title, note.modified_at, id],
-        )
+    tx.execute("DELETE FROM notes_fts WHERE rowid = ?1", [id])
         .map_err(|error| error.to_string())?;
-        id
-    } else {
-        tx.execute(
-            "INSERT INTO notes(relative_path, title, modified_at) VALUES(?1, ?2, ?3)",
-            rusqlite::params![note.relative_path, title, note.modified_at],
-        )
-        .map_err(|error| error.to_string())?;
-        tx.last_insert_rowid()
-    };
     tx.execute(
-        "INSERT INTO notes_fts(rowid, title_norm, content_norm, note_id) VALUES(?1, ?2, ?3, ?4)",
-        rusqlite::params![id, title_norm, content_norm, id],
+        "INSERT INTO notes_fts(rowid, title_norm, content_norm, note_id) VALUES(?1, ?2, '', ?1)",
+        rusqlite::params![id, title_norm],
     )
     .map_err(|error| error.to_string())?;
+    index_terms(tx, id, &title_norm, true)?;
+    if !content.is_empty() {
+        index_content(tx, id, content)?;
+    }
+    Ok(())
+}
 
-    let mut terms = HashSet::new();
-    for term in tokenize(&title_norm) {
-        terms.insert((term, true));
-    }
-    for term in tokenize(&content_norm) {
-        terms.insert((term, false));
-    }
-    for (term, in_title) in terms {
+fn index_content(tx: &Transaction, id: i64, content: &str) -> Result<(), String> {
+    let normalized = normalize_text(content);
+    tx.execute(
+        "UPDATE notes_fts SET content_norm = ?1 WHERE rowid = ?2",
+        rusqlite::params![normalized, id],
+    )
+    .map_err(|error| error.to_string())?;
+    index_terms(tx, id, &normalized, false)
+}
+
+fn index_terms(tx: &Transaction, id: i64, text: &str, in_title: bool) -> Result<(), String> {
+    for term in tokenize(text).into_iter().collect::<HashSet<_>>() {
         tx.execute(
             "INSERT OR REPLACE INTO terms(term, note_id, in_title) VALUES(?1, ?2, ?3)",
             rusqlite::params![term, id, in_title],
@@ -845,6 +1133,84 @@ mod tests {
         assert_eq!(limited.results.len(), 1);
         assert!(limited.truncated);
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn limits_extension_query_to_real_extensions_and_matching_filenames() {
+        let (base, root) = fixture("extensions");
+        write_note(&root, "Pièces/Bilan202601.PDF", "%PDF-1.7\n");
+        write_note(&root, "Pièces/Bilan 2025.pdf", "%PDF-1.7\n");
+        write_note(&root, "faux.pdf.md", "bilan 2026 .pdf");
+        write_note(&root, ".obsidian/bilan-2026.pdf", "%PDF-1.7\n");
+        let mut index = open_index(&root);
+
+        let found = index.search(&root, ".PDF 2026", None).unwrap().results;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].relative_path, "Pièces/Bilan202601.PDF");
+        assert_eq!(found[0].kind, SearchKind::Pdf);
+        assert_eq!(index.search(&root, ".pdf", None).unwrap().results.len(), 2);
+        assert!(index
+            .search(&root, ".pdf 2027", None)
+            .unwrap()
+            .results
+            .is_empty());
+        assert!(index
+            .search(&root, ".pdf .md", None)
+            .unwrap()
+            .results
+            .is_empty());
+        drop(index);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn persists_image_text_and_discards_results_from_an_older_revision() {
+        let (base, root) = fixture("image-text");
+        let path = "scan.png";
+        write_note(&root, path, "fixture");
+        let mut index = open_index(&root);
+        index.ocr = None;
+        index.ocr_unavailable = true;
+        let job = |index: &SearchIndex| {
+            index.conn.query_row(
+            "SELECT id, relative_path, modified_at, size_bytes FROM notes WHERE relative_path = ?1",
+            [path],
+            |row| Ok(Job { id: row.get(0)?, path: row.get(1)?, modified_at: row.get(2)?, size: row.get(3)? }),
+        ).unwrap()
+        };
+        let initial_job = job(&index);
+        index
+            .store_ocr(job(&index), Ok("Récépissé turquoise".into()))
+            .unwrap();
+        drop(index);
+        let mut index = open_index(&root);
+        let result = index.search(&root, ".png recepisse", None).unwrap();
+        assert_eq!(result.results[0].kind, SearchKind::Image);
+        assert!(result.results[0]
+            .snippet
+            .iter()
+            .any(|segment| segment.matched && segment.text == "Récépissé"));
+
+        write_note(&root, path, "replacement with a different size");
+        index.ocr_unavailable = true;
+        index.reconcile(&root).unwrap();
+        index
+            .store_ocr(initial_job, Ok("Récépissé turquoise".into()))
+            .unwrap();
+        assert!(index
+            .search(&root, ".png recepisse", None)
+            .unwrap()
+            .results
+            .is_empty());
+        index
+            .store_ocr(job(&index), Ok("Montgolfière".into()))
+            .unwrap();
+        assert_eq!(
+            index.search(&root, "montgolfiere", None).unwrap().results[0].relative_path,
+            path
+        );
+        drop(index);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

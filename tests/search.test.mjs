@@ -1,5 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { matchesAttachment } from '../src/js/attachments.js';
+
+test('the file filter combines extension, filename fragments and accents', () => {
+  assert.ok(matchesAttachment('Dossier/Récépissé202601.PDF', '.pdf recepisse 2026'));
+  assert.ok(!matchesAttachment('Dossier/Récépissé202501.PDF', '.pdf recepisse 2026'));
+  assert.ok(!matchesAttachment('Dossier.pdf/Récépissé202601.PNG', '.pdf 2026'));
+});
 import { appendSnippet, initSearch, isSearchShortcut, SEARCH_DEBOUNCE_MS, SEARCH_RESULT_LIMIT } from '../src/js/search.js';
 import { MESSAGES } from '../src/js/messages.js';
 
@@ -60,7 +67,7 @@ test('watch refreshes only the active nonempty search and a superseded result ca
   const reindex = element({ disabled: false });
   const elements = {
     searchDialog: dialog, searchInput: input, searchStatus: status, reindexBtn: reindex,
-    searchBtn: element(), searchCloseBtn: element(), searchResults: element(),
+    searchBtn: element(), searchCloseBtn: element(), searchResults: element(), searchOcrStatus: element(),
   };
   for (const [name, value] of [
     ['document', { getElementById: (id) => elements[id] }],

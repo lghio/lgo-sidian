@@ -16,7 +16,8 @@ Le même cœur Rust et le même frontend sont exposés de deux façons :
 - **i18n** FR (défaut) / EN.
 - **Desktop Windows** : setup NSIS avec auto-update signé, contrôle au démarrage, dialogue FR/EN avec version et notes, installation passive après sauvegarde préalable des notes modifiées, puis redémarrage NSIS. Build local `setup.exe` + `.sig` validé ; cycle réel à tester. Bouton manuel réservé à Tauri ; aucun appel updater sur le web.
 - **Sidebar redimensionnable** : poignée verticale souris/tactile et clavier (flèches, `Maj` + flèches, `Home`/`End`) ; `Entrée` ou double-clic réinitialise à 260 px. La préférence globale est synchronisée par identité/runtime, avec cache local de secours.
-- **Recherche lexicale floue** : panneau dédié (`Ctrl/Cmd+Maj+F`, alias `Ctrl/Cmd+K` ; `Ctrl/Cmd+F` reste la recherche dans la note ouverte), titres et contenu, accents/casse, petites fautes OSA, requêtes multi-mots classées, boost phrase/titre et extraits surlignés sans injection HTML. Ce n’est **pas un RAG génératif** : aucun IA, embedding ou service externe.
+- **Recherche lexicale floue** : panneau dédié (`Ctrl/Cmd+Maj+F`, alias `Ctrl/Cmd+K` ; `Ctrl/Cmd+F` reste la recherche dans la note ouverte), titres et contenu, accents/casse, petites fautes OSA, requêtes multi-mots classées, boost phrase/titre et extraits surlignés sans injection HTML. Ce n’est **pas un RAG génératif** : ni génération, ni embeddings, ni service externe.
+- **PDF et images** : cherchez `.pdf 2026` pour trouver les PDF dont le nom contient `2026`, ou `.png récépissé` pour rechercher aussi le texte reconnu dans les PNG. Cliquez sur un fichier dans la recherche ou l’explorateur pour l’ouvrir dans l’application, en lecture seule.
 
 ## Lot V2 — candidat v0.3.0, sans release
 
@@ -86,6 +87,9 @@ Sans token configuré et sans `LGO_SIDIAN_REQUIRE_AUTH=true` (mode local), les A
 - Sur desktop, une base par vault est placée dans `app_data_dir()/search-indexes/<SHA-256 du chemin>.sqlite3`. Sur serveur, `LGO_SIDIAN_INDEX_DIR` vaut `/app/index` et les Compose montent le volume dédié `lgo-sidian-index`, distinct de `/app/config` et du vault.
 - La recherche et `/api/reindex` réutilisent le middleware Bearer existant. L’index serveur est partagé par les identités autorisées du même vault et contient des dérivés potentiellement sensibles du contenu : il doit être protégé comme le vault.
 - Dans le lot V2, les modifications externes détectées par le watcher mettent aussi à jour Recherche et Tasks. La reconstruction manuelle reste disponible.
+- Les PDF sont indexés **par nom**, sans extraction du texte du PDF. Les PNG, JPG/JPEG, WebP, GIF et BMP sont recherchables par nom et par texte OCR (première image d’un fichier animé). `.pdf`, `.png` et les autres extensions prises en charge filtrent strictement par type ; tous les autres termes doivent alors correspondre.
+- L’OCR tourne **en arrière-plan, sans cloud** : sous Windows il utilise les langues de reconnaissance installées dans Windows, et sous Docker Tesseract avec le français et l’anglais. Pour un serveur Linux hors Docker, installez Tesseract et les données de langue `fra` et/ou `eng`. Le panneau signale l’avancement et les échecs ; les noms restent recherchables même sans OCR. Après installation d’une langue, utilisez **Reconstruire l’index**. Le texte extrait reste dans l’index local, pas dans les images.
+- L’aperçu accepte les fichiers jusqu’à **64 Mio**, et les images jusqu’à **32 mégapixels**. Les PDF protégés par mot de passe ne sont pas pris en charge dans l’aperçu.
 
 ## Développement desktop
 

@@ -22,7 +22,7 @@ export function appendSnippet(container, segments, documentRef = document) {
   }
 }
 
-export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
+export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment } = {}) {
   const dialog = document.getElementById('searchDialog');
   const button = document.getElementById('searchBtn');
   const input = document.getElementById('searchInput');
@@ -30,7 +30,8 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
   const status = document.getElementById('searchStatus');
   const closeButton = document.getElementById('searchCloseBtn');
   const reindexButton = document.getElementById('reindexBtn');
-  if (!dialog || !button || !input || !results || !status || !closeButton || !reindexButton) {
+  const ocrStatus = document.getElementById('searchOcrStatus');
+  if (!dialog || !button || !input || !results || !status || !closeButton || !reindexButton || !ocrStatus) {
     return null;
   }
 
@@ -38,6 +39,13 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
   let timer = null;
   let statusKey = 'searchEmpty';
   let statusDetail = '';
+  let ocrKey;
+
+  function setOcrStatus(key) {
+    ocrKey = key;
+    ocrStatus.hidden = !key;
+    ocrStatus.textContent = key ? t(key) : '';
+  }
 
   function setStatus(key, detail = '') {
     statusKey = key;
@@ -53,9 +61,14 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
     if (dialog.open) dialog.close();
   }
 
-  async function openResult(path) {
+  async function openResult(result) {
     try {
-      await onOpen?.(path);
+      if (result.kind === 'pdf' || result.kind === 'image') {
+        close();
+        await onOpenAttachment(result.relativePath);
+        return;
+      }
+      await onOpen?.(result.relativePath);
       close();
     } catch {
       setStatus('searchError');
@@ -63,6 +76,10 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
   }
 
   function renderResults(response) {
+    const focusedPath = document.activeElement?.dataset?.path;
+    setOcrStatus(response.ocrUnavailable ? 'searchOcrUnavailable'
+      : response.ocrPending ? 'searchOcrPending'
+        : response.ocrFailed ? 'searchOcrFailed' : undefined);
     results.replaceChildren();
     if (!response.results.length) {
       setStatus('searchNoResults');
@@ -85,7 +102,7 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
       snippet.className = 'search-result-snippet';
       appendSnippet(snippet, result.snippet);
       item.append(title, path, snippet);
-      item.addEventListener('click', () => openResult(result.relativePath));
+      item.addEventListener('click', () => openResult(result));
       item.addEventListener('keydown', (event) => {
         const buttons = resultButtons();
         const index = buttons.indexOf(item);
@@ -100,9 +117,10 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
       });
       results.appendChild(item);
     }
+    if (focusedPath) (resultButtons().find((button) => button.dataset.path === focusedPath) || input).focus();
   }
 
-  async function runSearch() {
+  async function runSearch(quiet = false) {
     clearTimeout(timer);
     timer = null;
     const query = input.value.trim();
@@ -110,21 +128,26 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
     if (!query) {
       results.replaceChildren();
       setStatus('searchEmpty');
+      setOcrStatus();
       return;
     }
     if (typeof searchNotes !== 'function') {
       setStatus('searchError');
       return;
     }
-    setStatus('searchLoading');
+    if (!quiet) setStatus('searchLoading');
     try {
       const response = await searchNotes(query, SEARCH_RESULT_LIMIT);
       if (current !== generation) return;
       renderResults(response);
+      if (response.ocrPending && !response.ocrUnavailable && dialog.open) {
+        timer = setTimeout(() => runSearch(true), 1500);
+      }
     } catch {
       if (current !== generation) return;
       results.replaceChildren();
       setStatus('searchError');
+      setOcrStatus();
     }
   }
 
@@ -133,7 +156,7 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
     if (!dialog.open) dialog.showModal();
     input.focus();
     input.select();
-    if (input.value.trim() && !resultButtons().length) runSearch();
+    if (input.value.trim()) runSearch();
   }
 
   button.addEventListener('click', open);
@@ -141,14 +164,15 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
   dialog.addEventListener('close', () => {
     generation += 1;
     clearTimeout(timer);
-    button.focus();
+    if (!document.querySelector('dialog[open]')) button.focus();
   });
   input.addEventListener('input', () => {
     clearTimeout(timer);
     generation += 1;
+    results.replaceChildren();
+    setOcrStatus();
     const query = input.value.trim();
     if (!query) {
-      results.replaceChildren();
       setStatus('searchEmpty');
       return;
     }
@@ -166,6 +190,7 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
   });
   reindexButton.addEventListener('click', async () => {
     if (typeof reindexVault !== 'function') return;
+    clearTimeout(timer);
     generation += 1;
     reindexButton.disabled = true;
     setStatus('searchIndexing');
@@ -194,6 +219,6 @@ export function initSearch({ searchNotes, reindexVault, onOpen } = {}) {
     refreshActive: () => {
       if (dialog.open && input.value.trim() && !reindexButton.disabled) void runSearch();
     },
-    refreshStatus: () => setStatus(statusKey, statusDetail),
+    refreshStatus: () => { setStatus(statusKey, statusDetail); setOcrStatus(ocrKey); },
   };
 }

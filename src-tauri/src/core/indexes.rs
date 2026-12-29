@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use super::search::{ReindexStatus, SearchIndex};
 use super::tags::TagIndex;
 use super::tasks::TaskIndex;
-use super::types::NoteContent;
+use super::types::{NoteContent, NoteMeta};
 use super::vault::{display_path, normalize_public_note, public_note_path};
 
 #[derive(Default)]
@@ -110,6 +110,16 @@ impl VaultIndexes {
     }
 
     pub fn remove(&mut self, path: &str) {
+        self.remove_search_entry(path);
+        if let Some(tasks) = self.tasks.as_mut() {
+            tasks.remove_note(path);
+        }
+        if let Some(tags) = self.tags.as_mut() {
+            tags.remove_note(path);
+        }
+    }
+
+    pub fn remove_search_entry(&mut self, path: &str) {
         if !self
             .search
             .as_mut()
@@ -117,11 +127,19 @@ impl VaultIndexes {
         {
             self.invalidate_search();
         }
-        if let Some(tasks) = self.tasks.as_mut() {
-            tasks.remove_note(path);
+    }
+
+    pub fn upsert_attachment(&mut self, attachment: &NoteMeta) -> Result<(), String> {
+        if let Some(index) = self.search.as_mut() {
+            index.upsert_attachment(attachment)?;
         }
-        if let Some(tags) = self.tags.as_mut() {
-            tags.remove_note(path);
+        Ok(())
+    }
+
+    pub fn poll_ocr(&mut self, root: &Path) -> Result<(), String> {
+        if let Some(index) = self.search.as_mut() {
+            index.poll_ocr(root)?;
         }
+        Ok(())
     }
 }

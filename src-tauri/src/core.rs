@@ -1,4 +1,6 @@
 //! Cœur métier partagé, indépendant des enveloppes desktop et HTTP.
+mod attachment_ocr;
+pub mod attachments;
 pub mod bookmarks;
 pub mod diagrams;
 pub mod indexes;

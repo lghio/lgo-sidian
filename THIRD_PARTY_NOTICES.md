@@ -68,6 +68,10 @@ paquet Excalidraw :
 
 La police historique Liberation Sans 1.05 du paquet n'est pas redistribuée.
 
+## Aperçu PDF local
+
+- [PDF.js](https://github.com/mozilla/pdf.js), `pdfjs-dist` 5.7.284 — Mozilla et contributeurs, Apache License 2.0. La licence du paquet et les notices de ses ressources locales sont distribuées sous `pdfjs-assets/`.
+
 L’éditeur `.drawio` embarque **draw.io v33.0.9**, commit
 [`cdf72adce764bcc945fab900b1213df3013418ec`](https://github.com/jgraph/drawio/tree/cdf72adce764bcc945fab900b1213df3013418ec),
 copyright draw.io Ltd et draw.io AG, sous **Apache-2.0** pour le code source.

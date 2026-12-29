@@ -60,8 +60,36 @@ function excalidrawFonts() {
   };
 }
 
+function pdfAssets() {
+  const require = createRequire(import.meta.url);
+  const root = dirname(require.resolve('pdfjs-dist/package.json'));
+  const files = new Map([['pdfjs-assets/LICENSE', join(root, 'LICENSE')]]);
+  for (const dir of ['cmaps', 'standard_fonts', 'iccs', 'wasm']) {
+    for (const name of readdirSync(join(root, dir))) {
+      if (dir === 'wasm' && !name.endsWith('_nowasm_fallback.js') && !name.startsWith('LICENSE')) continue;
+      files.set(`pdfjs-assets/${dir}/${name}`, join(root, dir, name));
+    }
+  }
+  return {
+    name: 'lgo-local-pdf-assets',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const file = files.get(req.url?.split('?')[0]?.slice(1));
+        if (!file) return next();
+        res.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : 'application/octet-stream');
+        res.end(readFileSync(file));
+      });
+    },
+    generateBundle() {
+      for (const [fileName, path] of files) {
+        this.emitFile({ type: 'asset', fileName, source: readFileSync(path) });
+      }
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [excalidrawFonts(), drawioAssets()],
+  plugins: [excalidrawFonts(), pdfAssets(), drawioAssets()],
   optimizeDeps: {
     esbuildOptions: { plugins: [{
       name: 'lgo-local-excalidraw-fonts',

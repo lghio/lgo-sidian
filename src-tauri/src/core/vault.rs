@@ -251,42 +251,66 @@ pub(crate) fn public_folder_path(root: &Path, folder: &str) -> Result<PathBuf, S
 
 /// Liste récursivement les fichiers `.md` d'un vault, triés par chemin relatif.
 pub fn list_notes(root: &Path) -> Result<Vec<NoteMeta>, String> {
-    let mut notes = Vec::new();
+    list_public_files(root, is_public_note_name)
+}
+
+pub fn list_attachments(root: &Path) -> Result<Vec<NoteMeta>, String> {
+    list_public_files(root, |name| {
+        super::attachments::attachment_mime(name).is_some()
+    })
+}
+
+pub(crate) fn list_searchable_files(root: &Path) -> Result<Vec<NoteMeta>, String> {
+    list_public_files(root, |name| {
+        is_public_note_name(name) || super::attachments::attachment_mime(name).is_some()
+    })
+}
+
+fn list_public_files(root: &Path, include: impl Fn(&str) -> bool) -> Result<Vec<NoteMeta>, String> {
+    let mut files = Vec::new();
     for entry in public_entries(root)? {
         let entry = entry.map_err(|e| format!("Erreur de parcours du vault : {}", e))?;
         if !entry.file_type().is_file() {
             continue;
         }
         let path = entry.path();
-        if !entry.file_name().to_str().is_some_and(is_public_note_name) {
+        let Some(file_name) = entry.file_name().to_str().filter(|name| include(name)) else {
             continue;
-        }
+        };
+        let is_note = is_public_note_name(file_name);
         let rel = path
             .strip_prefix(root)
             .map_err(|e| format!("Chemin hors du vault : {}", e))?;
         let relative_path = display_path(rel);
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Sans titre")
-            .to_string();
+        let name = if is_note {
+            &file_name[..file_name.len() - 3]
+        } else {
+            file_name
+        }
+        .to_owned();
         let meta = entry
             .metadata()
             .map_err(|e| format!("Métadonnées indisponibles pour {} : {}", relative_path, e))?;
-        notes.push(NoteMeta {
+        let modified = meta.modified().map_err(|e| e.to_string())?;
+        files.push(NoteMeta {
             relative_path,
             name,
-            modified_at: format_modified_at(meta.modified().map_err(|e| e.to_string())?),
+            modified_at: if is_note {
+                format_modified_at(modified)
+            } else {
+                chrono::DateTime::<chrono::Utc>::from(modified)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+            },
             size_bytes: meta.len(),
         });
     }
-    notes.sort_by(|a, b| {
+    files.sort_by(|a, b| {
         a.relative_path
             .to_lowercase()
             .cmp(&b.relative_path.to_lowercase())
             .then_with(|| a.relative_path.cmp(&b.relative_path))
     });
-    Ok(notes)
+    Ok(files)
 }
 
 /// Dossier par défaut : `<USERPROFILE>/Documents/LGO Sidian Vault`, créé à la demande.

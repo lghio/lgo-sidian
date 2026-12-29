@@ -1,6 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+test('attachment previews load binary data with a scoped Tauri call or authenticated fetch', async (t) => {
+  const names = ['window', 'localStorage', 'fetch'];
+  const originals = new Map(names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  t.after(() => {
+    for (const [name, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+  const stub = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true });
+  const path = 'Dossier/Bilan 2026.pdf';
+  const fixture = new TextEncoder().encode('%PDF-1.7\n').buffer;
+  const signal = new AbortController().signal;
+  stub('window', {});
+  stub('localStorage', { getItem: () => 'test-only' });
+  stub('fetch', async (path, options) => {
+    assert.equal(path, '/api/attachments/Dossier/Bilan%202026.pdf');
+    assert.equal(options.headers.Authorization, 'Bearer test-only');
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.signal, signal);
+    return new Response(fixture, { headers: { 'Content-Type': 'application/pdf' } });
+  });
+  const web = await import('../src/js/transport.js?attachment-web');
+  assert.deepEqual(await web.readAttachment(path, '/fixture', signal), { type: 'application/pdf', bytes: fixture });
+
+  let ipcData = fixture;
+  stub('window', { __TAURI_INTERNALS__: {
+    invoke: async (command, args) => {
+      assert.equal(command, 'read_attachment_cmd');
+      assert.deepEqual(args, { relativePath: path, expectedRoot: 'C:/Fixture' });
+      return ipcData;
+    },
+  } });
+  const tauri = await import('../src/js/transport.js?attachment-tauri');
+  assert.deepEqual(await tauri.readAttachment(path, 'C:/Fixture', signal), { type: 'application/pdf', bytes: fixture });
+  ipcData = [...new Uint8Array(fixture)];
+  assert.deepEqual(await tauri.readAttachment(path, 'C:/Fixture', signal), { type: 'application/pdf', bytes: fixture });
+});
+
 test('reindexVault honors the IS_TAURI web contract without a real network call', async (t) => {
   const names = ['window', 'localStorage', 'fetch'];
   const originals = new Map(names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));

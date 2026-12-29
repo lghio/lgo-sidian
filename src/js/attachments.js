@@ -1,0 +1,125 @@
+import { t } from './i18n.js';
+
+const types = new Map([
+  ['pdf', 'application/pdf'], ['png', 'image/png'], ['jpg', 'image/jpeg'],
+  ['jpeg', 'image/jpeg'], ['webp', 'image/webp'], ['gif', 'image/gif'], ['bmp', 'image/bmp'],
+]);
+
+export function attachmentMime(path) {
+  const extension = /\.([a-z]+)$/i.exec(path)?.[1].toLowerCase();
+  return types.get(extension);
+}
+
+export function matchesAttachment(path, filter) {
+  const normalized = (value) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  const name = normalized(path);
+  return normalized(filter).trim().split(/\s+/).every((term) => {
+    if (term === '.md' || (term.startsWith('.') && types.has(term.slice(1)))) {
+      return name.endsWith(term);
+    }
+    return name.includes(term);
+  });
+}
+
+export function initAttachmentViewer({ dialog, title, close, body, status, controls, previous, next, pageNumber, read }) {
+  let active;
+  const current = (view) => active === view && dialog.open;
+  const setStatus = (key) => { status.textContent = key ? t(key) : ''; };
+
+  function dispose() {
+    const view = active;
+    active = undefined;
+    if (!view) return;
+    view.abort.abort();
+    view.render?.cancel();
+    void view.pdf?.destroy().catch(() => console.warn('Could not shut down the PDF viewer.'));
+    body.replaceChildren();
+    if (view.url) URL.revokeObjectURL(view.url);
+  }
+
+  async function renderPage(view, number) {
+    if (!current(view) || number < 1 || number > view.document.numPages) return;
+    previous.disabled = next.disabled = true;
+    try {
+      const page = await view.document.getPage(number);
+      if (!current(view)) return;
+      const base = page.getViewport({ scale: 1 });
+      const fit = Math.min(1.75, Math.max(100, body.clientWidth - 24) / base.width);
+      const scale = Math.min(fit * (window.devicePixelRatio || 1),
+        Math.sqrt(8_000_000 / (base.width * base.height)), 4096 / Math.max(base.width, base.height));
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      canvas.style.width = `${Math.ceil(base.width * fit)}px`;
+      canvas.setAttribute('role', 'img');
+      canvas.setAttribute('aria-label', `${t('attachmentPage')} ${number}`);
+      view.render = page.render({ canvas, viewport, annotationMode: 0 });
+      await view.render.promise;
+      if (!current(view)) return;
+      view.render = undefined;
+      view.page = number;
+      body.replaceChildren(canvas);
+      body.scrollTop = 0;
+      pageNumber.textContent = `${number} / ${view.document.numPages}`;
+      previous.disabled = number <= 1;
+      next.disabled = number >= view.document.numPages;
+      controls.hidden = false;
+      setStatus();
+    } catch {
+      if (current(view)) {
+        previous.disabled = view.page <= 1;
+        next.disabled = view.page >= view.document.numPages;
+        setStatus('attachmentPreviewError');
+      }
+    }
+  }
+
+  close.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => { if (!dialog.open) dispose(); });
+  previous.addEventListener('click', () => { if (active?.document) void renderPage(active, active.page - 1); });
+  next.addEventListener('click', () => { if (active?.document) void renderPage(active, active.page + 1); });
+
+  return {
+    close() {
+      if (dialog.open) dialog.close();
+      dispose();
+    },
+    async open(path, root) {
+      dispose();
+      const view = { abort: new AbortController(), page: 1 };
+      active = view;
+      title.textContent = path;
+      controls.hidden = true;
+      setStatus('attachmentLoading');
+      dialog.showModal();
+      try {
+        const { type, bytes } = await read(path, root, view.abort.signal);
+        if (!current(view)) return;
+        if (type !== 'application/pdf') {
+          view.url = URL.createObjectURL(new Blob([bytes], { type }));
+          const img = document.createElement('img');
+          img.alt = path.split('/').pop();
+          img.src = view.url;
+          await img.decode();
+          if (!current(view)) return;
+          body.replaceChildren(img);
+          setStatus();
+          return;
+        }
+        const { loadPdf } = await import('./pdfPreview.js');
+        if (!current(view)) return;
+        view.pdf = loadPdf(bytes);
+        view.document = await view.pdf.promise;
+        if (current(view)) await renderPage(view, 1);
+      } catch (error) {
+        if (current(view)) {
+          const code = error?.message || error;
+          setStatus(code === 'attachment_too_large' ? 'attachmentTooLarge'
+            : error?.name === 'PasswordException' ? 'attachmentPassword'
+              : 'attachmentPreviewError');
+        }
+      }
+    },
+  };
+}

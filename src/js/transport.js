@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { attachmentMime } from './attachments.js';
 
 export const IS_TAURI = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -19,10 +20,23 @@ function encodeRelativePath(relativePath) {
   return relativePath.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
 }
 
-export async function request(method, path, body, { signal, cache } = {}) {
-  const headers = { Accept: 'application/json' };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+function authHeaders(accept) {
+  const headers = { Accept: accept };
   if (webToken) headers.Authorization = `Bearer ${webToken}`;
+  return headers;
+}
+
+function responseError(res, data) {
+  const err = new Error(data.error || `HTTP ${res.status}`);
+  err.status = res.status;
+  if (data.code) err.code = data.code;
+  if (typeof data.line === 'number') err.line = data.line;
+  return err;
+}
+
+export async function request(method, path, body, { signal, cache } = {}) {
+  const headers = authHeaders('application/json');
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(path, {
     method,
     headers,
@@ -32,14 +46,7 @@ export async function request(method, path, body, { signal, cache } = {}) {
   });
   if (res.status === 204) return null;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(data.error || `HTTP ${res.status}`);
-    err.status = res.status;
-    // Champs optionnels renvoyés par les API de requête (invalid_task_query…).
-    if (data.code) err.code = data.code;
-    if (typeof data.line === 'number') err.line = data.line;
-    throw err;
-  }
+  if (!res.ok) throw responseError(res, data);
   return data;
 }
 
@@ -74,6 +81,29 @@ export async function listNotes(expectedRoot) {
 export async function readNote(relativePath, expectedRoot) {
   if (!IS_TAURI) return request('GET', `/api/notes/${encodeRelativePath(relativePath)}`, undefined, { cache: 'no-store' });
   return invoke('read_note_cmd', { relativePath, expectedRoot });
+}
+
+export function listAttachments(expectedRoot) {
+  return IS_TAURI ? invoke('list_attachments_cmd', { expectedRoot })
+    : request('GET', '/api/attachments', undefined, { cache: 'no-store' });
+}
+
+export async function readAttachment(relativePath, expectedRoot, signal) {
+  const type = attachmentMime(relativePath);
+  if (!type) throw new Error('invalid_attachment');
+  if (IS_TAURI) {
+    const data = await invoke('read_attachment_cmd', { relativePath, expectedRoot });
+    if (data instanceof ArrayBuffer) return { type, bytes: data };
+    // Tauri serializes its raw response as a byte array on the postMessage fallback.
+    if (Array.isArray(data)) return { type, bytes: Uint8Array.from(data).buffer };
+    throw new Error('invalid_attachment_response');
+  }
+  const res = await fetch(`/api/attachments/${encodeRelativePath(relativePath)}`, {
+    headers: authHeaders(type), cache: 'no-store', signal,
+  });
+  if (!res.ok) throw responseError(res, await res.json().catch(() => ({})));
+  if (res.headers.get('Content-Type') !== type) throw new Error('invalid_attachment_response');
+  return { type, bytes: await res.arrayBuffer() };
 }
 
 export async function createNote(folder, title, expectedRoot) {

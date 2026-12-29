@@ -10,7 +10,7 @@ RUN cargo build --release --no-default-features --features server --bin lgo-sidi
 
 FROM debian:bookworm-slim
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tesseract-ocr tesseract-ocr-fra \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/src-tauri/target/release/lgo-sidian-server /usr/local/bin/lgo-sidian-server
 ENV LGO_SIDIAN_VAULT=/app/vault

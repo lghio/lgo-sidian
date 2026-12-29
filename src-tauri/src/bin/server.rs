@@ -7,12 +7,16 @@ use axum::{
         rejection::{JsonRejection, PathRejection},
         DefaultBodyLimit, Extension, Path, Query, Request, State,
     },
-    http::{header::AUTHORIZATION, StatusCode},
+    http::{
+        header::{self, AUTHORIZATION},
+        StatusCode,
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use lgo_sidian_lib::core::attachments::read_attachment;
 use lgo_sidian_lib::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
 use lgo_sidian_lib::core::diagrams::{
     create_diagram, list_diagrams, read_diagram, save_diagram, DiagramError, MAX_DIAGRAM_BYTES,
@@ -32,7 +36,9 @@ use lgo_sidian_lib::core::tags::{
 };
 use lgo_sidian_lib::core::tasks::{query_tasks, today_local};
 use lgo_sidian_lib::core::types::{AppInfo, BookmarkList, VaultInfo};
-use lgo_sidian_lib::core::vault::{display_path, list_folders, list_notes, validate_root};
+use lgo_sidian_lib::core::vault::{
+    display_path, list_attachments, list_folders, list_notes, validate_root,
+};
 use lgo_sidian_lib::core::watch::{EventPage, EventStream, VaultWatcher};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -471,6 +477,44 @@ async fn get_diagrams(State(st): State<Arc<ServerState>>) -> Response {
     diagram_operation(st, StatusCode::OK, list_diagrams).await
 }
 
+async fn get_attachments(State(st): State<Arc<ServerState>>) -> Response {
+    match tokio::task::spawn_blocking(move || list_attachments(&st.root)).await {
+        Ok(Ok(files)) => Json(files).into_response(),
+        _ => preferences_error(StatusCode::INTERNAL_SERVER_ERROR, "attachment_unavailable"),
+    }
+}
+
+async fn get_attachment(
+    State(st): State<Arc<ServerState>>,
+    path: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(relative_path)) = path else {
+        return preferences_error(StatusCode::BAD_REQUEST, "invalid_attachment");
+    };
+    match tokio::task::spawn_blocking(move || read_attachment(&st.root, &relative_path)).await {
+        Ok(Ok((mime, bytes))) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CONTENT_DISPOSITION, "attachment"),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(Err(code)) => {
+            let status = match code {
+                "attachment_not_found" => StatusCode::NOT_FOUND,
+                "attachment_too_large" => StatusCode::PAYLOAD_TOO_LARGE,
+                "attachment_unavailable" => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            preferences_error(status, code)
+        }
+        Err(_) => preferences_error(StatusCode::INTERNAL_SERVER_ERROR, "attachment_unavailable"),
+    }
+}
+
 async fn get_diagram(
     State(st): State<Arc<ServerState>>,
     path: Result<Path<String>, PathRejection>,
@@ -745,6 +789,8 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/health", get(health))
         .route("/api/info", get(info))
         .route("/api/notes", get(get_notes).post(post_note))
+        .route("/api/attachments", get(get_attachments))
+        .route("/api/attachments/{*path}", get(get_attachment))
         .route(
             "/api/notes/{*path}",
             get(get_note).put(put_note).delete(remove_note),

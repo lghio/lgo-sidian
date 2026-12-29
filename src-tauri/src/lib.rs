@@ -15,6 +15,7 @@ mod desktop {
 
     use tauri::{AppHandle, Emitter, Manager, State};
 
+    use crate::core::attachments::read_attachment;
     use crate::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
     use crate::core::diagrams::{
         create_diagram, list_diagrams, read_diagram, save_diagram, DiagramContent, DiagramEntry,
@@ -35,7 +36,7 @@ mod desktop {
     use crate::core::tasks::{query_tasks, today_local, TaskQueryResult};
     use crate::core::types::{AppInfo, BookmarkList, NoteContent, NoteMeta, VaultInfo};
     use crate::core::vault::{
-        default_vault_path, display_path, list_folders, list_notes, validate_root,
+        default_vault_path, display_path, list_attachments, list_folders, list_notes, validate_root,
     };
     use crate::core::watch::VaultWatcher;
     use crate::core::{AppState, VaultSession};
@@ -173,6 +174,28 @@ mod desktop {
         state: State<'_, Arc<AppState>>,
     ) -> Result<Vec<NoteMeta>, String> {
         vault_read(&state, expected_root, list_notes).await
+    }
+
+    #[tauri::command]
+    async fn list_attachments_cmd(
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<Vec<NoteMeta>, String> {
+        vault_read(&state, Some(expected_root), list_attachments).await
+    }
+
+    #[tauri::command]
+    async fn read_attachment_cmd(
+        relative_path: String,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<tauri::ipc::Response, String> {
+        vault_read(&state, Some(expected_root), move |root| {
+            read_attachment(root, &relative_path)
+                .map(|(_, bytes)| tauri::ipc::Response::new(bytes))
+                .map_err(str::to_owned)
+        })
+        .await
     }
 
     #[tauri::command]
@@ -499,6 +522,8 @@ mod desktop {
                 create_default_vault,
                 open_vault,
                 list_notes_cmd,
+                list_attachments_cmd,
+                read_attachment_cmd,
                 read_note_cmd,
                 create_note_cmd,
                 save_note_cmd,

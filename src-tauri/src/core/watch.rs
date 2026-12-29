@@ -14,10 +14,13 @@ use notify::event::{MetadataKind, ModifyKind};
 use notify::{Config, Event, EventKind, RecursiveMode, Watcher};
 use serde::Serialize;
 
+use super::attachments::attachment_mime;
 use super::indexes::VaultIndexes;
 use super::note::{read_public_note, MAX_NOTE_BYTES};
 use super::types::NoteMeta;
-use super::vault::{display_path, is_public_component, is_public_note_name, list_notes};
+#[cfg(test)]
+use super::vault::list_notes;
+use super::vault::{display_path, is_public_component, is_public_note_name, list_searchable_files};
 
 const BATCH_CAPACITY: usize = 256;
 const COALESCE: Duration = Duration::from_millis(80);
@@ -93,12 +96,11 @@ impl Batch {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("");
-            // Non-Markdown file data writes cannot affect a note. Create/remove
-            // and rename hints may be directories (often untyped on Windows).
             if matches!(
                 event.kind,
                 EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Any | ModifyKind::Metadata(_))
             ) && !is_public_note_name(name)
+                && attachment_mime(name).is_none()
             {
                 continue;
             }
@@ -171,7 +173,7 @@ impl Reconciliation<'_> {
     /// Call while holding the same index lock as CRUD and reindexing. Do not
     /// advance the baseline or publish if the snapshot could not be reconciled.
     pub fn apply(self, indexes: &mut VaultIndexes) -> Result<VaultChanges, String> {
-        let notes = match list_notes(self.root) {
+        let files = match list_searchable_files(self.root) {
             Ok(notes) => notes,
             Err(_)
                 if std::fs::symlink_metadata(self.root)
@@ -181,7 +183,7 @@ impl Reconciliation<'_> {
             }
             Err(error) => return Err(error),
         };
-        let current = snapshot(&notes);
+        let current = snapshot(&files);
         let root_path = display_path(self.root);
         let mut events = Vec::new();
         let mut add = |kind, path: &str| {
@@ -196,26 +198,38 @@ impl Reconciliation<'_> {
             .keys()
             .filter(|path| !current.contains_key(*path))
         {
-            indexes.remove(path);
+            if is_public_note_name(path) {
+                indexes.remove(path);
+            } else {
+                indexes.remove_search_entry(path);
+            }
             add(VaultEventKind::Delete, path);
         }
-        for (path, stamp) in &current {
+        for file in &files {
+            let path = &file.relative_path;
+            let stamp = &current[path];
+            let note = is_public_note_name(path);
             let kind = match self.previous.get(path) {
                 None => VaultEventKind::Create,
-                Some(previous) if previous != stamp || self.batch.touches(path) => {
+                Some(previous) if previous != stamp || (note && self.batch.touches(path)) => {
                     VaultEventKind::Update
                 }
                 Some(_) => continue,
             };
-            match read_public_note(self.root, path, MAX_NOTE_BYTES) {
-                Ok(Some(note)) => indexes.upsert(&note),
-                // Notes that cannot be indexed have no derived content. A later
-                // valid edit can index them again. A disappearing file is retried.
-                Err("note_encoding" | "note_limit" | "note_unreadable") => indexes.remove(path),
-                _ => return Err("watch_retry".into()),
+            if !note {
+                indexes.upsert_attachment(file)?;
+            } else {
+                match read_public_note(self.root, path, MAX_NOTE_BYTES) {
+                    Ok(Some(note)) => indexes.upsert(&note),
+                    // Notes that cannot be indexed have no derived content. A later
+                    // valid edit can index them again. A disappearing file is retried.
+                    Err("note_encoding" | "note_limit" | "note_unreadable") => indexes.remove(path),
+                    _ => return Err("watch_retry".into()),
+                }
             }
             add(kind, path);
         }
+        indexes.poll_ocr(self.root)?;
         *self.previous = current;
         Ok(VaultChanges {
             events,
@@ -280,8 +294,9 @@ impl VaultWatcher {
 
         // Register first: any writes racing the baseline or index initialization
         // arrive in the queue. Only open files from a later public snapshot.
-        let initial = list_notes(&root)?;
+        let mut initial = list_searchable_files(&root)?;
         let mut previous = snapshot(&initial);
+        initial.retain(|file| is_public_note_name(&file.relative_path));
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = stop.clone();
         std::thread::Builder::new()

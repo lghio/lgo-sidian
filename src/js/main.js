@@ -8,6 +8,7 @@ import {
   setMenuState, subscribeMenuActions, quitApp,
   listFolders, moveNote,
   listTags, getTagTree, saveTagTree,
+  listAttachments, readAttachment,
 } from './transport.js';
 import { createTagTreeView } from './tagTreeView.js';
 import {
@@ -39,12 +40,14 @@ import {
 } from './diagrams/previews.js';
 import { decodeDiagramLink } from './diagrams/paths.js';
 import { initMovePicker, moveNoteSafely } from './moveNote.js';
+import { attachmentMime, initAttachmentViewer, matchesAttachment } from './attachments.js';
 
 const $ = (id) => document.getElementById(id);
 const drawingButtons = document.querySelectorAll('.format-bar button[data-create-diagram]');
 
 const state = {
   notes: [],
+  attachments: [],
   current: null, // { relativePath, content, modifiedAt, revision }
   dirty: false,
   vaultTransition: false,
@@ -67,6 +70,7 @@ const RECENT_LIMIT = 20;
 
 let syncingScroll = false;
 let searchController = null;
+let attachmentViewer;
 let tasksController = null;
 let updaterController = null;
 let diagrams = null;
@@ -79,6 +83,7 @@ let embedContext;
 let selectToken = 0;
 let editRevision = 0;
 let listToken = 0;
+let attachmentListToken = 0;
 let previewToken = 0;
 let pendingSelection;
 let pendingSave;
@@ -285,6 +290,7 @@ function renderBookmarkButton(note) {
 
 // Item de note commun aux 3 vues : bouton d'ouverture + favori au survol.
 function renderNoteItem(note, subText) {
+  const isAttachment = Boolean(attachmentMime(note.relativePath));
   const li = document.createElement('li');
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -296,8 +302,9 @@ function renderNoteItem(note, subText) {
   sub.className = 'note-sub';
   sub.textContent = subText;
   btn.appendChild(sub);
-  btn.addEventListener('click', () => selectNote(note.relativePath));
-  li.append(btn, renderBookmarkButton(note));
+  btn.addEventListener('click', () => isAttachment ? openAttachment(note.relativePath) : selectNote(note.relativePath));
+  li.appendChild(btn);
+  if (!isAttachment) li.appendChild(renderBookmarkButton(note));
   return li;
 }
 
@@ -343,7 +350,8 @@ function renderNoteList() {
   if (state.view === 'recent') renderRecentList(visible);
   else if (state.view === 'bookmarks') renderBookmarkList(visible);
   else if (state.view === 'tags') tagTreeView.render($('noteList'), state.filter);
-  else renderTreeList(visible, filterActive);
+  else renderTreeList([...visible, ...state.attachments.filter((file) => !filterActive ||
+    matchesAttachment(file.relativePath, q))], filterActive);
   $('deleteNoteBtn').disabled = isLocked() || !state.current || state.noteMissing;
   $('moveNoteBtn').disabled = !canMoveNote();
   $('newNoteBtn').disabled = isLocked() || !state.rootPath;
@@ -422,6 +430,7 @@ function setVaultTransition(active) {
   if (active) {
     selectToken += 1;
     stopWatchingVault();
+    attachmentViewer?.close();
   }
   updateInputLock();
   if (!active) {
@@ -451,6 +460,7 @@ function setVault(info) {
   selectToken += 1;
   state.rootPath = info.rootPath;
   state.notes = info.notes;
+  state.attachments = [];
   state.bookmarks = [];
   tagTreeView.reset();
   localStorage.setItem('vaultPath', info.rootPath);
@@ -459,6 +469,7 @@ function setVault(info) {
   showWelcome(false);
   if (!state.vaultTransition) watchVault();
   void loadBookmarksForVault();
+  void refreshAttachments();
 }
 
 function clearCurrent(status = 'noNote') {
@@ -620,6 +631,25 @@ async function refreshList(isRelevant = () => !state.vaultTransition) {
   return true;
 }
 
+async function refreshAttachments() {
+  const token = ++attachmentListToken;
+  const { rootPath, vaultEpoch } = state;
+  const current = () => token === attachmentListToken && rootPath === state.rootPath && vaultEpoch === state.vaultEpoch;
+  try {
+    const files = await listAttachments(rootPath);
+    if (!current()) return;
+    state.attachments = files;
+    if (state.view === 'files') renderNoteList();
+  } catch {
+    if (current()) showToast(t('attachmentListError'));
+  }
+}
+
+function openAttachment(path) {
+  if (isLocked() || !state.rootPath || inlineDiagram?.redirectToSession() || hasModal()) return;
+  return attachmentViewer.open(path, state.rootPath);
+}
+
 function refreshDerivedViews() {
   if (state.vaultTransition) return;
   refreshBacklinks();
@@ -652,6 +682,14 @@ function watchVault() {
   const receive = batchVaultEvents({
     rootPath, signal,
     reconcile: async ({ paths, resync }) => {
+      if (resync || [...paths].some(attachmentMime)) {
+        await refreshAttachments();
+        if (!sameVault()) return;
+        if (!resync && [...paths].every(attachmentMime)) {
+          searchController?.refreshActive();
+          return;
+        }
+      }
       // Wait for a preexisting selection rather than applying a reload to its predecessor.
       if (pendingSelection) await pendingSelection;
       if (!sameVault()) return;
@@ -1036,10 +1074,17 @@ async function init() {
     onRefresh: () => editor.refresh(),
     onPersistenceError: () => showToast(t('preferencesSaveFailed')),
   });
+  attachmentViewer = initAttachmentViewer({
+    dialog: $('attachmentDialog'), title: $('attachmentTitle'), close: $('attachmentCloseBtn'),
+    body: $('attachmentBody'), status: $('attachmentStatus'), controls: $('attachmentPages'),
+    previous: $('attachmentPrevious'), next: $('attachmentNext'), pageNumber: $('attachmentPageNumber'),
+    read: readAttachment,
+  });
   searchController = initSearch({
     searchNotes: searchCurrentVault,
     reindexVault: reindexCurrentVault,
     onOpen: selectNote,
+    onOpenAttachment: openAttachment,
   });
   tasksController = initTasks({
     queryTasks: queryTasksForVault,

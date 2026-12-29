@@ -224,12 +224,27 @@
         <h2 id="searchTitle" data-i18n="searchTitle">Recherche dans le vault</h2>
         <button id="searchCloseBtn" class="btn btn-icon" type="button" data-i18n-aria-label="closeSearch">×</button>
       </div>
-      <input id="searchInput" class="search-input" type="search" maxlength="200" autocomplete="off" data-i18n-placeholder="searchPlaceholder" data-i18n-aria-label="searchLabel" placeholder="Titre ou contenu…" />
+      <input id="searchInput" class="search-input" type="search" maxlength="200" autocomplete="off" data-i18n-placeholder="searchPlaceholder" data-i18n-aria-label="searchLabel" placeholder="Nom, contenu ou extension…" />
       <div class="search-meta">
         <span id="searchStatus" role="status" aria-live="polite"></span>
         <button id="reindexBtn" class="btn" type="button" data-i18n="reindex">Reconstruire l’index</button>
       </div>
+      <p id="searchOcrStatus" class="hint" role="status" hidden></p>
       <div id="searchResults" class="search-results"></div>
+    </dialog>
+
+    <dialog id="attachmentDialog" class="dialog attachment-dialog" aria-labelledby="attachmentTitle">
+      <div class="search-dialog-head">
+        <h2 id="attachmentTitle"></h2>
+        <button id="attachmentCloseBtn" class="btn btn-icon" type="button" aria-label="Fermer l’aperçu" data-i18n-aria-label="attachmentClose" autofocus>×</button>
+      </div>
+      <div id="attachmentPages" class="attachment-pages" hidden>
+        <button id="attachmentPrevious" class="btn" type="button" data-i18n="attachmentPrevious">Précédente</button>
+        <span id="attachmentPageNumber" aria-live="polite"></span>
+        <button id="attachmentNext" class="btn" type="button" data-i18n="attachmentNext">Suivante</button>
+      </div>
+      <p id="attachmentStatus" class="attachment-status" role="status"></p>
+      <div id="attachmentBody" class="attachment-body"></div>
     </dialog>
 
     <dialog id="switcherDialog" class="dialog search-dialog switcher-dialog" aria-labelledby="switcherTitle">

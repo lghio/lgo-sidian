@@ -134,6 +134,37 @@ test('HTTP API TNR: bookmarks list, toggle and cleanup on delete', { skip }, asy
   assert.ok(!afterDelete.data.bookmarks.some((p) => p.toLowerCase() === rel.toLowerCase()));
 });
 
+test('HTTP API TNR: PDF listing, exact extension search and authenticated binary preview', { skip }, async () => {
+  const name = 'TNR Bilan202601 é.pdf';
+  const path = join(fixture.local, name);
+  const route = `/api/attachments/${encodeURIComponent(name)}`;
+  const bytes = Buffer.from('%PDF-1.7\n%TNR fixture\n');
+  await writeFile(path, bytes, { flag: 'wx' });
+  try {
+    assert.equal((await api('GET', '/api/attachments', undefined, false)).status, 401);
+    assert.equal((await api('GET', route, undefined, false)).status, 401);
+    const listed = await api('GET', '/api/attachments');
+    assert.equal(listed.status, 200);
+    assert.ok(listed.data.some((file) => file.relativePath === name));
+    const response = await fetch(`${BASE}${route}`, {
+      headers: { Authorization: `Bearer ${TOKEN}` }, signal: AbortSignal.timeout(5_000),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/pdf');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+    assert.equal((await api('GET', '/api/attachments/%2e%2e%2fother.pdf')).status, 400);
+    assert.equal((await api('POST', '/api/reindex', {})).status, 200);
+    const found = await api('POST', '/api/search', { query: '.pdf 2026' });
+    assert.equal(found.status, 200);
+    assert.deepEqual(found.data.results.map((result) => [result.relativePath, result.kind]), [[name, 'pdf']]);
+    assert.equal((await api('POST', '/api/search', { query: '.pdf 2027' })).data.results.length, 0);
+    assert.ok(!(await api('GET', '/api/notes')).data.notes.some((note) => note.relativePath === name));
+  } finally {
+    await unlink(path);
+  }
+});
+
 test('HTTP API TNR: tasks queries with grouping, errors and CRUD refresh', { skip }, async () => {
   const title = `TNR_TASKS_${Date.now()}`;
   const created = await api('POST', '/api/notes', { title, folder: null });
