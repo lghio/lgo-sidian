@@ -52,6 +52,21 @@ test('sample file renders all heading levels, table, code blocks, hr, tasks and 
   assert.ok(widgets.some((w) => w.widget === 'HtmlWidget'));
 });
 
+test('Live table preserves escaped delimiters and wiki aliases, and shows all source on an active row', () => {
+  const doc = '# Intro\n\nName | Value\n--- | ---:\n[[Target|Alias]] | left\\|right\n\nAfter';
+  const state = EditorState.create({ doc, extensions: [livePreviewBlockField] });
+  const widgets = (state) => {
+    const result = [];
+    state.field(livePreviewBlockField).between(0, doc.length, (_from, _to, decoration) => result.push(decoration.widget));
+    return result;
+  };
+  const [table] = widgets(state);
+  assert.deepEqual(table.rows, [['Name', 'Value'], ['[[Target|Alias]]', 'left|right']]);
+  assert.deepEqual(table.alignments, ['none', 'right']);
+  const active = state.update({ selection: { anchor: doc.indexOf('left') } }).state;
+  assert.deepEqual(widgets(active), []);
+});
+
 test('frontmatter shows raw YAML when cursor is inside it, and is hidden when cursor moves below', () => {
   const inside = decorationsAt(10);
   assert.ok(!inside.some((d) => d.widget === 'FrontmatterWidget'));

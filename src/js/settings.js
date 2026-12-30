@@ -1,10 +1,10 @@
-// Dialogue Paramètres : Général (fichiers sidecar), Nouveautés (whatsNew.js) et
-// À propos. Tout le texte est inséré via textContent.
+// Dialogue Paramètres : Général (fichiers sidecar), Modules, Nouveautés
+// (whatsNew.js) et À propos. Tout le texte est inséré via textContent.
 
 import { getLanguage, t } from './i18n.js';
 import { WHATS_NEW } from './whatsNew.js';
 
-export const SETTINGS_TABS = ['general', 'whats-new', 'about'];
+export const SETTINGS_TABS = ['general', 'modules', 'whats-new', 'about'];
 export const REPOSITORY_URL = 'https://github.com/lghio/lgo-sidian';
 
 /** Version et date de build injectées par Vite (`define`) ; absentes sous Node. */
@@ -44,11 +44,15 @@ export function renderWhatsNew(container, entries = WHATS_NEW, language = getLan
 export function initSettings({
   dialog, closeButton, tabs, panels, sidecarToggle, whatsNew, about,
   isSidecarShown, onSidecarChange, getRuntimeInfo, openExternal,
+  moduleToggles = [], isModuleEnabled, onModuleChange,
 }) {
-  let selected = 'general';
+  const availableTabs = SETTINGS_TABS.filter((tab) => tabs.some((button) => button.dataset.settingsTab === tab));
+  const defaultTab = availableTabs[0] ?? 'general';
+  const toggles = isModuleEnabled && onModuleChange ? [...moduleToggles] : [];
+  let selected = defaultTab;
 
   function select(tab) {
-    selected = SETTINGS_TABS.includes(tab) ? tab : 'general';
+    selected = availableTabs.includes(tab) ? tab : defaultTab;
     for (const button of tabs) {
       const active = button.dataset.settingsTab === selected;
       button.setAttribute('aria-selected', String(active));
@@ -76,20 +80,29 @@ export function initSettings({
 
   function refresh() {
     sidecarToggle.checked = isSidecarShown();
+    for (const toggle of toggles) toggle.checked = isModuleEnabled(toggle.dataset.builtinModule);
     renderWhatsNew(whatsNew);
   }
 
   for (const button of tabs) button.addEventListener('click', () => select(button.dataset.settingsTab));
   tabs[0]?.parentElement?.addEventListener('keydown', (event) => {
     if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
-    const index = SETTINGS_TABS.indexOf(selected);
-    const next = SETTINGS_TABS[(index + (event.key === 'ArrowRight' ? 1 : SETTINGS_TABS.length - 1)) % SETTINGS_TABS.length];
+    if (!availableTabs.length) return;
+    const index = availableTabs.indexOf(selected);
+    const direction = event.key === 'ArrowRight' ? 1 : -1;
+    const next = availableTabs[(index + direction + availableTabs.length) % availableTabs.length];
     select(next);
     tabs.find((button) => button.dataset.settingsTab === next)?.focus();
     event.preventDefault();
   });
   closeButton.addEventListener('click', () => dialog.close());
   sidecarToggle.addEventListener('change', () => onSidecarChange(sidecarToggle.checked));
+  for (const toggle of toggles) {
+    toggle.addEventListener('change', () => {
+      const id = toggle.dataset.builtinModule;
+      if (onModuleChange(id, toggle.checked) === false) toggle.checked = isModuleEnabled(id);
+    });
+  }
   about.link.addEventListener('click', (event) => {
     if (!openExternal) return;
     event.preventDefault();

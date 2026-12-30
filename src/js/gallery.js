@@ -184,8 +184,11 @@ export function releaseGallery(container) {
  * `listImages(folder)` et `readImage(path)` sont injectés ; `isCurrent()` (par appel ou
  * par défaut) écarte les résultats d'une note ou d'un vault qui n'est plus affiché.
  */
-export function createGalleryHydrator({ listImages, readImage, isCurrent: defaultIsCurrent = () => true, onOpen }) {
+export function createGalleryHydrator({
+  listImages, readImage, isCurrent: defaultIsCurrent = () => true, isEnabled = () => true, onOpen,
+}) {
   const live = new Set();
+  const sources = new WeakMap();
   const queue = [];
   let running = 0;
 
@@ -224,7 +227,7 @@ export function createGalleryHydrator({ listImages, readImage, isCurrent: defaul
       entry.img.src = url;
       entry.figure.classList.remove('is-loading');
     } catch {
-      if (container.__galleryToken === token) {
+      if (valid() && isCurrent()) {
         entry.figure.classList.remove('is-loading');
         entry.figure.classList.add('is-broken');
       }
@@ -232,12 +235,13 @@ export function createGalleryHydrator({ listImages, readImage, isCurrent: defaul
   }
 
   async function hydrateBlock(container, source, isCurrent = defaultIsCurrent, notePath) {
+    if (!isEnabled() || !isCurrent()) return;
     sweep();
     releaseGallery(container);
     live.add(container);
     if (container.isConnected) container.__galleryAttached = true;
     const token = container.__galleryToken;
-    const valid = () => container.__galleryToken === token && container.isConnected;
+    const valid = () => isEnabled() && container.__galleryToken === token && container.isConnected;
     const settings = parseGallerySettings(source, { notePath });
     const doc = container.ownerDocument || document;
     if (settings.path === undefined) {
@@ -258,7 +262,9 @@ export function createGalleryHydrator({ listImages, readImage, isCurrent: defaul
       renderMessage(container, 'galleryNoImages', doc);
       return;
     }
-    const entries = renderGalleryLayout(container, settings, sortGalleryImages(images, settings), { onOpen, doc });
+    const entries = renderGalleryLayout(container, settings, sortGalleryImages(images, settings), {
+      onOpen: (...args) => { if (valid()) onOpen?.(...args); }, doc,
+    });
     const enqueue = (entry) => {
       if (entry.queued) return;
       entry.queued = true;
@@ -284,11 +290,12 @@ export function createGalleryHydrator({ listImages, readImage, isCurrent: defaul
 
   function hydrate(rootEl, isCurrent = defaultIsCurrent, notePath) {
     sweep();
-    if (!rootEl) return;
+    if (!rootEl || !isEnabled()) return;
     for (const code of rootEl.querySelectorAll('pre > code.language-img-gallery')) {
       const pre = code.parentElement;
       const container = (rootEl.ownerDocument || document).createElement('div');
       container.className = 'img-gallery-block';
+      sources.set(container, pre);
       pre.replaceWith(container);
       void hydrateBlock(container, code.textContent || '', isCurrent, notePath);
     }
@@ -299,7 +306,17 @@ export function createGalleryHydrator({ listImages, readImage, isCurrent: defaul
     live.delete(container);
   }
 
-  return { hydrate, hydrateBlock, release, sweep };
+  function restore(rootEl) {
+    for (const container of rootEl.querySelectorAll('.img-gallery-block')) {
+      const pre = sources.get(container);
+      if (!pre) continue;
+      release(container);
+      container.replaceWith(pre);
+      sources.delete(container);
+    }
+  }
+
+  return { hydrate, hydrateBlock, release, restore, sweep };
 }
 
 /**

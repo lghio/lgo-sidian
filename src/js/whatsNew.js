@@ -5,6 +5,24 @@
 
 export const WHATS_NEW = [
   {
+    version: '0.7.0',
+    date: '2026-12-30',
+    items: [
+      {
+        fr: 'Parcourez, modifiez, triez et exportez vos tableaux Markdown en CSV.',
+        en: 'Navigate, edit, sort, and export Markdown tables as CSV.',
+      },
+      {
+        fr: 'Activez ou désactivez les modules intégrés dans les Paramètres, sans modifier vos notes.',
+        en: 'Turn built-in modules on or off in Settings without changing your notes.',
+      },
+      {
+        fr: 'Copiez votre sélection depuis la palette pour la coller avec sa mise en forme.',
+        en: 'Copy your selection from the command palette to paste it with formatting.',
+      },
+    ],
+  },
+  {
     version: '0.6.6',
     date: '2026-12-30',
     items: [

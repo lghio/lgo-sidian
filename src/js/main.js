@@ -46,9 +46,13 @@ import { initMovePicker, moveNoteSafely } from './moveNote.js';
 import { attachmentMime, initAttachmentViewer, matchesAttachment } from './attachments.js';
 import { createGalleryHydrator, initGalleryLightbox } from './gallery.js';
 import { initSettings } from './settings.js';
+import { createBuiltinModules } from './builtinModules.js';
+import { copyMarkdownAsHtml } from './copyAsHtml.js';
 
 const $ = (id) => document.getElementById(id);
 const drawingButtons = document.querySelectorAll('.format-bar button[data-create-diagram]');
+const modules = createBuiltinModules();
+const diagramsEnabled = () => modules.isEnabled('diagrams');
 
 const state = {
   notes: [],
@@ -85,7 +89,8 @@ let galleryLightbox;
 const galleries = createGalleryHydrator({
   listImages: (folder) => listGalleryImages(folder, state.rootPath),
   readImage: (path) => readAttachment(path, state.rootPath),
-  onOpen: (image, blob) => { if (!isLocked()) galleryLightbox?.open(image, blob); },
+  isEnabled: () => modules.isEnabled('galleries'),
+  onOpen: (image, blob) => { if (!isLocked() && !hasModal()) galleryLightbox?.open(image, blob); },
 });
 
 let syncingScroll = false;
@@ -190,13 +195,14 @@ function applyMode(mode) {
   if (!['edit', 'live'].includes(next) && inlineDiagram?.redirectToSession()) return;
   state.mode = next;
   updateDrawingButtons();
+  updateTableTools();
   document.body.dataset.mode = state.mode;
   localStorage.setItem('editorMode', state.mode);
   document.querySelectorAll('.mode-btn').forEach((btn) => {
     btn.setAttribute('aria-pressed', String(btn.dataset.mode === state.mode));
   });
   editor.setLivePreview(state.mode === 'live');
-  editor.setInlineDiagramsEnabled(['edit', 'live'].includes(state.mode));
+  updateInlineDiagramTools();
   editor.refresh();
   schedulePreview();
   if (IS_TAURI) void syncMenu(getLanguage(), state.mode);
@@ -473,11 +479,11 @@ function updateInputLock() {
   editor.setReadOnly(locked || !state.current);
   document.querySelectorAll('.format-bar button').forEach((button) => { button.disabled = locked || !state.current; });
   updateDrawingButtons();
+  updateTableTools();
   for (const id of ['openVaultBtn', 'welcomeOpenBtn', 'welcomeDefaultBtn', 'tokenInput']) {
     $(id).disabled = locked;
   }
   $('checkUpdatesBtn').inert = locked;
-  $('diagramsBtn').disabled = locked || !state.rootPath;
   renderNoteList();
 }
 
@@ -535,6 +541,7 @@ function createEmbedPreviewHydrator(rootPath, isCurrent) {
   const native = createDiagramPreviewLoader((path) => readDiagram(path, rootPath), isCurrent);
   const markdown = createExcalidrawMarkdownPreviewLoader((path) => readNote(path, rootPath), isCurrent);
   return (el, resize) => {
+    updateDiagramLinks(el);
     hydrateDiagramPreviews(el, native, isCurrent, resize);
     hydrateExcalidrawMarkdownPreviews(el, markdown, isCurrent, resize);
   };
@@ -550,9 +557,11 @@ function newEmbedContext() {
     openLink: openWikiLink,
   };
   context.hydrateDiagrams = createEmbedPreviewHydrator(rootPath, context.isCurrent);
-  context.hydrateGallery = (el, source) =>
-    galleries.hydrateBlock(el, source, context.isCurrent, current.relativePath);
-  context.releaseGallery = (el) => galleries.release(el);
+  if (modules.isEnabled('galleries')) {
+    context.hydrateGallery = (el, source) =>
+      galleries.hydrateBlock(el, source, context.isCurrent, current.relativePath);
+    context.releaseGallery = (el) => galleries.release(el);
+  }
   return context;
 }
 
@@ -930,6 +939,7 @@ async function showAppVersion() {
 function openWikiLink(link) {
   const href = link.getAttribute('href');
   if (href?.startsWith('vault-diagram:')) {
+    if (!diagramsEnabled()) return;
     const path = decodeDiagramLink(href);
     if (path) diagrams?.open(path);
     else showToast(t('diagramPathInvalid'));
@@ -956,13 +966,33 @@ function openWikiLink(link) {
 const hasModal = () => Boolean(document.querySelector('dialog[open]'));
 
 function updateDrawingButtons() {
-  const disabled = creatingDrawing || isLocked() || !state.current || state.noteMissing || state.mode === 'view';
-  drawingButtons.forEach((button) => { button.disabled = disabled; });
+  const enabled = diagramsEnabled();
+  const disabled = !enabled || creatingDrawing || isLocked() || !state.current || state.noteMissing || state.mode === 'view';
+  drawingButtons.forEach((button) => { button.hidden = !enabled; button.disabled = disabled; });
+  $('diagramsBtn').hidden = !enabled;
+  $('diagramsBtn').disabled = !enabled || isLocked() || !state.rootPath;
+}
+
+function updateInlineDiagramTools() {
+  editor.setInlineDiagramsEnabled(diagramsEnabled() && ['edit', 'live'].includes(state.mode));
+}
+
+function updateDiagramLinks(root) {
+  const enabled = diagramsEnabled();
+  for (const link of root.querySelectorAll('a[href^="vault-diagram:"]')) {
+    if (enabled) {
+      link.removeAttribute('aria-disabled');
+      link.removeAttribute('tabindex');
+    } else {
+      link.setAttribute('aria-disabled', 'true');
+      link.tabIndex = -1;
+    }
+  }
 }
 
 async function createDrawingInNote(format) {
   const { current, rootPath, mode, vaultEpoch } = state;
-  if (!current || !rootPath || state.noteMissing || mode === 'view' || isLocked() ||
+  if (!diagramsEnabled() || !current || !rootPath || state.noteMissing || mode === 'view' || isLocked() ||
       hasModal() || creatingDrawing || inlineDiagram.redirectToSession()) return;
 
   const path = newDiagramPath(format);
@@ -972,7 +1002,7 @@ async function createDrawingInNote(format) {
   const webIdentity = IS_TAURI ? null : getWebToken();
   const isCurrent = () => state.current === current && state.rootPath === rootPath &&
     state.vaultEpoch === vaultEpoch && selectToken === token && state.mode === mode && !state.noteMissing &&
-    !isLocked() && !hasModal() && !inlineDiagram.active && target.isCurrent() &&
+    diagramsEnabled() && !isLocked() && !hasModal() && !inlineDiagram.active && target.isCurrent() &&
     (IS_TAURI || getWebToken() === webIdentity);
 
   creatingDrawing = true;
@@ -1065,14 +1095,147 @@ function showNewNoteDialog() {
 
 function showPreferences(tab = 'general') {
   if (isLocked() || hasModal()) return;
+  $('settingsModulesStatus').textContent = '';
   settings?.open(tab);
+}
+
+function changeBuiltinModule(id, enabled) {
+  const status = $('settingsModulesStatus');
+  status.textContent = '';
+  if (isLocked()) return false;
+  if (id === 'diagrams' && !enabled && (creatingDrawing || inlineDiagram?.active || $('diagramDialog').open)) {
+    status.textContent = t('moduleDiagramsFinish');
+    return false;
+  }
+  const { changed, persisted } = modules.setEnabled(id, enabled);
+  if (persisted === false) status.textContent = t('settingsModulesNotSaved');
+  if (!changed) return;
+  const preview = $('preview');
+  if (id === 'tables') updateTableTools();
+  if (id === 'galleries') {
+    if (enabled) schedulePreview();
+    else galleries.restore(preview);
+    if (state.current) refreshLiveEmbeds();
+  }
+  if (id === 'tasks') {
+    if (enabled) schedulePreview();
+    else tasksController?.restore(preview);
+  }
+  if (id === 'diagrams') {
+    updateDrawingButtons();
+    updateInlineDiagramTools();
+    updateDiagramLinks(preview);
+    updateDiagramLinks($('cmHost'));
+  }
+}
+
+function canUseEditor() {
+  return Boolean(state.current && state.mode !== 'view' && !state.attachment && !isLocked());
+}
+
+function canCopyHtml() {
+  return canUseEditor() && modules.isEnabled('copy-html');
+}
+
+function captureCopyHtmlSelection() {
+  if (!canCopyHtml()) return;
+  const markdown = editor.getSelectedMarkdown();
+  const { current, vaultEpoch, rootPath } = state;
+  const { relativePath, content } = current;
+  return { markdown, current, vaultEpoch, rootPath, relativePath, content };
+}
+
+async function copyHtml(snapshot) {
+  if (!canCopyHtml()) return;
+  if (!snapshot?.markdown.trim()) { showToast(t('copyHtmlEmpty')); return; }
+  const { markdown, current, vaultEpoch, rootPath, relativePath, content } = snapshot;
+  const result = await copyMarkdownAsHtml({
+    markdown,
+    isCurrent: () => canCopyHtml() && !hasModal() && state.current === current &&
+      current.relativePath === relativePath && current.content === content && state.vaultEpoch === vaultEpoch,
+    render: (selected) => renderMarkdown(selected, relativePath, rootPath),
+  });
+  const messages = {
+    empty: 'copyHtmlEmpty', render: 'copyHtmlRenderFailed', stale: 'copyHtmlStale',
+    denied: 'copyHtmlDenied', unavailable: 'copyHtmlUnavailable',
+  };
+  showToast(t(result.ok ? 'copyHtmlDone' : messages[result.reason] || 'copyHtmlUnavailable'));
+}
+
+function updateTableTools() {
+  const enabled = modules.isEnabled('tables');
+  $('tableToolsBtn').hidden = !enabled;
+  $('tableToolsBtn').disabled = !enabled || !canUseEditor();
+  $('simpleTableBtn').hidden = enabled;
+  $('simpleTableBtn').disabled = enabled || !canUseEditor();
+  editor.setTableEditing(enabled && canUseEditor());
+}
+
+const tableHeaders = () => [t('tableColumn1'), t('tableColumn2')];
+const tableErrors = new Map([
+  ['not-in-table', 'tableNeedsCell'], ['unsafe-table', 'tableUnsafe'],
+  ['unsafe-insert', 'tableUnsafeInsert'], ['unsafe-selection', 'tableSelection'],
+  ['boundary', 'tableBoundary'], ['table-too-large', 'tableTooLarge'], ['input-active', 'tableInputActive'],
+]);
+
+function showTableTools() {
+  if (!canUseEditor() || !modules.isEnabled('tables') || hasModal()) return;
+  $('tableStatus').textContent = '';
+  $('tableCommand').value = editor.tableContext() ? 'format' : 'insert';
+  $('tableDialog').showModal();
+  $('tableCommand').focus();
+}
+
+function downloadTable(csv) {
+  const link = document.createElement('a');
+  if (!('download' in link)) throw new Error('Download unavailable');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  try {
+    link.href = url;
+    link.download = 'table.csv';
+    link.hidden = true;
+    ($('tableDialog').open ? $('tableDialog') : document.body).append(link);
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
+}
+
+function applyTableCommand(action) {
+  const dialog = $('tableDialog');
+  const report = (key) => {
+    if (dialog.open) $('tableStatus').textContent = t(key);
+    else showToast(t(key));
+  };
+  if (!canUseEditor() || (!dialog.open && hasModal())) return;
+  if (!modules.isEnabled('tables')) {
+    if (!dialog.open && action === 'insert') {
+      editor.applyFormat('table', { headers: tableHeaders() });
+      editor.focus();
+    }
+    return;
+  }
+  if (dialog.open) $('tableStatus').textContent = '';
+  try {
+    const result = editor.tableAction(action, { headers: tableHeaders(), locale: getLanguage() });
+    if (!result.ok) { report(tableErrors.get(result.reason) || 'tableFailed'); return; }
+    if (action === 'export-csv') { downloadTable(result.csv); return; }
+    if (dialog.open) dialog.close();
+    editor.focus();
+  } catch {
+    report(action === 'export-csv' ? 'tableExportFailed' : 'tableFailed');
+  }
 }
 
 const actions = [
   ...MODES.map((mode) => ({ id: `mode-${mode}`, labelKey: modeLabelKey(mode), run: () => applyMode(mode), available: () => !state.attachment })),
   { id: 'next-mode', labelKey: 'switcherNextMode', run: () => applyMode(nextMode(state.mode)), available: () => !state.attachment },
   { id: 'new-note', labelKey: 'newNote', run: showNewNoteDialog, available: () => Boolean(state.rootPath) },
-  { id: 'diagrams', labelKey: 'diagrams', run: () => diagrams?.open(), available: () => Boolean(state.rootPath) },
+  { id: 'diagrams', labelKey: 'diagrams', run: () => diagrams?.open(), available: () => diagramsEnabled() && Boolean(state.rootPath) },
+  { id: 'table-tools', labelKey: 'tableTools', run: showTableTools, available: () => canUseEditor() && modules.isEnabled('tables') },
+  { id: 'table-insert', labelKey: 'tableInsert', run: () => applyTableCommand('insert'), available: canUseEditor },
+  { id: 'copy-html', labelKey: 'copyAsHtml', run: copyHtml, available: canCopyHtml },
   { id: 'open-vault', labelKey: IS_TAURI ? 'openVault' : 'connectServer', run: openVaultDialog },
   { id: 'settings', labelKey: 'settings', run: () => showPreferences('general') },
   { id: 'whats-new', labelKey: 'settingsWhatsNew', run: () => showPreferences('whats-new') },
@@ -1084,10 +1247,10 @@ const actions = [
   { id: 'view-tags', labelKey: 'viewTagsTooltip', run: () => applySidebarView('tags') },
 ];
 
-function runAction(id) {
+function runAction(id, context) {
   if (isLocked() || hasModal()) return;
   const action = actions.find((entry) => entry.id === id);
-  if (action && (!action.available || action.available())) action.run();
+  if (action && (!action.available || action.available())) void action.run(context);
 }
 
 function onNativeAction(action) {
@@ -1149,6 +1312,7 @@ async function init() {
     tabs: [...document.querySelectorAll('#settingsDialog [data-settings-tab]')],
     panels: [...document.querySelectorAll('#settingsDialog [data-settings-panel]')],
     sidecarToggle: $('showSidecarToggle'),
+    moduleToggles: document.querySelectorAll('[data-builtin-module]'),
     whatsNew: $('settingsPanelWhatsNew'),
     about: {
       version: $('aboutVersion'), buildDate: $('aboutBuildDate'),
@@ -1160,6 +1324,8 @@ async function init() {
       try { localStorage.setItem(SHOW_SIDECAR_KEY, String(show)); } catch { /* préférence locale best-effort */ }
       renderNoteList();
     },
+    isModuleEnabled: modules.isEnabled,
+    onModuleChange: changeBuiltinModule,
     getRuntimeInfo: getAppInfo,
     // Sur desktop, le lien passe par le navigateur système (plugin opener) ;
     // sur le web, le lien <a target="_blank" rel="noopener noreferrer"> suffit.
@@ -1182,16 +1348,17 @@ async function init() {
   tasksController = initTasks({
     queryTasks: queryTasksForVault,
     onOpenNote: openNoteAtLine,
+    isEnabled: () => modules.isEnabled('tasks'),
   });
   const diagramsSaved = () => { refreshLiveEmbeds(); schedulePreview(); };
   inlineDiagram = initInlineDiagram({
     pane: $('editorPane'), panel: $('drawioInlinePanel'), cmHost: $('cmHost'), editor,
-    getRoot: () => state.rootPath, isLocked, onSaved: diagramsSaved, notify: showToast,
+    getRoot: () => state.rootPath, isLocked, canEdit: diagramsEnabled, onSaved: diagramsSaved, notify: showToast,
   });
   diagrams = initDiagrams({
     getRoot: () => state.rootPath,
     isLocked,
-    canOpen: () => !inlineDiagram.redirectToSession(),
+    canOpen: () => diagramsEnabled() && !inlineDiagram.redirectToSession(),
     hasNote: () => Boolean(state.current && !state.noteMissing && !isLocked()),
     insertLink: (path, embed) => {
       if (state.mode === 'view') applyMode('edit');
@@ -1208,7 +1375,8 @@ async function init() {
     closeButton: $('switcherCloseBtn'),
     getNotes: () => isLocked() ? [] : listedNotes(),
     getCommands: () => isLocked() ? [] : actions.filter((action) => !action.available || action.available()),
-    onChoose: (item) => item.path ? selectNote(item.path) : runAction(item.command),
+    captureContext: captureCopyHtmlSelection,
+    onChoose: (item, context) => item.path ? selectNote(item.path) : runAction(item.command, context),
   });
   const movePicker = initMovePicker({
     dialog: $('moveDialog'), input: $('moveInput'), list: $('moveFolders'), status: $('moveStatus'),
@@ -1293,9 +1461,19 @@ async function init() {
   document.querySelectorAll('.format-bar button[data-format]').forEach((btn) => {
     btn.addEventListener('mousedown', (e) => e.preventDefault());
     btn.addEventListener('click', () => {
-      if (isLocked() || !state.current) return;
+      if (!canUseEditor() || hasModal()) return;
+      if (btn.dataset.format === 'table') {
+        if (!modules.isEnabled('tables')) applyTableCommand('insert');
+        return;
+      }
       editor.applyFormat(btn.dataset.format);
       editor.focus();
+    });
+    $('tableToolsBtn').addEventListener('click', showTableTools);
+    $('tableCloseBtn').addEventListener('click', () => $('tableDialog').close());
+    $('tableForm').addEventListener('submit', (event) => {
+      event.preventDefault();
+      if ($('tableDialog').open) applyTableCommand($('tableCommand').value);
     });
   });
   drawingButtons.forEach((button) => {

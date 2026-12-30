@@ -6,7 +6,10 @@ A **local-first** Markdown knowledge base intended to **replace Obsidian**. Note
 
 The UI is available in French (default) and English via the language selector (`src/js/i18n.js` + `messages.js` + `data-i18n*`). Repository: **https://github.com/lghio/lgo-sidian** (public).
 
-**État du code** : **0.6.6** (npm, Cargo et Tauri) ajoute le redimensionnement de la barre latérale sur mobile, avec une préférence locale distincte du desktop. Dernière release Windows : [`v0.6.5`](https://github.com/lghio/lgo-sidian/releases/tag/v0.6.5) (précédée de `v0.6.4` le même jour). La validation fonctionnelle dans WebView2 sur un profil isolé reste à faire.
+**État du code** : **0.7.0** sur `main`, à partir de la **0.6.6** ([`80965bb`](https://github.com/lghio/lgo-sidian/commit/80965bba7cc0e69134dce2d3f15e0664a390703c)), qui a introduit le redimensionnement de la barre latérale sur mobile avec une préférence locale distincte du desktop. Les versions npm, Cargo et Tauri concordent. Le tag et les artefacts Windows requièrent une publication séparée ; la dernière release Windows reste [`v0.6.5`](https://github.com/lghio/lgo-sidian/releases/tag/v0.6.5). La validation fonctionnelle dans WebView2 sur un profil isolé reste à faire.
+
+**Périmètre 0.7.0** : tableaux Markdown avancés, onglet **Modules intégrés** et commande **Copier en HTML**. Fonctionnalités frontend validées sur fixture isolée, sans changement fonctionnel Rust, IPC ni HTTP. Voir le [guide d’utilisation](./README.md#modules-intégrés) et le [journal technique](./CHANGELOG.md).
+
 - Cœur Rust partagé (`src-tauri/src/core/`, **aucune dépendance Tauri**) : vault local, lecture/écriture atomique, création, suppression vers la Corbeille, rendu Markdown `comrak` + `[[wiki-links]]`, préférences strictes et index de recherche dérivé.
 - Deux enveloppes au-dessus du même cœur : **Tauri v2 desktop** (`src-tauri/src/lib.rs`, feature `desktop` par défaut) et **serveur HTTP `axum`** (`src-tauri/src/bin/server.rs`, feature `server`, `--no-default-features --features server`, utilisé par Docker local et NAS). Les deux binaires sont séparés par des **features Cargo exclusives** (`required-features`) pour que `tauri build` n'embarque que `lgo-sidian.exe`.
 - Frontend Vite + CodeMirror 6 unique (`src/`), transporteur dual (`src/js/transport.js`), **4 modes** : `edit` (texte brut, `Ctrl+1`), `live` (Live Preview façon VS Code : le bloc sous le curseur en source, le reste rendu par bloc, `Ctrl+2`), `split` (edit-preview côte à côte avec sync scroll/sélection, `Ctrl+3`), `view` (lecture seule, `Ctrl+4`), barre de formatage + raccourcis (`Ctrl+B/I/`, `Maj+X`), continuation de listes, recherche `Ctrl+F`, autocomplétion `[[` sur les notes du vault, sauvegarde auto + `Ctrl+S`, contrôle de conflit, i18n FR (défaut) / EN, badge de version dans la barre supérieure (`applyAppVersion` lu via `getAppInfo`, échec non bloquant).
@@ -21,10 +24,11 @@ The UI is available in French (default) and English via the language selector (`
 - **Déplacer une note (`Ctrl+Maj+M`)** : en Edit, Live, Split ou Lecture, le raccourci et le bouton ouvrent un sélecteur FR/EN de dossiers physiques (racine, dossiers vides, filtre sans accents, flèches/Entrée/Échap). La note reste ouverte au nouveau chemin ; l'explorateur, les récents, les favoris et les vues dérivées sont rafraîchis. Aucun renommage du fichier ni réécriture des wiki-links ; les diagrammes natifs ne sont pas concernés.
 - **Diagrammes locaux** : panneau FR/EN pour créer, importer, modifier et exporter `.excalidraw` et `.drawio`, stockés dans le vault (UTF-8, 2 Mio, révisions de contenu et écritures atomiques). SDK officiel Excalidraw et polices locales. Depuis la 0.4.2, l’éditeur officiel draw.io v33.0.9 fonctionne hors ligne dans une iframe isolée (`sandbox="allow-scripts"`, origine opaque, CSP), depuis une archive vérifiée par `scripts/drawio-assets.mjs`. La barre de formatage propose désormais un bouton pour chaque format : création locale, insertion d’un embed au curseur sans supprimer le texte et ouverture de l’éditeur. Voir le [README](./README.md).
 - **Requêtes de tâches compatibles Obsidian Tasks** : les blocs ` ```tasks ` des modes lecture/split affichent des résultats groupés/triés issus d'un **portage Rust ciblé** (`core/tasks/`, sémantique et regex d'Obsidian Tasks réimplémentées, attribution MIT dans `THIRD_PARTY_NOTICES.md`, aucun code TS ni JS embarqué). Sous-ensemble documenté : filtres (`done`/`not done` par types de statut, `status.type is`, tags insensibles à la casse, textes `path`/`root`/`folder`/`filename`/`heading`/`description`/`recurrence`, priorité, dates `today`/`tomorrow`/`yesterday` avec `starts` incluant les sans-date et `happens` en OR, `is recurring`, `exclude sub-items`, booléens `AND`/`OR`/`NOT`/`XOR`), tri utilisateur + critères par défaut Tasks (status.type, urgence, due, priority, path), groupement multi-niveaux (`path` sans `.md`, `status`, `status.type`, priorités, urgence, tags multi-appartenance, dates), `limit`/`limit groups`, `show/hide group count`, `explain`, `reverse`, plafond dur 2000, erreurs avec numéro de ligne (instructions inconnues ou non supportées : layout/regex/fonctions JS). Cache dérivé en mémoire invalidé au changement de vault, mis à jour au CRUD, reconstruit à la réindexation ; V1 **lecture seule** : clic → note/ligne source, pas d'édition ni de Live Preview widget (V1.1).
-- **Docker local 0.6.6** sur **http://localhost:3038** : images `app` et `frontend` reconstruites le 2026-12-30 avec `rebuild_local_docker.ps1 -UseCache` sur `desktop-linux`. `/` et `/api/health` répondent 200 ; version `0.6.6` vérifiée dans la réponse de santé et le bundle frontend. Configuration Compose et montages du vault, des préférences et de l’index inchangés.
+- **Dernier Docker local vérifié avant la livraison 0.7.0 : 0.6.6**, sur **http://localhost:3038**. Le 2026-12-30, les images `app` et `frontend` ont été reconstruites avec `rebuild_local_docker.ps1 -UseCache` sur `desktop-linux` ; `/` et `/api/health` ont répondu 200, avec la version `0.6.6` vérifiée dans la réponse de santé et le bundle frontend. La configuration Compose et les montages du vault, des préférences et de l’index étaient inchangés.
 - **Limite Docker Desktop** : sur le montage Windows isolé testé, la sauvegarde depuis le conteneur peut rendre le fichier illisible directement depuis Windows ; il reste lisible par l'application. Reproduit en 0.4.2 avant l'ajout du déplacement.
 - Dépôt publié sur **https://github.com/lghio/lgo-sidian** (branche `main`, commit initial `44096da`).
 - **TNR barre latérale mobile (0.6.6)** : build Vite OK ; `npm test` : **169 JS + 12 HTTP ignorés sans fixture**, **133 Rust lib + 1 test de latence ignoré**. Binaire serveur **13/13** avec les features CI et **13/13** en mode `server` seul. Edge headless sur fixture isolée : glisser tactile, persistance après rechargement, bascule mobile/desktop et reset clavier validés, sans PUT de préférence mobile. Android physique et WebView2 non testés.
+- **TNR du lot 0.7.0** : `npm test` PASS (build Vite, 201 JS et 133 Rust lib réussis, 12 HTTP ignorés sans fixture, 1 test Rust de latence ignoré). Binaire serveur **13/13**, HTTP authentifié **12/12** sur fixture isolée. `python tests/modules-browser.py` : Edge vérifie la persistance des modules, les réponses tardives ignorées, la garde diagrammes, le rendu GFM en Split, le CSV, Tab et l’annulation. Le test lit les deux formats d’un `ClipboardItem` natif en simulant l’écriture ; presse-papiers système, collage tiers et WebView2 non vérifiés.
 - **TNR du déplacement (0.5.0)** : `npm test` passe (**124 JS + 10 HTTP ignorés sans fixture**, **115 Rust lib**). Avec les seules features serveur : **114 lib + 11 serveur**. La suite HTTP passe **10/10** sur un serveur Windows et un vault authentifié isolé. Les déplacements clavier et souris dans Edge ont conservé le brouillon et refusé l'écrasement sur un montage Windows Docker Desktop isolé. WebView2 natif et installation NSIS non testés.
 - **TNR des boutons diagrammes** : `npm test` passe (build Vite, 133 JS, 115 Rust lib ; 10 HTTP ignorés sans fixture). Les 10 HTTP passent séparément sur fixture isolée. Chromium valide, pour les deux formats, la création, la sauvegarde et la réouverture après rechargement. Le parcours draw.io préexistant passe aussi. WebView2 natif non testé.
 - **TNR V3 (2026-12-28, avant intégration à 0.5.5)** : `npm test` passe (build, **157 JS = 146 réussis + 11 HTTP ignorés sans fixture**, **126 Rust lib + 1 ignoré** de latence). Features serveur : **125 lib + 12 bin**. `cargo check --all-targets` OK (avertissement `axum` inutilisé préexistant en build desktop). HTTP **11/11** sur vault temporaire isolé et token jetable (157/157 JS, 0 ignoré) ; 56 contrôles HTTP de bord (fichier corrompu `409` octets inchangés, limites `400`). Smoke Playwright Edge headless 20/20. Non vérifié : WebView2/Tauri natif, `Cmd` macOS, `AltGr` sur clavier physique, conservation du brouillon pendant le rafraîchissement de la vue Tags. Les tests navigateur diagrammes préexistants (`drawio-browser.py`, `excalidraw-browser.py`) sont restés bloqués plus de 6 min : à rejouer.
@@ -49,7 +53,7 @@ The UI is available in French (default) and English via the language selector (`
 | Folder Picker & Shell | `@tauri-apps/plugin-dialog` & `@tauri-apps/plugin-opener` (desktop uniquement) |
 | Recycle Bin Deletion | Rust `trash` crate (Corbeille Windows / corbeille système) |
 | Docker local | `Dockerfile` (Rust multi-stage) + `frontend/Dockerfile` (Node → nginx) + `docker-compose.yml`, port `3038`, volumes `${LGO_SIDIAN_HOST_VAULT:-./vault}:/app/vault`, `lgo-sidian-config:/app/config` et `lgo-sidian-index:/app/index` ; `rebuild_local_docker.ps1` |
-| Automatic Updates | Setup Windows NSIS + `tauri-plugin-updater` / `tauri-plugin-process` + GitHub Releases signées (`latest.json`) — release `v0.1.0` publiée et manifeste vérifié, cycle réel à tester avec une version ultérieure |
+| Automatic Updates | Setup Windows NSIS + `tauri-plugin-updater` / `tauri-plugin-process` + GitHub Releases signées (`latest.json`) — dernière release Windows `v0.6.5`, cycle de mise à jour réel à tester |
 | Installer | Windows NSIS (`currentUser` install mode, passive updater mode) |
 
 ## Project structure
@@ -74,9 +78,9 @@ lgo-sidian/
 ├── PLAN/
 │   ├── tasks.md                         # Plan requêtes de tâches compatibles Obsidian Tasks (V1 implémentée, V1.1 en attente)
 │   ├── files-view.md                    # Plan vue « Files » façon Obsidian
-│   ├── evol-v2.md                       # Plan local et non suivi ; V2 livrée au code, section 5 adaptée à l'édition locale
-│   ├── V3.md                            # Plan V3 : liens Markdown entrants, vue Tags, raccourcis (lots 1–3 implémentés localement)
-│   └── search.md                        # Plan local et non suivi : recherche étendue aux fichiers non Markdown
+│   ├── evol-v2.md                       # Plan V2 ; section 5 adaptée à l'édition locale
+│   ├── V3.md                            # Plan V3 : liens Markdown entrants, vue Tags, raccourcis (lots 1–3 livrés)
+│   └── search.md                        # Plan de recherche étendue aux fichiers non Markdown
 ├── scripts/
 │   ├── gen-icons.mjs                  # Génère les icônes PNG/ICO placeholder du bundle
 │   ├── drawio-assets.mjs              # Prépare les assets draw.io hors ligne au build
@@ -86,6 +90,10 @@ lgo-sidian/
 │   ├── fixtures/rectangle.excalidraw.md # Fixture Markdown Excalidraw
 │   ├── modes.test.mjs                 # 4 modes, i18n, décodage wiki-links
 │   ├── formatting.test.mjs            # Formatage, listes, autocomplétion [[, snippets
+│   ├── tableEditing.test.mjs          # Édition GFM, protections, navigation, annulation et CSV
+│   ├── builtinModules.test.mjs        # Défauts, persistance locale et navigation dans Paramètres
+│   ├── copyAsHtml.test.mjs            # Copie HTML/texte brut, geste utilisateur et erreurs
+│   ├── modules-browser.py             # Edge + HTTP isolés : modules, tableaux, CSV et copie sans écriture système
 │   ├── livePreview.test.mjs           # Rendu Live Preview (plugin + StateField des blocs)
 │   ├── noteSelection.test.mjs         # Garde de sauvegarde et courses de selectToken
 │   ├── moveNote.test.mjs              # Sélecteur, focus, garde de sauvegarde et courses du déplacement
@@ -94,7 +102,7 @@ lgo-sidian/
 │   ├── vaultTransition.test.mjs       # Verrou, rollback et courses de changement de vault
 │   ├── utils.test.mjs                 # Dates, wiki-links, parsing localStorage sûr et badge de version
 │   ├── i18n.test.mjs                  # Traductions FR/EN de la split bar
-│   ├── sidebar.test.mjs               # Split bar : constantes et clamp ; compteur Markdown FR/EN
+│   ├── sidebar.test.mjs               # Bornes et clamp mobile/desktop ; compteur Markdown FR/EN
 │   ├── search.test.mjs                # Raccourci, contrat des extraits sûrs et messages FR/EN
 │   ├── tasks.test.mjs                 # Blocs tasks : helpers purs, rendu DOM sûr, états et messages FR/EN
 │   ├── bookmarks.test.mjs             # Normalisation, ajout/retrait et filtrage des favoris
@@ -121,19 +129,22 @@ lgo-sidian/
 │       ├── moveNote.js                # Sélecteur de dossiers et garde dirty avant déplacement
 │       ├── vaultTransition.js         # Verrou de transition et rollback de la racine précédente
 │       ├── updater.js                 # Updater Tauri dynamique, dialogue FR/EN et garde dirty
-│       ├── editor.js                  # CodeMirror 6 + keymaps + recherche + autocomplétion
+│       ├── editor.js                  # CodeMirror 6, keymaps, recherche, autocomplétion et compartiment des tableaux
 │       ├── formatting.js              # Helpers purs de formatage (testés en TNR)
+│       ├── tableEditing.js             # Analyse GFM, commandes de tableau, navigation, export CSV et aperçu Live
+│       ├── builtinModules.js           # État des cinq modules et persistance locale versionnée
+│       ├── copyAsHtml.js               # Copie asynchrone de la sélection en HTML et Markdown brut
 │       ├── livePreview.js             # Plugin CM6 intra-ligne + StateField des widgets multi-lignes
 │       ├── i18n.js / messages.js      # FR (défaut) / EN
 │       ├── modes.js / utils.js        # Modes edit/live/split/view, toasts, liens, dates, badge de version
-│       ├── sidebar.js                 # Split bar accessible, persistance et compteur Markdown FR/EN
+│       ├── sidebar.js                 # Split bar accessible, préférences séparées mobile/desktop et compteur Markdown FR/EN
 │       ├── search.js                  # Panneau Ctrl/Cmd+Maj+F (alias K), debounce et extraits text/mark sans HTML injecté
 │       ├── attachments.js / pdfPreview.js # Filtre et aperçu dans la zone des notes, worker PDF.js local
 │       ├── shortcuts.js               # Source unique des raccourcis : correspondance clavier et libellés par plateforme
 │       ├── tagTree.js / tagTreeView.js  # Helpers purs de l'arbre de tags + vue Tags de la sidebar
 │       ├── tasks.js                   # Hydratation des blocs `tasks`, rendu DOM sûr, groupes et navigation note/ligne
 │       ├── gallery.js                 # Blocs `img-gallery` (aperçu + Live Preview), résolution `tp.file.folder` Templater, visionneuse
-│       ├── settings.js / whatsNew.js  # Dialogue Paramètres (Général, Nouveautés, À propos) et notes de version FR/EN
+│       ├── settings.js / whatsNew.js  # Paramètres (Général, Modules intégrés, Nouveautés, À propos) et notes FR/EN
 │       ├── backlinks.js / embeds.js / vaultWatcher.js / quickSwitcher.js / nativeMenu.js  # Panneau backlinks, embeds, réconciliation UI, palette, menu
 │       ├── diagrams/                  # Dialogues, chemins, aperçus, éditeurs et exports
 │       │   ├── dialog.js / paths.js / previews.js / engines.js
@@ -160,7 +171,7 @@ lgo-sidian/
 │       │   ├── mod.rs                 # `query_tasks()` + réexport du module
 │       │   ├── status.rs             # StatusType, Priority, registre de statuts par défaut Tasks
 │       │   ├── model.rs               # TaskItem, dates valid|invalid|absent, types sérialisés camelCase
-│   │   ├── extract.rs             # Extraction des lignes de tâche (regex Tasks, frontmatter/fences exclus) ; définition unique d'un tag
+│       │   ├── extract.rs             # Extraction des lignes de tâche (regex Tasks, frontmatter/fences exclus) ; définition unique d'un tag
 │       │   ├── parse.rs               # Scanner (continuations), instructions, filtres booléens
 │       │   ├── engine.rs              # Évaluation, urgence, tri, groupement, limites, explain
 │       │   └── index.rs               # TaskIndex : cache dérivé par note, build/upsert/remove
@@ -170,8 +181,8 @@ lgo-sidian/
 ├── frontend/Dockerfile / nginx.conf   # Image Node -> nginx + proxy /api/
 ├── docker-compose.yml                 # Local : port 3038, vault + volumes config et index
 ├── docker-compose.nas.yml             # NAS : images ghcr.io + vault + volumes config et index
-├── .dockerignore / .env.example
-├── README.md                          # Présentation, démarrage rapide, architecture
+├── .gitignore / .dockerignore / .env.example
+├── README.md                          # Présentation, démarrage rapide, architecture et guide des modules
 ├── rebuild_local_docker.ps1           # Rebuild local + contrôle /api/health
 ├── DOCKER-LOCAL.md                    # Guide Docker local & accès Android
 ├── THIRD_PARTY_NOTICES.md              # Attributions et licences, copiées dans le bundle frontend
@@ -212,11 +223,17 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 
 ### Règles CodeMirror 6 & performance frontend (établies cette session)
 - **Un ViewPlugin ne doit JAMAIS produire de `Decoration.replace` franchissant un saut de ligne** : `@codemirror/view` lève `RangeError` (« Decorations that replace line breaks may not be specified via plugins ») et corrompt l'éditeur. Les widgets multi-lignes (frontmatter, blocs de code, tableaux) proviennent du **StateField `livePreviewBlockField`** (`livePreview.js`), exposé par `EditorView.decorations.from(field)` ; le `livePreviewPlugin` ne fournit que des décorations intra-ligne (titres, gras, listes, cases). Test de régression dans `tests/livePreview.test.mjs`.
+- **Tableaux GFM** : `tableEditing.js` n’édite que les tableaux non ambigus au niveau principal. Le frontmatter, les blocs de code et les lignes qui perdraient du contenu sont protégés. Les commandes conservent les séparateurs échappés et les liens wiki ; chaque modification structurée s’annule en une étape. Le CSV exporte le texte des cellules et neutralise les valeurs interprétables comme formules.
 - **Rafraîchissement groupé** : `saveCurrent` applique `modifiedAt` localement à partir du `PUT` ; le watcher regroupe les notifications disque, y compris celles des écritures de l'app, pour rafraîchir le listing et les vues dérivées de façon asynchrone. Une note propre réellement modifiée est relue en préservant la vue de l'éditeur ; une note dirty conserve son texte et son `modifiedAt` de référence, même si elle a disparu du disque.
 - **Sélection de fichier à jeton (« dernier clic gagne »)** : `selectFile` incrémente `selectToken` pour les notes comme pour les pièces jointes. Le chargement de l’aperçu ne démarre qu’après validation de la sélection ; ses réponses tardives ne peuvent pas remplacer le fichier affiché.
 - **Fixture Live Preview autonome** : `tests/livePreview.test.mjs` lit `tests/fixtures/live-preview.md`, suivi dans Git, et non le répertoire `vault/` gitignored ; une archive propre conserve donc cette TNR.
 - **Arborescence construite côté frontend depuis les `relativePath`** (`buildVaultTree`) : les dossiers vides (sans `.md`) n'apparaissent pas dans l'explorateur, mais sont proposés dans le sélecteur de déplacement.
 - **Cache HTTP (nginx, `frontend/nginx.conf`)** : `index.html` en `no-cache` (mise à jour visible après un simple F5), `/assets/*` en `public, max-age=31536000, immutable` (hash de contenu dans les noms de fichiers générés par Vite).
+
+### Modules intégrés (0.7.0)
+- **Pas de plateforme de plugins** : cinq modules compilés dans le frontend, actifs par défaut. Les bascules FR/EN appliquent immédiatement des préférences locales (`localStorage`, clé `builtinModules.v1`) sans modifier les notes. Si le stockage échoue, la bascule reste valable pour la session et l’interface le signale.
+- **Désactivation sans perte de contenu** : les tableaux gardent leur rendu GFM et l’insertion simple. Les galeries et requêtes Tasks restent des blocs de code et les résultats d’hydratation tardifs sont ignorés, sans changement des index. Pour les diagrammes, les aperçus et fichiers restent disponibles ; la création et l’édition sont désactivées. Fermer tout éditeur de diagramme avant de désactiver son module.
+- **Copie HTML limitée à la sélection** : la palette capture le Markdown avant de déplacer le focus. Le rendu existant est appelé dans le contexte de la note et du vault, sans hydratation des modules. Un seul `ClipboardItem` contient `text/html` et `text/plain` (Markdown d’origine) ; l’écriture démarre dans le geste utilisateur et s’arrête si le contexte devient obsolète avant le rendu du contenu. Aucun changement de la note ni de `Ctrl/Cmd+C`. Un contexte sécurisé et l’autorisation du presse-papiers sont nécessaires.
 
 ### Split bar, préférences & recherche
 - **Largeur désirée vs clamp temporaire** : `sidebar.js` conserve les préférences mobile et desktop même si un redimensionnement réduit temporairement la largeur affichée. La valeur distante valide ne s’applique qu’au desktop ; une erreur de lecture ne déclenche aucun PUT automatique.
@@ -226,7 +243,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - **Recherche et aperçu des pièces jointes** : filtre sur l’extension réelle et jointure de tous les termes si une extension est demandée. Le worker ajoute le texte incorporé des PDF via `lopdf`, même si l’OCR image est indisponible (Windows OCR ou Tesseract FR/EN sous Docker). Le cache SQLite v2 hors vault conserve les résultats OCR et traite les anciens PDF automatiquement. Les noms restent disponibles en cas d’échec ; aucun OCR des PDF scannés, aucun envoi externe ni réécriture des sources. L’aperçu dans la zone des notes exige la sauvegarde préalable d’une note modifiée. Limite de 64 Mio, images ≤ 32 mégapixels, pas de SVG ni de PDF protégé dans l’aperçu ; worker PDF.js et blobs image restent locaux.
 - **Résolution des liens** : le fragment `#titre` identifie la note, pas une section transcluse. Un nom nu préfère le dossier source, puis la racine, puis un résultat trié stable ; `./` est relatif à la source, les autres chemins explicites le sont au vault. Frontmatter, code et HTML brut exclus de l'extraction. Les blocs `![[…]]` passent par comrak dans les trois modes rendus, avec limites de profondeur (4), de tentatives (24) et de contenu transclus (1 Mio) par rendu. Les embeds de note inline restent littéraux ; le traitement des images est conservé.
 
-### V3 — liens Markdown, tags et raccourcis (locale, non publiée)
+### V3 — liens Markdown, tags et raccourcis (publiée en Windows 0.6.0)
 - **Liens Markdown entrants** (`core/links.rs`) : liens directs et liens de référence résolus (ligne d'utilisation), chemin relatif au dossier de la note source (`./`, `../` dans le vault), sans repli par nom. Fragment séparé avant un seul décodage pourcent ; recherche insensible à la casse dans le catalogue, comme les wiki-links. Ignorés : schémas (`http`, `file:`, `mailto`, `C:`), chemins absolus, ancres seules, images (un lien entourant une image compte), non-`.md`, cibles absentes, masquées, `.tmp.md` ou hors vault ; frontmatter, code et HTML exclus. Pas d'alias, une entrée par lien (pas de dédoublonnage par ligne). Réponse `{ source, line, alias? }` inchangée.
 - **Latence des backlinks** : recalcul à chaque requête, sans cache. Test ignoré `backlinks_latency_on_a_generated_vault` : 2000 notes ≈ 1,3–1,5 s en release (features serveur), ~3 s en debug, dont ~3/4 en lectures de fichiers ; un index reste à évaluer.
 - **Tags** : définition unique partagée avec `core/tasks/extract.rs` — frontmatter `tags:` (liste, `[a, b]`, chaîne séparée par espaces/virgules) et `#tag` du corps hors code, HTML, commentaires et liens ; normalisés en minuscules sans `#`, correspondance exacte (`#orga` ≠ `#orga/rh` ≠ `#organisation`). Limite connue : les tags numériques (`#1`) comptent, comme dans les tâches mais pas dans Obsidian. Index dérivé dans `VaultIndexes` (`core/tags.rs`), mis à jour au CRUD, au déplacement, par le watcher, à la réindexation et au changement de vault.
@@ -322,7 +339,9 @@ Diagrammes : `413 diagram_too_large` au-delà de 2 Mio UTF-8 décodés et `413 d
 
 Tokens : `Authorization: Bearer <token>` exigé sur `/api/*` hors `/api/health` quand `LGO_SIDIAN_TOKEN` et/ou `LGO_SIDIAN_TOKENS` est défini. La seconde variable est une liste virgule de tokens **distincts à haute entropie** ; les deux variables forment une union. Seul leur SHA-256 est conservé dans `ServerState`, puis transmis aux handlers comme identité dans les extensions de requête. L'ancien token global demeure une identité **PARTAGÉE** et ne doit pas servir à plusieurs personnes. Côté web, le token est saisi dans « Token serveur » (localStorage `serverToken`).
 
-Préférences : fichier fixe `preferences.json` dans `app.path().app_config_dir()` sur desktop ; sur serveur, `<64hex>.json` dans `LGO_SIDIAN_CONFIG_DIR` (`/app/config` par défaut, volume nommé `lgo-sidian-config`), jamais dans le vault. Absence/corruption recharge le défaut ; les erreurs de lecture restent explicites. Sans identité configurée, `GET`/`PUT /api/preferences` répondent `403 identity_required` et le frontend utilise `localStorage.sidebarWidth`. Une erreur de lecture distante n'entraîne aucun PUT automatique. La migration vers des tokens individuels est **non destructive** : aucune copie/suppression/renommage automatique ; relever/ressaisir la largeur ou restaurer manuellement une sauvegarde, sans exposer de token.
+Préférences : seul le réglage de largeur desktop passe par ces contrats Tauri et HTTP. La largeur mobile reste dans `localStorage.sidebarWidthMobile`. Sur desktop, fichier fixe `preferences.json` dans `app.path().app_config_dir()` ; sur serveur, `<64hex>.json` dans `LGO_SIDIAN_CONFIG_DIR` (`/app/config` par défaut, volume nommé `lgo-sidian-config`), jamais dans le vault. Absence/corruption recharge le défaut ; les erreurs de lecture restent explicites. Sans identité configurée, `GET`/`PUT /api/preferences` répondent `403 identity_required` et le frontend utilise `localStorage.sidebarWidth`. Une erreur de lecture distante n'entraîne aucun PUT automatique. La migration vers des tokens individuels est **non destructive** : aucune copie/suppression/renommage automatique ; relever/ressaisir la largeur ou restaurer manuellement une sauvegarde, sans exposer de token.
+
+Modules intégrés : aucun nouveau contrat Rust, Tauri ou HTTP. Les préférences des modules restent côté frontend ; Copier en HTML réutilise le contrat de rendu Markdown existant et l’API presse-papiers du navigateur.
 
 Recherche : `core/search.rs` partage normalisation Unicode, distance OSA bornée, candidats sur dictionnaire lexical, score multi-mots et extraits structurés. L’index SQLite FTS5 est dérivé et reconstruisable, réconcilié à l’ouverture, après CRUD et lors des modifications externes observées. Desktop : `app_data_dir()/search-indexes/<SHA-256 du vault>.sqlite3`. Serveur : `LGO_SIDIAN_INDEX_DIR` (`/app/index`, volume `lgo-sidian-index`), distinct de `/app/config` et refusé dans le vault/préférences. Les routes héritent du middleware Bearer. Il s’agit de recherche lexicale floue, **pas de RAG génératif**.
 
@@ -368,7 +387,7 @@ node --test tests/api.test.mjs
 - ✅ Explorateur du vault : arborescence à dossiers pliables, compteur Markdown FR/EN dans Fichiers, vue « Récents », états persistés et ouverture de note sans re-listing après sauvegarde
 - ✅ Split bar accessible : souris/tactile/clavier et reset ; largeur mobile en cache local séparé, préférence desktop par utilisateur/runtime (cache local, JSON Tauri ou fichier serveur par identité).
 - ✅ Live Preview robuste sur les notes à frontmatter YAML / tableaux / blocs de code (widgets multi-lignes via StateField, aucun `RangeError`) ; cache HTTP nginx maîtrisé (`no-cache` sur index.html, assets immutables)
-- ✅ Serveur HTTP `axum` + Docker local **0.6.6** opérationnel sur **http://localhost:3038** ; montages du vault, des préférences et de l'index conservés.
+- ✅ Serveur HTTP `axum` + Docker local : dernière vérification avant la livraison 0.7.0 en **0.6.6** sur **http://localhost:3038** (2026-12-30) ; montages du vault, des préférences et de l'index conservés.
 - ✅ Dépôt GitHub public : https://github.com/lghio/lgo-sidian (dernière release Windows : `v0.6.5`).
 - ✅ Recherche lexicale floue desktop/HTTP : panneau dédié `Ctrl/Cmd+Maj+F` (alias `Ctrl/Cmd+K`), FTS5 persistant hors vault, fautes/variantes et multi-mots classés, extraits sûrs FR/EN
 - ✅ Recherche par extension, par nom et par texte des PDF et des images ; aperçu en lecture seule dans la zone des notes depuis l’explorateur ou la recherche. Les PDF sans couche texte ne sont pas soumis à l’OCR.
@@ -384,6 +403,7 @@ node --test tests/api.test.mjs
 - ✅ Badge de version dans la barre supérieure : `applyAppVersion` (`utils.js`) affiche `vX.Y.Z` à partir de `getAppInfo()` (Tauri `get_app_info` / `GET /api/info`), `textContent` uniquement, échec non bloquant (badge masqué sans serveur ni token côté web) ; puces et numéros de liste stylisés en Live Preview (widgets `lp-bullet`/`lp-list-num`, régression testée)
 - ✅ Requêtes de tâches ` ```tasks ` compatibles Obsidian Tasks (lecture seule V1) : portage Rust ciblé `core/tasks/` avec cache dérivé invalidé au changement de vault et mis à jour au CRUD, filtres/tri/groupement/limites/explain fidèles à la sémantique Tasks (registre par défaut, urgence, ordres par défaut, `group by path` sans `.md`, dates invalides d'abord), booléens `AND`/`OR`/`NOT`/`XOR`, erreurs avec ligne ; frontend `tasks.js` (DOM `textContent` uniquement, clic → note/ligne, états i18n FR/EN, total « X sur Y ») ; TNR 93 Rust lib + 7/7 serveur + 85 JS (dont 13 dédiés tasks/transport) + TNR HTTP étendue ; attribution MIT dans `THIRD_PARTY_NOTICES.md`
 - ✅ Publié en 0.6.4/0.6.5 : notes Obsidian `*.sidecar.md` masquées des listes (explorateur, Récents, favoris, compteur, `Ctrl+P`, autocomplétion `[[`) avec option « Afficher les fichiers sidecar » (`localStorage.showSidecarFiles`, défaut désactivé ; recherche plein texte, résolution des liens, backlinks, tags et tâches inchangés) ; blocs ` ```img-gallery ` (plugin lucaorio/obsidian-image-gallery : `path`, `type`, `gutter`, `radius`, `sortby`, `sort`, `height`, `columns`, `mobile` via media query 700 px ; TIFF non pris en charge) en aperçu et Live Preview hors curseur, visionneuse `<dialog>` ; `path` résout `<% tp.file.folder(true) %>` (dossier de la note) et `<% tp.file.folder() %>` (nom du dossier) laissés par Templater (0.6.5) ; dialogue Paramètres (Général / Nouveautés / À propos, version et date de build injectées par Vite `define`).
+- ✅ **0.7.0 sur `main`** : tableaux avancés en Édition, Live Preview et Split, via barre d’outils et palette : insertion, navigation au clavier ou au toucher, formatage, opérations de lignes/colonnes, alignement, tri et CSV ; pas de grille ni de formules. **Copier en HTML** dans la palette `Ctrl/Cmd+P` copie la sélection mise en forme. **Paramètres → Modules intégrés** active ou désactive ces deux fonctions, les galeries, les requêtes Tasks et l’édition de diagrammes.
 
 ## Next steps
 
@@ -394,3 +414,4 @@ node --test tests/api.test.mjs
 5. Valider le déplacement, les diagrammes et l'aperçu PDF/images dans WebView2 sur un profil Windows isolé. Les dossiers vides restent masqués dans l'explorateur, mais sont proposés comme destinations de déplacement. Thème sombre et extension à d'autres formats (`PLAN/search.md`) restent hors périmètre.
 6. Installer le [setup signé v0.6.5](https://github.com/lghio/lgo-sidian/releases/tag/v0.6.5), valider WebView2 (galerie, lien GitHub via opener, Paramètres) et tester la mise à jour 0.6.4 → 0.6.5 (URL `api.github.com` dans `latest.json`) sur un profil Windows isolé.
 7. V3 : valider sous WebView2 (vue Tags, raccourcis, `AltGr` sur clavier physique), vérifier `Cmd` sur macOS et la conservation du brouillon pendant le rafraîchissement de la vue Tags, puis rejouer `drawio-browser.py` / `excalidraw-browser.py`. Évaluer un index des backlinks pour les grands vaults.
+8. Lot des modules intégrés : vérifier les tableaux, les bascules et la copie HTML sous WebView2 sur un profil isolé, puis tester le collage formaté dans une application tierce. Publication séparée après approbation.

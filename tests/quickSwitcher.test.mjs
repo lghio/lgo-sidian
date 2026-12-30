@@ -107,3 +107,26 @@ test('opening, keyboard/click selection and Escape respect focus and run only th
   assert.equal(input.attrs.get('aria-expanded'), 'false');
   assert.equal(input.attrs.has('aria-activedescendant'), false);
 });
+
+test('captures the editor context before moving focus, once per palette session', () => {
+  const { dialog, input, list, status, closeButton, editor, doc } = fixture();
+  let captures = 0;
+  const chosen = [];
+  initQuickSwitcher({
+    dialog, input, list, status, closeButton, getNotes: () => [], getCommands: () => commands,
+    captureContext: () => {
+      assert.equal(doc.activeElement, editor);
+      return ++captures;
+    },
+    onChoose: (_item, snapshot) => chosen.push(snapshot),
+  });
+  const open = () => doc.defaultView.emit('keydown', { key: 'p', ctrlKey: true });
+  open();
+  input.emit('input');
+  input.emit('keydown', { key: 'Enter' });
+  open();
+  dialog.emit('cancel');
+  open();
+  input.emit('keydown', { key: 'Enter' });
+  assert.deepEqual(chosen, [1, 3]);
+});

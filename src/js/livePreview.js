@@ -5,6 +5,7 @@ import { isBlockNoteEmbed, isInExcludedMarkdown, isNoteEmbed, translateEmbedErro
 import { t } from './i18n.js';
 import { blockDiagramPath, isBlockDiagramEmbed } from './diagrams/paths.js';
 import { inlineDiagramField, setDiagramAnchor } from './diagrams/inlineDiagramField.js';
+import { tablePreviewAt } from './tableEditing.js';
 
 // Rendu « Live Preview » façon VS Code / Obsidian :
 // - le document reste du Markdown brut ;
@@ -75,12 +76,17 @@ class HtmlWidget extends WidgetType {
 }
 
 class TableWidget extends WidgetType {
-  constructor(rows) {
+  constructor(rows, alignments) {
     super();
     this.rows = rows;
+    this.alignments = alignments;
   }
   eq(other) {
-    return other.rows.join('\n') === this.rows.join('\n');
+    return this.rows === other.rows || (this.rows.length === other.rows.length &&
+      this.alignments.length === other.alignments.length &&
+      this.alignments.every((value, i) => value === other.alignments[i]) &&
+      this.rows.every((row, i) => row.length === other.rows[i].length &&
+        row.every((cell, j) => cell === other.rows[i][j])));
   }
   toDOM() {
     const table = document.createElement('table');
@@ -88,9 +94,10 @@ class TableWidget extends WidgetType {
     const [head, ...body] = this.rows;
     const thead = document.createElement('thead');
     const hr = document.createElement('tr');
-    for (const cell of head) {
+    for (const [i, cell] of head.entries()) {
       const th = document.createElement('th');
       th.textContent = cell;
+      if (this.alignments?.[i] && this.alignments[i] !== 'none') th.style.textAlign = this.alignments[i];
       hr.appendChild(th);
     }
     thead.appendChild(hr);
@@ -99,9 +106,10 @@ class TableWidget extends WidgetType {
       const tbody = document.createElement('tbody');
       for (const row of body) {
         const tr = document.createElement('tr');
-        for (const cell of row) {
+        for (const [i, cell] of row.entries()) {
           const td = document.createElement('td');
           td.textContent = cell;
+          if (this.alignments?.[i] && this.alignments[i] !== 'none') td.style.textAlign = this.alignments[i];
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
@@ -326,12 +334,13 @@ function lineDecorations(line, out) {
   inlineDecorations({ from: bodyFrom, text: bodyText }, out);
 }
 
-function parseTableRow(line) {
-  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+function isTableSeparator(line) {
+  return line.includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(line);
 }
 
-function isTableSeparator(line) {
-  return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+function liveTableAt(doc, lines, i) {
+  if (!lines[i].text.includes('|') || !lines[i + 1] || !isTableSeparator(lines[i + 1].text)) return null;
+  return tablePreviewAt(doc, lines[i]);
 }
 
 function isBlockStart(text) {
@@ -449,15 +458,13 @@ function blockRanges(state) {
       i = end + 1;
       continue;
     }
-    if (line.text.trim().startsWith('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1].text)) {
-      let j = i + 2;
-      while (j < lines.length && lines[j].text.trim().startsWith('|')) j++;
-      if (!active.has(i + 1)) {
-        const rows = [parseTableRow(line.text)];
-        for (let k = i + 2; k < j; k++) rows.push(parseTableRow(lines[k].text));
-        ranges.push(Decoration.replace({ widget: new TableWidget(rows) }).range(line.from, lines[j - 1].to));
+    const table = liveTableAt(state.doc, lines, i);
+    if (table) {
+      if (!lines.slice(i, table.end).some((entry) => active.has(entry.number))) {
+        ranges.push(Decoration.replace({ widget: new TableWidget(table.rows, table.alignments) })
+          .range(line.from, lines[table.end - 1].to));
       }
-      i = j;
+      i = table.end;
       continue;
     }
     if (context && !active.has(line.number) && !(anchorLine === line.number && blockDiagramPath(line.text) === anchor.path) &&
@@ -523,11 +530,10 @@ export const livePreviewPlugin = ViewPlugin.fromClass(class {
         i = Math.min(j, lines.length - 1) + 1;
         continue;
       }
-      if (line.text.trim().startsWith('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1].text)) {
+      const table = liveTableAt(view.state.doc, lines, i);
+      if (table) {
         // Tableau : rendu par livePreviewBlockField, on saute ses lignes.
-        let j = i + 2;
-        while (j < lines.length && lines[j].text.trim().startsWith('|')) j++;
-        i = j;
+        i = table.end;
         continue;
       }
       if (!active.has(i + 1) && isVisible(line)) {

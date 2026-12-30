@@ -34,6 +34,21 @@ Le même cœur Rust et le même frontend sont exposés de deux façons :
 - **Raccourcis** : la palette `Ctrl/Cmd+P` affiche le raccourci des commandes qui en ont un (`Ctrl+1` à `Ctrl+4`, `Ctrl+E`, `Ctrl+Maj+F` ; `⌘`/`⇧⌘` sur macOS), lisible par les lecteurs d’écran. `Ctrl/Cmd+Maj+F` ouvre la recherche du vault, curseur dans le champ, depuis l’éditeur ou l’explorateur. `Ctrl+1` à `Ctrl+4` suivent la touche physique (AZERTY sans `Maj`) ; `AltGr` est exclu et `Ctrl+Maj+K` supprime de nouveau la ligne dans l’éditeur.
 - **API** : `GET /api/tags`, `GET /api/tag-tree` et `PUT /api/tag-tree` (équivalents Tauri `list_tags_cmd`, `get_tag_tree_cmd`, `save_tag_tree_cmd`) ; détail dans [STACK.md](./STACK.md).
 
+## Modules intégrés
+
+Dans **Paramètres → Modules intégrés** (**Settings → Built-in modules**), vous pouvez désactiver les tableaux avancés, les galeries `img-gallery`, les requêtes Obsidian Tasks, l’édition de diagrammes ou **Copier en HTML**. Tous sont activés par défaut. Le réglage s’applique immédiatement et reste local au navigateur ou à l’installation : aucun changement dans les notes ni dans les index du vault. Les galeries et requêtes désactivées restent lisibles comme blocs de code. Désactiver l’édition de diagrammes conserve les fichiers et leurs aperçus ; fermez d’abord tout éditeur de diagramme ouvert.
+
+### Éditer un tableau Markdown
+
+- En Édition, Édition en direct ou Split, placez le curseur sur une ligne vide hors d’un bloc et choisissez **Tableaux → Insérer un tableau**. **Tableaux** et **Insérer un tableau** sont aussi dans la palette `Ctrl/Cmd+P`.
+- Dans une cellule, `Tab` / `Maj+Tab` passent à la cellule suivante / précédente ; `Entrée` descend dans la même colonne. Avancer après la fin ajoute une ligne. Ces actions mettent aussi le Markdown en forme. Pour laisser le focus quitter l’éditeur au clavier, faites `Échap` puis `Tab`.
+- **Tableaux** propose aussi la navigation tactile, la mise en forme, l’ajout, la suppression et le déplacement de lignes ou colonnes, l’alignement et le tri de la colonne du curseur, ainsi que l’export CSV. Le tri ne déplace pas l’en-tête. Les modifications structurées s’annulent dans CodeMirror.
+- Les tableaux restent en Markdown GFM : pas de grille ni de formules. Le contenu des cellules, notamment les `\|` et liens wiki, est préservé. Les tableaux simples au niveau principal sont pris en charge ; les réécritures ambiguës ou qui perdraient du contenu sont refusées. Le CSV exporte le texte des cellules, pas leur rendu HTML, et protège les champs ressemblant à des formules à l’import dans un tableur. La désactivation conserve le rendu et l’insertion simple.
+
+### Copier une sélection en HTML
+
+Sélectionnez le Markdown dans l’éditeur (Édition, Édition en direct ou Split), puis choisissez **Copier en HTML** (**Copy as HTML**) dans la palette `Ctrl/Cmd+P`. Le collage peut utiliser le HTML mis en forme ou le Markdown d’origine en texte brut. Les liens et images du vault restent des références que les autres applications ne savent pas toujours ouvrir. La commande ne copie jamais la note entière sans sélection ; elle ne change pas la copie habituelle `Ctrl/Cmd+C`. Un navigateur compatible autorisant le presse-papiers dans un contexte sécurisé (HTTPS ou boucle locale) est nécessaire.
+
 ## Diagrammes locaux
 
 Dans une note, **Nouveau dessin Excalidraw** et **Nouveau dessin draw.io** (barre de formatage) créent respectivement un fichier `.excalidraw` ou `.drawio` au nom unique à la racine du vault. Le bouton insère `![[Diagram-….excalidraw]]` ou `![[Diagram-….drawio]]` dans un bloc séparé, au curseur (extrémité active de la sélection, sans supprimer son texte). Placez le curseur hors du code, du HTML et du frontmatter. En **Édition** et **Live Preview**, le canevas s’ouvre dans la note ; **Modifier avec Excalidraw** ou **Modifier avec draw.io** permet de le rouvrir. En **Split**, la création ouvre le panneau **Diagrammes**. En **Lecture**, la barre de formatage n’est pas disponible ; en Split comme en Lecture, le titre de l’aperçu rouvre le panneau. La note suit sa sauvegarde habituelle ; enregistrez le dessin séparément depuis le canevas. Si la note ou le contexte d’édition change pendant la création, le fichier éventuellement créé reste accessible dans **Diagrammes**, sans insertion dans la note.

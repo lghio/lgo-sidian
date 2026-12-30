@@ -48,11 +48,12 @@ export function switcherResults(query, notes, commands, translate = t, limit = 3
     .map(({ item }) => item);
 }
 
-export function initQuickSwitcher({ dialog, input, list, status, closeButton, getNotes, getCommands, onChoose }) {
+export function initQuickSwitcher({ dialog, input, list, status, closeButton, getNotes, getCommands, captureContext, onChoose }) {
   const doc = dialog.ownerDocument;
   let items = [];
   let active = -1;
   let previousFocus = null;
+  let context;
 
   function highlight(index, scroll = false) {
     active = items.length ? (index + items.length) % items.length : -1;
@@ -119,18 +120,21 @@ export function initQuickSwitcher({ dialog, input, list, status, closeButton, ge
       previousFocus?.focus({ preventScroll: true });
     }
     previousFocus = null;
+    context = undefined;
   }
 
   function choose(index) {
     const item = items[index];
     if (!dialog.open || !item) return;
+    const snapshot = context;
     close();
-    void onChoose(item);
+    void onChoose(item, snapshot);
   }
 
   function open() {
     if (dialog.open || doc.querySelector('dialog[open]')) return;
     previousFocus = doc.activeElement;
+    context = captureContext?.();
     input.value = '';
     render();
     dialog.showModal();

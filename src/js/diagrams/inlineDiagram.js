@@ -4,7 +4,7 @@ import { downloadDiagramBlob, errorKey } from './dialog.js';
 import { loadDiagramEngine } from './engines.js';
 import { diagramFormat, MAX_DIAGRAM_BYTES, utf8Length } from './paths.js';
 
-export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLocked, onSaved, notify }) {
+export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLocked, canEdit = () => true, onSaved, notify }) {
   // Keep the existing draw.io automation hooks on the shared panel.
   const $ = (name) => panel.querySelector(`[data-drawio-${name}]`);
   const host = $('host'), status = $('status'), title = $('title');
@@ -105,7 +105,7 @@ export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLock
   }
 
   async function open(path, position, created) {
-    if (isLocked() || !getRoot() || document.querySelector('dialog[open]')) return;
+    if (!canEdit() || isLocked() || !getRoot() || document.querySelector('dialog[open]')) return;
     if (session) { redirectToSession(); return; }
     const format = diagramFormat(path);
     const s = { root: getRoot(), path, format, controller: new AbortController(), busy: true, change: 0 };

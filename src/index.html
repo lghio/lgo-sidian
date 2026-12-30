@@ -115,7 +115,8 @@
               <button type="button" data-format="task" title="Liste de tâches">☑ Tâche</button>
               <span class="format-sep" aria-hidden="true"></span>
               <button type="button" data-format="wikilink" title="Lien interne ([[)">[[ Lien ]]</button>
-              <button type="button" data-format="table" title="Insérer un tableau">▦ Tableau</button>
+              <button id="simpleTableBtn" type="button" data-format="table" data-i18n="tableInsert" hidden>Insérer un tableau</button>
+              <button id="tableToolsBtn" type="button" data-i18n="tableTools" aria-haspopup="dialog">Tableaux</button>
               <button id="newExcalidrawBtn" type="button" data-create-diagram="excalidraw" data-i18n="newExcalidraw" disabled>Nouveau dessin Excalidraw</button>
               <button id="newDrawioBtn" type="button" data-create-diagram="drawio" data-i18n="newDrawio" disabled>Nouveau dessin draw.io</button>
             </div>
@@ -161,6 +162,47 @@
         </main>
       </div>
     </div>
+
+    <dialog id="tableDialog" class="dialog table-dialog" aria-labelledby="tableTitle">
+      <h2 id="tableTitle" data-i18n="tableTools">Tableaux</h2>
+      <form id="tableForm">
+        <p class="hint" data-i18n="tableHelp">Placez le curseur dans une cellule pour agir sur le tableau. Tab, Maj+Tab et Entrée naviguent et alignent le Markdown.</p>
+        <label for="tableCommand" data-i18n="tableChooseAction">Action sur le tableau</label>
+        <select id="tableCommand">
+          <option value="insert" data-i18n="tableInsert">Insérer un tableau</option>
+          <option value="format" data-i18n="tableFormat">Mettre en forme</option>
+          <optgroup data-i18n-label="tableNavigation" label="Navigation">
+            <option value="next-cell" data-i18n="tableNextCell">Cellule suivante</option>
+            <option value="previous-cell" data-i18n="tablePreviousCell">Cellule précédente</option>
+            <option value="next-row" data-i18n="tableNextRow">Cellule de la ligne suivante</option>
+          </optgroup>
+          <optgroup data-i18n-label="tableRows" label="Lignes">
+            <option value="add-row" data-i18n="tableAddRow">Ajouter une ligne après</option>
+            <option value="delete-row" data-i18n="tableDeleteRow">Supprimer la ligne</option>
+            <option value="move-row-up" data-i18n="tableMoveRowUp">Monter la ligne</option>
+            <option value="move-row-down" data-i18n="tableMoveRowDown">Descendre la ligne</option>
+          </optgroup>
+          <optgroup data-i18n-label="tableColumns" label="Colonnes">
+            <option value="add-column" data-i18n="tableAddColumn">Ajouter une colonne après</option>
+            <option value="delete-column" data-i18n="tableDeleteColumn">Supprimer la colonne</option>
+            <option value="move-column-left" data-i18n="tableMoveColumnLeft">Déplacer la colonne à gauche</option>
+            <option value="move-column-right" data-i18n="tableMoveColumnRight">Déplacer la colonne à droite</option>
+            <option value="align-none" data-i18n="tableAlignNone">Retirer l’alignement de la colonne</option>
+            <option value="align-left" data-i18n="tableAlignLeft">Aligner la colonne à gauche</option>
+            <option value="align-center" data-i18n="tableAlignCenter">Centrer la colonne</option>
+            <option value="align-right" data-i18n="tableAlignRight">Aligner la colonne à droite</option>
+            <option value="sort-asc" data-i18n="tableSortAsc">Trier la colonne par ordre croissant</option>
+            <option value="sort-desc" data-i18n="tableSortDesc">Trier la colonne par ordre décroissant</option>
+          </optgroup>
+          <option value="export-csv" data-i18n="tableExport">Exporter en CSV</option>
+        </select>
+        <p id="tableStatus" class="hint" role="status"></p>
+        <div class="dialog-actions">
+          <button id="tableCloseBtn" class="btn" type="button" data-i18n="cancel">Annuler</button>
+          <button class="btn btn-primary" type="submit" data-i18n="tableApply">Appliquer</button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog id="diagramDialog" class="dialog diagram-dialog" aria-labelledby="diagramTitle">
       <div class="diagram-header">
@@ -287,6 +329,7 @@
       </div>
       <div class="settings-tabs" role="tablist" aria-labelledby="settingsTitle">
         <button id="settingsTabGeneral" class="settings-tab" type="button" role="tab" data-settings-tab="general" aria-controls="settingsPanelGeneral" data-i18n="settingsGeneral">Général</button>
+        <button id="settingsTabModules" class="settings-tab" type="button" role="tab" data-settings-tab="modules" aria-controls="settingsPanelModules" data-i18n="settingsModules">Modules intégrés</button>
         <button id="settingsTabWhatsNew" class="settings-tab" type="button" role="tab" data-settings-tab="whats-new" aria-controls="settingsPanelWhatsNew" data-i18n="settingsWhatsNew">Nouveautés</button>
         <button id="settingsTabAbout" class="settings-tab" type="button" role="tab" data-settings-tab="about" aria-controls="settingsPanelAbout" data-i18n="settingsAbout">À propos</button>
       </div>
@@ -296,6 +339,15 @@
           <span data-i18n="showSidecarFiles">Afficher les fichiers sidecar</span>
         </label>
         <p id="showSidecarHint" class="hint" data-i18n="showSidecarFilesHint"></p>
+      </section>
+      <section id="settingsPanelModules" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabModules" data-settings-panel="modules" hidden>
+        <p class="hint" data-i18n="settingsModulesHint">Ces choix s’appliquent à cette application et ne modifient pas les notes.</p>
+        <label class="settings-check"><input type="checkbox" data-builtin-module="tables" /><span data-i18n="moduleTables">Tableaux avancés</span></label>
+        <label class="settings-check"><input type="checkbox" data-builtin-module="galleries" /><span data-i18n="moduleGalleries">Galeries Markdown img-gallery</span></label>
+        <label class="settings-check"><input type="checkbox" data-builtin-module="tasks" /><span data-i18n="moduleTasks">Requêtes de tâches Obsidian Tasks</span></label>
+        <label class="settings-check"><input type="checkbox" data-builtin-module="diagrams" /><span data-i18n="moduleDiagrams">Édition de diagrammes Excalidraw/draw.io</span></label>
+        <label class="settings-check"><input type="checkbox" data-builtin-module="copy-html" /><span data-i18n="copyAsHtml">Copier en HTML</span></label>
+        <p id="settingsModulesStatus" class="hint" role="status"></p>
       </section>
       <section id="settingsPanelWhatsNew" class="settings-panel whats-new" role="tabpanel" aria-labelledby="settingsTabWhatsNew" data-settings-panel="whats-new" hidden></section>
       <section id="settingsPanelAbout" class="settings-panel about-panel" role="tabpanel" aria-labelledby="settingsTabAbout" data-settings-panel="about" hidden>

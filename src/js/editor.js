@@ -10,6 +10,7 @@ import { livePreviewPlugin, livePreviewBlockField, liveEmbedContext } from './li
 import { inlineDiagramContext, inlineDiagramField, redrawDiagram, setDiagramAnchor } from './diagrams/inlineDiagramField.js';
 import { planDiagramEmbed } from './diagrams/insertDiagram.js';
 import { wrapSelection, toggleLinePrefix, insertSnippet, continueList, wikiLinkContext } from './formatting.js';
+import { getTableContext, runTableAction, tableEditingKeymap } from './tableEditing.js';
 
 const highlight = HighlightStyle.define([
   { tag: tags.heading, color: '#4f46a5', fontWeight: '700' },
@@ -39,6 +40,8 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
   const editableCompartment = new Compartment();
   const embedCompartment = new Compartment();
   const diagramCompartment = new Compartment();
+  const tableCompartment = new Compartment();
+  let tableEditing = false;
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged && !suppressChange) onChange?.(update.state.doc.toString());
     if (update.geometryChanged || update.docChanged || update.viewportChanged || update.transactions.length) {
@@ -85,6 +88,7 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
         inlineDiagramField,
         diagramCompartment.of([]),
         editableCompartment.of([]),
+        tableCompartment.of([]),
       ],
     }),
   });
@@ -92,7 +96,7 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
   const scroller = host.querySelector('.cm-scroller');
   scroller?.addEventListener('scroll', () => onScroll?.(), { passive: true });
 
-  function applyFormat(action) {
+  function applyFormat(action, { headers = ['Colonne 1', 'Colonne 2'] } = {}) {
     switch (action) {
       case 'bold': return wrapSelection(view, '**');
       case 'italic': return wrapSelection(view, '*');
@@ -110,13 +114,28 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
         startCompletion(view);
         return true;
       case 'table':
-        return insertSnippet(view, '| Colonne 1 | Colonne 2 |\n| :--- | :--- |\n|  |  |\n', 2);
+        return insertSnippet(view, `| ${headers.join(' | ')} |\n| :--- | :--- |\n|  |  |\n`, 2);
       default: return false;
     }
   }
 
   return {
     getValue: () => view.state.doc.toString(),
+    getSelectedMarkdown() {
+      if (!view.hasFocus) return '';
+      const { selection, doc } = view.state;
+      const range = selection.main;
+      return selection.ranges.length === 1 && !range.empty ? doc.sliceString(range.from, range.to) : '';
+    },
+    setTableEditing(enabled) {
+      if (enabled === tableEditing) return;
+      tableEditing = enabled;
+      view.dispatch({ effects: tableCompartment.reconfigure(enabled ? tableEditingKeymap : []) });
+    },
+    tableContext: () => tableEditing && !view.state.readOnly ? getTableContext(view.state) : null,
+    tableAction(action, options) {
+      return tableEditing && !view.state.readOnly ? runTableAction(view, action, options) : { ok: false, reason: 'read-only' };
+    },
     setValue(text, context) {
       suppressChange = true;
       try {

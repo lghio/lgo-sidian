@@ -207,17 +207,20 @@ function renderState(container, className, message, doc = document) {
  * `queryTasks(query)` et `onOpenNote(relativePath, line)` sont injectés pour
  * rester testables ; l'appelant vérifie l'époque du vault dans queryTasks.
  */
-export function initTasks({ queryTasks, onOpenNote }) {
+export function initTasks({ queryTasks, onOpenNote, isEnabled = () => true }) {
+  const sources = new WeakMap();
   async function hydrateBlock(container, query) {
+    if (!isEnabled()) return;
     const token = (container.__tasksToken || 0) + 1;
     container.__tasksToken = token;
+    const isCurrent = () => isEnabled() && container.__tasksToken === token && container.isConnected;
     renderState(container, 'tasks-loading', t('tasksLoading'));
 
     let result;
     try {
       result = await queryTasks(query);
     } catch (error) {
-      if (container.__tasksToken !== token || !container.isConnected) return;
+      if (!isCurrent()) return;
       const message = String(error?.message || error || '').trim();
       renderState(
         container,
@@ -226,21 +229,22 @@ export function initTasks({ queryTasks, onOpenNote }) {
       );
       return;
     }
-    if (container.__tasksToken !== token || !container.isConnected) return;
+    if (!isCurrent()) return;
     renderTasksResult(container, result, {
-      onOpenNote,
+      onOpenNote: (...args) => { if (isCurrent()) onOpenNote(...args); },
       showGroupCount: Boolean(result?.showGroupCount),
     });
   }
 
   function hydrate(rootEl) {
-    if (!rootEl) return;
+    if (!rootEl || !isEnabled()) return;
     for (const code of rootEl.querySelectorAll('pre > code.language-tasks')) {
       const pre = code.parentElement;
       const query = (code.textContent || '').trim();
       const container = document.createElement('div');
       container.className = 'tasks-block';
       container.dataset.tasksQuery = query;
+      sources.set(container, pre);
       pre.replaceWith(container);
       if (query) {
         void hydrateBlock(container, query);
@@ -251,11 +255,21 @@ export function initTasks({ queryTasks, onOpenNote }) {
   }
 
   function refresh() {
+    if (!isEnabled()) return;
     for (const container of document.querySelectorAll('.tasks-block[data-tasks-query]')) {
       const query = container.dataset.tasksQuery;
       if (query) void hydrateBlock(container, query);
     }
   }
 
-  return { hydrate, refresh };
+  function restore(rootEl) {
+    for (const container of rootEl.querySelectorAll('.tasks-block')) {
+      const pre = sources.get(container);
+      if (!pre) continue;
+      container.replaceWith(pre);
+      sources.delete(container);
+    }
+  }
+
+  return { hydrate, refresh, restore };
 }
