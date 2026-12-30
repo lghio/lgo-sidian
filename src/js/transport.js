@@ -136,6 +136,17 @@ export function listFolders(expectedRoot) {
     : request('GET', `/api/vault/folders?${new URLSearchParams({ expectedRoot })}`, undefined, { cache: 'no-store' });
 }
 
+export function createFolder(parent, name, expectedRoot) {
+  if (IS_TAURI) return invoke('create_folder_cmd', { parent, name, expectedRoot });
+  const query = new URLSearchParams({ expectedRoot: expectedRoot ?? '' });
+  return request('POST', `/api/vault/folders?${query}`, { parent, name }, { cache: 'no-store' });
+}
+
+export function listDashboard(expectedRoot) {
+  return IS_TAURI ? invoke('list_dashboard_cmd', { expectedRoot })
+    : request('GET', `/api/dashboard?${new URLSearchParams({ expectedRoot })}`, undefined, { cache: 'no-store' });
+}
+
 export function moveNote(move, expectedRoot) {
   return IS_TAURI ? invoke('move_note_cmd', { request: move, expectedRoot })
     : request('POST', `/api/vault/move-note?${new URLSearchParams({ expectedRoot })}`, move);

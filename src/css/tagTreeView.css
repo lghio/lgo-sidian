@@ -1,0 +1,32 @@
+/* Vue Tags : commandes visibles sans survol et utilisables au toucher. */
+.tag-node > .tree-group { padding-inline-start: 8px; }
+.tag-node-row { gap: 2px; }
+.tag-tree-more {
+  flex: none;
+  min-inline-size: 32px;
+  min-block-size: 32px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+}
+.tag-tree-actions {
+  display: grid;
+  gap: 4px;
+  margin-block: 4px;
+  padding: 4px;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.tag-tree-actions .tag-tree-action {
+  min-inline-size: 0;
+  min-block-size: 32px;
+  padding-inline: 4px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.tag-tree-suggestions-status:not(:empty) {
+  margin: 0 2px 6px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}

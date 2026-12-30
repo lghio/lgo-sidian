@@ -80,14 +80,15 @@ export function initAttachmentViewer({ title, body, status, controls, previous, 
 
   return {
     close: dispose,
-    async open(path, root) {
+    snapshot: () => ({ page: active?.page ?? 1, top: body.scrollTop, left: body.scrollLeft }),
+    async open(path, root, { snapshot, focus = true } = {}) {
       dispose();
       const view = { abort: new AbortController(), page: 1 };
       active = view;
       title.textContent = path;
       controls.hidden = true;
       setStatus('attachmentLoading');
-      title.focus();
+      if (focus) title.focus();
       try {
         const { type, bytes } = await read(path, root, view.abort.signal);
         if (!current(view)) return;
@@ -99,6 +100,8 @@ export function initAttachmentViewer({ title, body, status, controls, previous, 
           await img.decode();
           if (!current(view)) return;
           body.replaceChildren(img);
+          body.scrollTop = snapshot?.top ?? 0;
+          body.scrollLeft = snapshot?.left ?? 0;
           setStatus();
           return;
         }
@@ -106,7 +109,13 @@ export function initAttachmentViewer({ title, body, status, controls, previous, 
         if (!current(view)) return;
         view.pdf = loadPdf(bytes);
         view.document = await view.pdf.promise;
-        if (current(view)) await renderPage(view, 1);
+        if (current(view)) {
+          await renderPage(view, Math.min(view.document.numPages, snapshot?.page ?? 1));
+          if (current(view)) {
+            body.scrollTop = snapshot?.top ?? 0;
+            body.scrollLeft = snapshot?.left ?? 0;
+          }
+        }
       } catch (error) {
         if (current(view)) {
           const code = error?.message || error;

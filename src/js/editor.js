@@ -1,6 +1,6 @@
 import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers, drawSelection, highlightActiveLine } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { defaultKeymap, history, historyField, historyKeymap, isolateHistory, indentWithTab } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxHighlighting, HighlightStyle, indentUnit } from '@codemirror/language';
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, startCompletion } from '@codemirror/autocomplete';
@@ -11,6 +11,8 @@ import { inlineDiagramContext, inlineDiagramField, redrawDiagram, setDiagramAnch
 import { planDiagramEmbed } from './diagrams/insertDiagram.js';
 import { wrapSelection, toggleLinePrefix, insertSnippet, continueList, wikiLinkContext } from './formatting.js';
 import { getTableContext, runTableAction, tableEditingKeymap } from './tableEditing.js';
+import { normalizeSpellcheckLanguages } from './spellcheckSettings.js';
+import { createSpellcheckClient, spellcheckExtension } from './spellcheck/editorExtension.js';
 
 const highlight = HighlightStyle.define([
   { tag: tags.heading, color: '#4f46a5', fontWeight: '700' },
@@ -34,14 +36,22 @@ export function externalDocumentChange(before, after) {
   return { from, to, insert: after.slice(from, end) };
 }
 
-export function createEditor(host, { onChange, onSave, onScroll, diagramContext, getNotes = () => [] }) {
+export function createEditor(host, {
+  onChange, onSave, onScroll, diagramContext, getNotes = () => [], spellcheckLanguages,
+}) {
   let suppressChange = false;
   const liveCompartment = new Compartment();
   const editableCompartment = new Compartment();
   const embedCompartment = new Compartment();
   const diagramCompartment = new Compartment();
   const tableCompartment = new Compartment();
+  const spellcheckCompartment = new Compartment();
+  const spellcheckClient = createSpellcheckClient();
+  let languages = normalizeSpellcheckLanguages(spellcheckLanguages);
   let tableEditing = false;
+  let live = false;
+  let readOnly = false;
+  let inlineEnabled = false;
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged && !suppressChange) onChange?.(update.state.doc.toString());
     if (update.geometryChanged || update.docChanged || update.viewportChanged || update.transactions.length) {
@@ -64,11 +74,12 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
     indentWithTab,
   ]));
 
-  const view = new EditorView({
-    parent: host,
-    state: EditorState.create({
-      doc: '',
-      extensions: [
+  const liveExtensions = () => live ? [
+    livePreviewPlugin, livePreviewBlockField, EditorView.decorations.from(livePreviewBlockField),
+  ] : [];
+  const editExtensions = () => [EditorView.editable.of(!readOnly), EditorState.readOnly.of(readOnly)];
+  const diagramExtensions = () => inlineEnabled && diagramContext ? inlineDiagramContext.of(diagramContext) : [];
+  const extensions = (context) => [
         lineNumbers(),
         highlightActiveLine(),
         drawSelection(),
@@ -77,20 +88,24 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
         syntaxHighlighting(highlight),
         indentUnit.of('  '),
         EditorView.lineWrapping,
+        EditorView.contentAttributes.of({ spellcheck: 'false' }),
         closeBrackets(),
         autocompletion({ override: [wikiLinkCompletion], activateOnTyping: true }),
         highlightSelectionMatches(),
         formattingKeys,
         keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
         updateListener,
-        liveCompartment.of([]),
-        embedCompartment.of([]),
+        liveCompartment.of(liveExtensions()),
+        embedCompartment.of(context ? liveEmbedContext.of(context) : []),
         inlineDiagramField,
-        diagramCompartment.of([]),
-        editableCompartment.of([]),
-        tableCompartment.of([]),
-      ],
-    }),
+        diagramCompartment.of(diagramExtensions()),
+        editableCompartment.of(editExtensions()),
+        tableCompartment.of(tableEditing ? tableEditingKeymap : []),
+        spellcheckCompartment.of(spellcheckExtension(languages, spellcheckClient)),
+  ];
+  const view = new EditorView({
+    parent: host,
+    state: EditorState.create({ extensions: extensions() }),
   });
 
   const scroller = host.querySelector('.cm-scroller');
@@ -127,6 +142,12 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
       const range = selection.main;
       return selection.ranges.length === 1 && !range.empty ? doc.sliceString(range.from, range.to) : '';
     },
+    setSpellcheckLanguages(value) {
+      const next = normalizeSpellcheckLanguages(value);
+      if (next.join() === languages.join()) return;
+      languages = next;
+      view.dispatch({ effects: spellcheckCompartment.reconfigure(spellcheckExtension(languages, spellcheckClient)) });
+    },
     setTableEditing(enabled) {
       if (enabled === tableEditing) return;
       tableEditing = enabled;
@@ -136,13 +157,28 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
     tableAction(action, options) {
       return tableEditing && !view.state.readOnly ? runTableAction(view, action, options) : { ok: false, reason: 'read-only' };
     },
-    setValue(text, context) {
+    captureTab() {
+      const { selection, history: undo } = view.state.toJSON({ history: historyField });
+      return { selection, undo, top: view.scrollDOM.scrollTop, left: view.scrollDOM.scrollLeft };
+    },
+    setValue(text, context, snapshot) {
+      const doc = text.replace(/\r\n?/g, '\n');
       suppressChange = true;
       try {
-        view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: text },
-          effects: embedCompartment.reconfigure(context ? liveEmbedContext.of(context) : []),
-        });
+        const config = { doc, extensions: extensions(context) };
+        view.setState(snapshot ? EditorState.fromJSON({
+          doc, selection: snapshot.selection, history: snapshot.undo,
+        }, config, { history: historyField }) : EditorState.create(config));
+        view.scrollDOM.scrollTop = 0;
+        view.scrollDOM.scrollLeft = 0;
+        if (snapshot) {
+          const currentDoc = view.state.doc;
+          view.requestMeasure({ read: () => null, write: () => {
+            if (view.state.doc !== currentDoc) return;
+            view.scrollDOM.scrollTop = snapshot.top;
+            view.scrollDOM.scrollLeft = snapshot.left;
+          } });
+        }
       } finally {
         suppressChange = false;
       }
@@ -166,27 +202,22 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
     setEmbedContext(context) {
       view.dispatch({ effects: embedCompartment.reconfigure(context ? liveEmbedContext.of(context) : []) });
     },
-    setReadOnly(readOnly) {
-      view.dispatch({
-        effects: editableCompartment.reconfigure([
-          EditorView.editable.of(!readOnly),
-          EditorState.readOnly.of(readOnly),
-        ]),
-      });
+    setReadOnly(next) {
+      if (readOnly !== next) {
+        readOnly = next;
+        view.dispatch({ effects: editableCompartment.reconfigure(editExtensions()) });
+      }
       if (readOnly) view.contentDOM.blur();
     },
     setLivePreview(enabled) {
-      view.dispatch({
-        effects: liveCompartment.reconfigure(enabled ? [
-          livePreviewPlugin,
-          // Source « état » obligatoire pour les replaces multi-lignes (widgets de blocs).
-          livePreviewBlockField,
-          EditorView.decorations.from(livePreviewBlockField),
-        ] : []),
-      });
+      if (live === enabled) return;
+      live = enabled;
+      view.dispatch({ effects: liveCompartment.reconfigure(liveExtensions()) });
     },
     setInlineDiagramsEnabled(enabled) {
-      view.dispatch({ effects: diagramCompartment.reconfigure(enabled && diagramContext ? inlineDiagramContext.of(diagramContext) : []) });
+      if (inlineEnabled === enabled) return;
+      inlineEnabled = enabled;
+      view.dispatch({ effects: diagramCompartment.reconfigure(diagramExtensions()) });
     },
     setDiagramAnchor(anchor) {
       view.dispatch({ effects: setDiagramAnchor.of(anchor) });
@@ -211,6 +242,20 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
         },
       };
     },
+    prepareExternalLink() {
+      const { doc, selection, readOnly } = view.state;
+      if (readOnly || selection.ranges.length !== 1) return null;
+      const { from, to } = selection.main;
+      return {
+        label: doc.sliceString(from, to),
+        insert(text) {
+          if (doc !== view.state.doc || view.state.readOnly) return false;
+          view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length },
+            scrollIntoView: true, userEvent: 'input', annotations: isolateHistory.of('full') });
+          return true;
+        },
+      };
+    },
     applyFormat,
     insertDiagramLink(path, embed) {
       if (view.state.readOnly) return false;
@@ -230,6 +275,9 @@ export function createEditor(host, { onChange, onSave, onScroll, diagramContext,
     },
     focus: () => view.focus(),
     refresh: () => view.requestMeasure(),
-    destroy: () => view.destroy(),
+    destroy() {
+      view.destroy();
+      spellcheckClient.destroy();
+    },
   };
 }

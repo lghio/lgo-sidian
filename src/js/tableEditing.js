@@ -157,7 +157,7 @@ function readAlignments(text) {
     : (field.endsWith(':') ? 'right' : 'none'));
 }
 
-function readTable(document, node) {
+function readTable(document, node, { preview = false } = {}) {
   const { doc, offset } = document;
   const first = doc.lineAt(node.from + offset);
   const last = doc.lineAt(node.to + offset);
@@ -186,11 +186,15 @@ function readTable(document, node) {
     }
     if (child.name !== (number === first.number ? 'TableHeader' : 'TableRow') ||
         doc.lineAt(child.from + offset).number !== number) return unsafe();
-    const row = readRow(document, child, doc.line(number));
-    if (!row || row.length > alignments.length ||
-        (number === first.number && row.length !== alignments.length) ||
+    let row = readRow(document, child, doc.line(number));
+    if (!row || (number === first.number && row.length !== alignments.length) ||
         (number > separator.number && row.every((cell) => alignment.test(cell.text)))) {
       return unsafe();
+    }
+    if (row.length > alignments.length) {
+      if (!preview) return unsafe();
+      // GFM ignores surplus body cells when rendering, without rewriting the source.
+      row = row.slice(0, alignments.length);
     }
     cells.push(row);
     const padded = row.map((cell) => cell.text);
@@ -239,7 +243,7 @@ export function tablePreviewAt(doc, line) {
   const node = document.tree.topNode.childAfter(Math.max(0, line.from - document.offset));
   let preview = null;
   if (node?.name === 'Table' && doc.lineAt(node.from + document.offset).number === line.number) {
-    const table = readTable(document, node);
+    const table = readTable(document, node, { preview: true });
     if (table.ok) {
       preview = {
         end: doc.lineAt(table.to).number,

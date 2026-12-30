@@ -3,7 +3,9 @@ import { Facet, StateField } from '@codemirror/state';
 import { syntaxTree } from '@codemirror/language';
 import { isBlockNoteEmbed, isInExcludedMarkdown, isNoteEmbed, translateEmbedErrors } from './embeds.js';
 import { t } from './i18n.js';
-import { blockDiagramPath, isBlockDiagramEmbed } from './diagrams/paths.js';
+import { blockDiagramPath, isBlockDiagramEmbed, MAX_DIAGRAM_BYTES } from './diagrams/paths.js';
+import { findExcalidrawDrawing } from './diagrams/excalidrawMarkdown.js';
+import { renderExcalidrawDrawingPreview } from './diagrams/previews.js';
 import { inlineDiagramField, setDiagramAnchor } from './diagrams/inlineDiagramField.js';
 import { tablePreviewAt } from './tableEditing.js';
 
@@ -17,6 +19,32 @@ const mark = (cls) => Decoration.mark({ class: cls });
 const INLINE = /(\*\*([^*]+)\*\*)|(__([^_]+)__)|(`([^`]+)`)|(\[([^\]]+)\]\(([^)]+)\))|(!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\])|(\*([^*]+)\*)|(_([^_]+)_)|(~~([^~]+)~~)/g;
 
 export const liveEmbedContext = Facet.define({ combine: (values) => values[0] });
+
+const drawingBlocks = new WeakMap();
+function liveDrawingBlock(doc) {
+  if (doc.length > MAX_DIAGRAM_BYTES || !/^\uFEFF?---[ \t]*$/.test(doc.line(1).text)) return null;
+  if (!drawingBlocks.has(doc)) {
+    const block = findExcalidrawDrawing(doc.toString());
+    drawingBlocks.set(doc, block && !block.message ? block : null);
+  }
+  return drawingBlocks.get(doc);
+}
+
+class ExcalidrawDrawingWidget extends WidgetType {
+  constructor(block) {
+    super();
+    this.block = block;
+  }
+  eq(other) { return this.block === other.block; }
+  toDOM(view) {
+    const figure = view.dom.ownerDocument.createElement('figure');
+    figure.className = 'diagram-embed';
+    const { doc } = view.state;
+    renderExcalidrawDrawingPreview(figure, this.block, () => view.state.doc === doc, () => view.requestMeasure());
+    return figure;
+  }
+  ignoreEvent() { return false; }
+}
 
 class EmbedWidget extends WidgetType {
   constructor(line, context) {
@@ -36,7 +64,7 @@ class EmbedWidget extends WidgetType {
       const link = event.target.closest('a[href^="vault-note:"], a[href^="vault-diagram:"]');
       if (!link) return;
       event.preventDefault();
-      if (isCurrent()) openLink(link);
+      if (isCurrent()) openLink(link, event);
     });
     void (async () => {
       try {
@@ -411,6 +439,7 @@ function sortedCleanSet(ranges) {
 // « replace » couvrant des sauts de ligne (@codemirror/view lève un RangeError).
 function blockRanges(state) {
   const { active, lines } = activeLines(state.doc, state.selection);
+  const drawing = liveDrawingBlock(state.doc);
   const ranges = [];
   const context = state.facet(liveEmbedContext);
   const anchor = state.field(inlineDiagramField, false)?.anchor;
@@ -441,6 +470,14 @@ function blockRanges(state) {
   let i = startIndex;
   while (i < lines.length) {
     const line = lines[i];
+    if (line.from === drawing?.from) {
+      const inDrawing = state.selection.ranges.some(({ from, to }) => from <= drawing.to && to >= drawing.from);
+      if (!inDrawing) ranges.push(Decoration.replace({
+        block: true, inclusive: false, widget: new ExcalidrawDrawingWidget(drawing),
+      }).range(drawing.from, drawing.to));
+      i = state.doc.lineAt(drawing.to).number;
+      continue;
+    }
     const fence = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.text);
     if (fence) {
       const token = fence[1];
@@ -506,6 +543,7 @@ export const livePreviewPlugin = ViewPlugin.fromClass(class {
 
   build(view) {
     const { active, lines } = activeLines(view.state.doc, view.state.selection);
+    const drawing = liveDrawingBlock(view.state.doc);
 
     const visible = view.visibleRanges;
     const isVisible = (line) => visible.some((r) => line.to >= r.from && line.from <= r.to);
@@ -523,6 +561,11 @@ export const livePreviewPlugin = ViewPlugin.fromClass(class {
     let i = startIndex;
     while (i < lines.length) {
       const line = lines[i];
+      if (line.from === drawing?.from) {
+        // The entire drawing block is either a widget or verbatim source.
+        i = view.state.doc.lineAt(drawing.to).number;
+        continue;
+      }
       const fence = /^\s*(`{3,}|~{3,})(.*)$/.exec(line.text);
       if (fence) {
         // Bloc de code : rendu par livePreviewBlockField, on saute ses lignes.

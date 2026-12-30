@@ -1,7 +1,7 @@
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir, realpath, rename, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rename, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -450,6 +450,50 @@ async function assertIndexes(term, paths) {
   assert.equal(tasks.data.total, paths.length, `Tasks count for ${term}`);
   assert.deepEqual(tasks.data.tasks.map((task) => task.relativePath), paths, `Tasks paths for ${term}`);
 }
+
+test('HTTP create folder: guarded physical mkdir, junction rejection and existing note creation', { skip }, async () => {
+  const route = `/api/vault/folders?${new URLSearchParams({ expectedRoot: fixture.rootPath })}`;
+  const parent = 'Dossiers TNR & été';
+  const name = 'Enfant';
+  const body = { parent: '', name: parent };
+  const assertFolderError = (reply, status, code) => assert.deepEqual(reply, { status, data: { error: code, code } });
+  assert.equal((await api('POST', route, body, false)).status, 401);
+  assertFolderError(await api('POST', '/api/vault/folders?expectedRoot=wrong', body), 409, 'VAULT_CHANGED');
+  assertFolderError(await api('POST', '/api/vault/folders', body), 400, 'invalid_folder_request');
+  assertFolderError(await api('POST', route, { name }), 400, 'invalid_folder_request');
+  assertFolderError(await api('POST', route, { parent: 'Absent/Nested', name }), 404, 'folder_parent_not_found');
+  assertFolderError(await api('POST', route, { parent: '', name: 'LPT².txt' }), 400, 'invalid_folder_name');
+
+  const replies = await Promise.all([api('POST', route, body), api('POST', route, body)]);
+  assert.deepEqual(replies.map((reply) => reply.status).sort(), [201, 409]);
+  assert.equal(replies.find((reply) => reply.status === 201).data, parent);
+  assertFolderError(replies.find((reply) => reply.status === 409), 409, 'folder_exists');
+  assert.deepEqual(await readdir(fixturePath(parent)), []);
+
+  const path = `${parent}/${name}`;
+  const created = await api('POST', route, { parent, name });
+  assert.equal(created.status, 201);
+  assert.equal(created.data, path);
+  assert.deepEqual(await readdir(fixturePath(path)), []);
+  const folders = await api('GET', route);
+  assert.equal(folders.status, 200);
+  assert.ok(folders.data.includes(path));
+
+  const outside = join(dirname(fixture.local), 'folder-link-target');
+  await mkdir(outside);
+  await symlink(outside, fixturePath(`${parent}/Linked`), process.platform === 'win32' ? 'junction' : 'dir');
+  assertFolderError(await api('POST', route, { parent: `${parent}/Linked`, name }), 400, 'invalid_folder_parent');
+  assertFolderError(await api('POST', route, { parent, name: 'Linked' }), 409, 'folder_exists');
+  assert.deepEqual(await readdir(outside), []);
+  assert.ok(!(await api('GET', route)).data.includes(`${parent}/Linked`));
+
+  const note = await api('POST', '/api/notes', { folder: path, title: 'Note fixture' });
+  assert.equal(note.status, 201);
+  assert.equal(note.data.relativePath, `${path}/Note fixture.md`);
+  assertFolderError(await api('POST', route, { parent: path, name: 'Note fixture.md' }), 409, 'folder_exists');
+  assert.equal(await readFile(fixturePath(note.data.relativePath), 'utf8'), note.data.content);
+  await unlink(fixturePath(note.data.relativePath));
+});
 
 test('HTTP move: authenticated physical folders, revision, no overwrite and derived state', { skip }, async () => {
   const folder = 'Déplacement vide';

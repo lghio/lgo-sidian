@@ -73,6 +73,156 @@ La police historique Liberation Sans 1.05 du paquet n'est pas redistribuée.
 - [PDF.js](https://github.com/mozilla/pdf.js), `pdfjs-dist` 5.7.284 — Mozilla et contributeurs, Apache License 2.0. La licence du paquet et les notices de ses ressources locales sont distribuées sous `pdfjs-assets/`.
 - [lopdf](https://crates.io/crates/lopdf) 0.48.0 — Copyright (c) 2016 Junfeng Liu, MIT (conditions du texte MIT ci-dessus).
 
+## Correcteur orthographique local
+
+- [nspell](https://github.com/wooorm/nspell) 2.1.5 — Copyright (c) 2016
+  Titus Wormer. [is-buffer](https://github.com/feross/is-buffer) 2.0.5 —
+  Copyright (c) Feross Aboukhadijeh. Tous deux sous MIT (texte ci-dessus).
+- Français : `dictionary-fr` 3.0.0, dictionnaire Hunspell « Classique »
+  v7.5 de [Grammalecte](https://grammalecte.net/), Olivier R. et contributeurs,
+  [MPL 2.0](https://www.mozilla.org/MPL/2.0/).
+  [Archive source exacte et notice d'origine](https://registry.npmjs.org/dictionary-fr/-/dictionary-fr-3.0.0.tgz)
+  (`index.aff`, `index.dic`, `license`). Les fichiers couverts par la MPL sont
+  aussi livrés sous leur forme source dans `assets/` (noms avec empreinte),
+  sans modification du contenu fourni par le paquet.
+- Anglais (États-Unis) : `dictionary-en` 4.0.0, dictionnaire Hunspell
+  en_US 2020.12.07, issu de [SCOWL](https://wordlist.aspell.net/),
+  normalisé par `wooorm/dictionaries`. Paquet déclaré `(MIT AND BSD)` ;
+  les notices applicables de SCOWL et d'Ispell suivent.
+  [Archive exacte et notice d'origine complète](https://registry.npmjs.org/dictionary-en/-/dictionary-en-4.0.0.tgz)
+  (`index.aff`, `index.dic`, `license`). Les deux fichiers Hunspell sont
+  livrés sans modification du contenu fourni par le paquet.
+
+### SCOWL / English Hunspell — copyright and permission notices
+
+The collective work is Copyright 2000-2018 by Kevin Atkinson as well
+as any of the copyrights mentioned below:
+
+    Copyright 2000-2018 by Kevin Atkinson
+
+    Permission to use, copy, modify, distribute and sell these word
+    lists, the associated scripts, the output created from the scripts,
+    and its documentation for any purpose is hereby granted without fee,
+    provided that the above copyright notice appears in all copies and
+    that both that copyright notice and this permission notice appear in
+    supporting documentation. Kevin Atkinson makes no representations
+    about the suitability of this array for any purpose. It is provided
+    "as is" without express or implied warranty.
+
+The English dictionaries come from SCOWL, which credits Alan Beale (12Dicts,
+Supplement and ENABLE), Grady Ward (Moby Words), Brian Kelk (UK English Wordlist
+with Frequency Classification), and the [Unofficial Jargon File Word Lists].
+The ENABLE word list is in the public domain, courtesy of its authors and
+maintainer M\Cooper. The source includes accent information from the
+UK Advanced Cryptics Dictionary (UKACD):
+
+    Copyright (c) J Ross Beresford 1993-1999. All Rights Reserved.
+
+    The following restriction is placed on the use of this publication:
+    if The UK Advanced Cryptics Dictionary is used in a software package
+    or redistributed in any form, the copyright notice must be
+    prominently displayed and the text of this document must be included
+    verbatim.
+
+    There are no other restrictions: I would like to see the list
+    distributed as widely as possible.
+
+[Unofficial Jargon File Word Lists]: https://wordlist.aspell.net/
+
+The WordNet database, which was used in the creation of the
+Inflections database, is under the following copyright:
+
+    This software and database is being provided to you, the LICENSEE,
+    by Princeton University under the following license. By obtaining,
+    using and/or copying this software and database, you agree that you
+    have read, understood, and will comply with these terms and
+    conditions.:
+
+    Permission to use, copy, modify and distribute this software and
+    database and its documentation for any purpose and without fee or
+    royalty is hereby granted, provided that you agree to comply with
+    the following copyright notice and statements, including the
+    disclaimer, and that the same appear on ALL copies of the software,
+    database and documentation, including modifications that you make
+    for internal use or for distribution.
+
+    WordNet 1.6 Copyright 1997 by Princeton University. All rights
+    reserved.
+
+    THIS SOFTWARE AND DATABASE IS PROVIDED "AS IS" AND PRINCETON
+    UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+    IMPLIED. BY WAY OF EXAMPLE, BUT NOT LIMITATION, PRINCETON
+    UNIVERSITY MAKES NO REPRESENTATIONS OR WARRANTIES OF MERCHANT-
+    ABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF THE
+    LICENSED SOFTWARE, DATABASE OR DOCUMENTATION WILL NOT INFRINGE ANY
+    THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+    The name of Princeton University or Princeton may not be used in
+    advertising or publicity pertaining to distribution of the software
+    and/or database. Title to copyright in this software, database and
+    any associated documentation shall at all times remain with
+    Princeton University and LICENSEE agrees to preserve same.
+
+VarCon:
+
+    Copyright 2000-2016 by Kevin Atkinson
+
+    Permission to use, copy, modify, distribute and sell this array,
+    the associated software, and its documentation for any purpose is hereby
+    granted without fee, provided that the above copyright notice appears in
+    all copies and that both that copyright notice and this permission
+    notice appear in supporting documentation. Kevin Atkinson makes no
+    representations about the suitability of this array for any purpose.
+    It is provided "as is" without express or implied warranty.
+
+    Copyright 2016 by Benjamin Titze
+
+    Permission to use, copy, modify, distribute and sell this array,
+    the associated software, and its documentation for any purpose is hereby
+    granted without fee, provided that the above copyright notice appears in
+    all copies and that both that copyright notice and this permission
+    notice appear in supporting documentation. Kevin Atkinson makes no
+    representations about the suitability of this array for any purpose.
+    It is provided "as is" without express or implied warranty.
+
+Ispell (part of SCOWL; the Hunspell affix file is based on a modified
+version of Ispell’s `english.aff`):
+
+    Copyright 1993, Geoff Kuenning, Granada Hills, CA
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+    3. All modifications to the source code must be clearly marked as
+       such. Binary redistributions based on modified source code must be
+       clearly marked as modified versions in the documentation
+       and/or other materials provided with the distribution.
+    (clause 4 removed with permission from Geoff Kuenning)
+    5. The name of Geoff Kuenning may not be used to endorse or promote
+       products derived from this software without specific prior
+       written permission.
+
+    THIS SOFTWARE IS PROVIDED BY GEOFF KUENNING AND CONTRIBUTORS ``AS IS'' AND
+    ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+    ARE DISCLAIMED. IN NO EVENT SHALL GEOFF KUENNING OR CONTRIBUTORS BE LIABLE
+    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+    OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+    HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+    OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+    SUCH DAMAGE.
+
+## Licence draw.io
+
 L’éditeur `.drawio` embarque **draw.io v33.0.9**, commit
 [`cdf72adce764bcc945fab900b1213df3013418ec`](https://github.com/jgraph/drawio/tree/cdf72adce764bcc945fab900b1213df3013418ec),
 copyright draw.io Ltd et draw.io AG, sous **Apache-2.0** pour le code source.

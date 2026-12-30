@@ -49,7 +49,7 @@ test('marked notes reject unrelated, nested, ambiguous and unclosed Drawing fenc
   assert.throws(() => readScene(bad.json), /^Error: invalid$/);
 });
 
-test('Markdown preview loader reads the canonical note once and never decompresses compressed-json', async () => {
+test('Markdown preview loader reads the canonical note once and keeps export advice for unreadable compression', async () => {
   const path = 'Plans/Rectangle 100%.excalidraw.md';
   const seen = [];
   let current = true;

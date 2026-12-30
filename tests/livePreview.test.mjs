@@ -67,6 +67,19 @@ test('Live table preserves escaped delimiters and wiki aliases, and shows all so
   assert.deepEqual(widgets(active), []);
 });
 
+test('Live table matches GFM column count without hiding surplus cells on an active row', () => {
+  const doc = '# Intro\n\n| A | B |\n| --- | --- |\n| first | second | surplus |';
+  const state = EditorState.create({ doc, extensions: [livePreviewBlockField] });
+  let rows;
+  state.field(livePreviewBlockField).between(0, doc.length, (_, __, decoration) => {
+    rows = decoration.widget.rows;
+  });
+  assert.deepEqual(rows, [['A', 'B'], ['first', 'second']]);
+  const active = state.update({ selection: { anchor: doc.indexOf('surplus') } }).state;
+  assert.equal(active.field(livePreviewBlockField).size, 0);
+  assert.equal(active.doc.toString(), doc);
+});
+
 test('frontmatter shows raw YAML when cursor is inside it, and is hidden when cursor moves below', () => {
   const inside = decorationsAt(10);
   assert.ok(!inside.some((d) => d.widget === 'FrontmatterWidget'));

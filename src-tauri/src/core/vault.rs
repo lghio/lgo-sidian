@@ -1,5 +1,5 @@
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 use walkdir::WalkDir;
 
 use super::note::{format_modified_at, resolve_note_path};
@@ -218,35 +218,137 @@ pub fn list_folders(root: &Path) -> Result<Vec<String>, String> {
     Ok(folders)
 }
 
+#[derive(Debug)]
+pub(crate) enum PublicFolderError {
+    Invalid(&'static str),
+    Missing,
+    Unavailable(&'static str),
+}
+
+impl From<PublicFolderError> for String {
+    fn from(error: PublicFolderError) -> Self {
+        let detail = match error {
+            PublicFolderError::Invalid(detail) | PublicFolderError::Unavailable(detail) => detail,
+            PublicFolderError::Missing => "Dossier absent ou non autorisé.",
+        };
+        format!("MOVE_FOLDER: {detail}")
+    }
+}
+
+fn folder_lookup_error(error: io::Error) -> PublicFolderError {
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => PublicFolderError::Missing,
+        _ => PublicFolderError::Unavailable("Dossier inaccessible."),
+    }
+}
+
 /// Validate spelling and each existing component before returning the physical directory.
-pub(crate) fn public_folder_path(root: &Path, folder: &str) -> Result<PathBuf, String> {
+pub(crate) fn public_folder_path(root: &Path, folder: &str) -> Result<PathBuf, PublicFolderError> {
+    use PublicFolderError::{Invalid, Missing, Unavailable};
+
     let folder = folder.replace('\\', "/");
     let folder = folder.strip_prefix("./").unwrap_or(&folder);
     let mut path = root.to_path_buf();
     if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
-        return Err("MOVE_FOLDER: Vault inaccessible.".into());
+        return Err(Unavailable("Vault inaccessible."));
     }
     if !folder.is_empty() {
         for component in folder.split('/') {
             if !is_public_component(component) {
-                return Err("MOVE_FOLDER: Chemin de dossier invalide.".into());
+                return Err(Invalid("Chemin de dossier invalide."));
             }
             path.push(component);
-            if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
-                return Err("MOVE_FOLDER: Dossier absent ou non autorisé.".into());
+            let meta = fs::symlink_metadata(&path).map_err(folder_lookup_error)?;
+            if is_link(&meta) {
+                return Err(Invalid("Dossier absent ou non autorisé."));
+            }
+            if !meta.is_dir() {
+                return Err(Missing);
             }
         }
     }
-    let root = fs::canonicalize(root).map_err(|_| "MOVE_FOLDER: Vault inaccessible.")?;
-    let path = fs::canonicalize(path).map_err(|_| "MOVE_FOLDER: Dossier inaccessible.")?;
+    let root = fs::canonicalize(root).map_err(|_| Unavailable("Vault inaccessible."))?;
+    let path = fs::canonicalize(path).map_err(folder_lookup_error)?;
     let actual = display_path(
         path.strip_prefix(root)
-            .map_err(|_| "MOVE_FOLDER: Dossier hors vault.")?,
+            .map_err(|_| Invalid("Dossier hors vault."))?,
     );
     if actual != folder && (!cfg!(windows) || actual.to_lowercase() != folder.to_lowercase()) {
-        return Err("MOVE_FOLDER: Alias de dossier non autorisé.".into());
+        return Err(Invalid("Alias de dossier non autorisé."));
     }
     Ok(path)
+}
+
+fn is_windows_device_name(name: &str) -> bool {
+    // Win32 also reserves device stems with an extension, e.g. "NUL.txt".
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
+
+/// Create exactly one physical directory, never replacing an existing entry.
+/// `expected_root` is the published vault root; the shell holds the session lock.
+pub fn create_folder(
+    root: &Path,
+    parent: &str,
+    name: &str,
+    expected_root: &str,
+) -> Result<String, &'static str> {
+    if expected_root.is_empty() {
+        return Err("invalid_folder_request");
+    }
+    if expected_root != display_path(root) {
+        return Err("VAULT_CHANGED");
+    }
+    if name.len() > 255
+        || name.starts_with(['.', ' '])
+        || !is_public_component(name)
+        || is_windows_device_name(name)
+    {
+        return Err("invalid_folder_name");
+    }
+    if !parent.is_empty()
+        && !parent
+            .split(['/', '\\'])
+            .all(|part| is_public_component(part) && !is_windows_device_name(part))
+    {
+        return Err("invalid_folder_parent");
+    }
+    let directory = public_folder_path(root, parent).map_err(|error| match error {
+        PublicFolderError::Invalid(_) => "invalid_folder_parent",
+        PublicFolderError::Missing => "folder_parent_not_found",
+        PublicFolderError::Unavailable(_) => "folder_unavailable",
+    })?;
+    let root = fs::canonicalize(root).map_err(|_| "folder_unavailable")?;
+    let destination = directory.join(name);
+    let relative = destination
+        .strip_prefix(root)
+        .map(display_path)
+        .map_err(|_| "invalid_folder_parent")?;
+    // The syscall arbitrates collisions (including concurrent requests); do
+    // not check for absence before creating or follow an existing destination.
+    fs::create_dir(&destination).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => "folder_exists",
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => "folder_parent_not_found",
+        _ if fs::symlink_metadata(&destination).is_ok() => "folder_exists",
+        _ => "folder_unavailable",
+    })?;
+    Ok(relative)
 }
 
 /// Liste récursivement les fichiers `.md` d'un vault, triés par chemin relatif.
@@ -340,6 +442,168 @@ mod tests {
         assert!(is_ignored_name("node_modules"));
         assert!(!is_ignored_name("Notes"));
         assert!(!is_ignored_name("Bienvenue.md"));
+    }
+
+    #[test]
+    fn create_folder_returns_public_path_and_never_replaces_any_entry() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let expected = display_path(root);
+        let create = |parent: &str, name: &str| create_folder(root, parent, name, &expected);
+
+        assert_eq!(create("", "Projets & été"), Ok("Projets & été".into()));
+        assert_eq!(
+            create("Projets & été", "Vide"),
+            Ok("Projets & été/Vide".into())
+        );
+        assert_eq!(
+            create(r"Projets & été\Vide", "Enfant"),
+            Ok("Projets & été/Vide/Enfant".into())
+        );
+        fs::write(root.join("Projets & été/Note.md"), b"ne pas toucher").unwrap();
+        assert_eq!(create("", "Projets & été"), Err("folder_exists"));
+        assert_eq!(create("Projets & été", "Note.md"), Err("folder_exists"));
+        assert_eq!(
+            fs::read(root.join("Projets & été/Note.md")).unwrap(),
+            b"ne pas toucher"
+        );
+        assert_eq!(
+            list_folders(root).unwrap(),
+            [
+                "",
+                "Projets & été",
+                "Projets & été/Vide",
+                "Projets & été/Vide/Enfant"
+            ]
+        );
+    }
+
+    #[test]
+    fn create_folder_validates_guard_names_and_existing_public_parent() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let expected = display_path(root);
+        let create = |parent: &str, name: &str| create_folder(root, parent, name, &expected);
+        fs::create_dir(root.join(".obsidian")).unwrap();
+        fs::create_dir(root.join("staging.tmp.md")).unwrap();
+        fs::write(root.join("File"), b"file").unwrap();
+
+        assert_eq!(create_folder(root, "", "New", "old"), Err("VAULT_CHANGED"));
+        assert_eq!(
+            create_folder(root, "", "New", ""),
+            Err("invalid_folder_request")
+        );
+        for name in [
+            "",
+            ".",
+            "..",
+            ".md",
+            "a/b",
+            r"a\b",
+            "C:drive",
+            "bad?",
+            "bad\0",
+            "bad\n",
+            "tail.",
+            "tail ",
+            " lead",
+            "tArGeT",
+            "some.TMP.MD",
+            ".git",
+            "con.txt",
+            "aUx",
+            "PRN",
+            "NUL .txt",
+            "COM9",
+            "lPt¹.ext",
+            "CONIN$",
+            "CONOUT$",
+            "CLOCK$",
+        ] {
+            assert_eq!(create("", name), Err("invalid_folder_name"), "{name:?}");
+        }
+        assert_eq!(create("", &"é".repeat(128)), Err("invalid_folder_name"));
+        for parent in [
+            "../",
+            "Missing/../Else",
+            "./",
+            "/File",
+            "File/",
+            "X//Y",
+            "C:/",
+            ".obsidian",
+            "staging.tmp.md",
+            "LPT2/Name",
+        ] {
+            assert_eq!(
+                create(parent, "New"),
+                Err("invalid_folder_parent"),
+                "{parent:?}"
+            );
+        }
+        for parent in ["Absent", "Absent/Nested", "File", "File/Child"] {
+            assert_eq!(
+                create(parent, "New"),
+                Err("folder_parent_not_found"),
+                "{parent:?}"
+            );
+        }
+        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(root.join(".obsidian")).unwrap().count(), 0);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn create_folder_rejects_linked_parents_and_does_not_replace_links() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as symlink_dir;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_dir;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let expected = display_path(root);
+        let outcome = symlink_dir(outside.path(), root.join("Linked"));
+        if cfg!(windows)
+            && outcome
+                .as_ref()
+                .is_err_and(|e| e.raw_os_error() == Some(1314))
+        {
+            return; // Windows test accounts may lack symlink privileges.
+        }
+        outcome.unwrap();
+        assert_eq!(
+            create_folder(root, "Linked", "New", &expected),
+            Err("invalid_folder_parent")
+        );
+        assert_eq!(
+            create_folder(root, "", "Linked", &expected),
+            Err("folder_exists")
+        );
+        assert!(is_link(&fs::symlink_metadata(root.join("Linked")).unwrap()));
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn create_folder_supports_extended_windows_paths_and_returns_actual_parent_case() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(fixture.path()).unwrap();
+        let components = ["A".repeat(100), "B".repeat(100), "C".repeat(100)];
+        let relative = components.join("/");
+        let parent = components
+            .iter()
+            .fold(root.clone(), |path, component| path.join(component));
+        fs::create_dir_all(&parent).unwrap();
+        let result = create_folder(
+            &root,
+            &relative.to_ascii_lowercase(),
+            "Été",
+            &display_path(&root),
+        );
+        assert_eq!(result, Ok(format!("{relative}/Été")));
+        assert!(parent.join("Été").is_dir());
     }
 
     #[test]

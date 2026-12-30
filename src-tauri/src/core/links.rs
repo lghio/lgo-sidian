@@ -203,11 +203,16 @@ fn markdown_path(target: &str) -> Result<String, &'static str> {
 
 impl NoteCatalog {
     pub fn build(root: &Path) -> Result<Self, &'static str> {
-        let paths: Vec<_> = list_notes(root)
+        let paths = list_notes(root)
             .map_err(|_| "vault_unavailable")?
             .into_iter()
             .map(|meta| meta.relative_path)
             .collect();
+        Ok(Self::from_sorted_paths(paths))
+    }
+
+    /// Paths use the public note listing order for case-folded and basename ties.
+    pub(crate) fn from_sorted_paths(paths: Vec<String>) -> Self {
         let mut catalog = Self {
             paths,
             exact: HashMap::new(),
@@ -220,7 +225,7 @@ impl NoteCatalog {
             let name = path.rsplit('/').next().unwrap();
             catalog.names.entry(name.to_lowercase()).or_insert(i);
         }
-        Ok(catalog)
+        catalog
     }
 
     pub fn path(&self, relative: &str) -> Option<&str> {
@@ -294,6 +299,39 @@ impl NoteCatalog {
         let path = normalize_public_note(&parts.join("/")).ok()?;
         self.path(&path)
     }
+
+    /// One edge per resolved occurrence, including repeated links and self-links.
+    pub(crate) fn resolved_links<'catalog: 'body, 'body>(
+        &'catalog self,
+        source: &'body str,
+        body: &'body str,
+    ) -> impl Iterator<Item = ResolvedNoteLink<'catalog, 'body>> + 'body {
+        let (wiki, markdown) = scan_links(body, true);
+        wiki.into_iter()
+            .filter_map(move |link| {
+                if link.is_image() || link.is_diagram() {
+                    return None;
+                }
+                Some(ResolvedNoteLink {
+                    target: self.resolve(source, link.target).ok()??,
+                    line: link.line,
+                    alias: link.alias,
+                })
+            })
+            .chain(markdown.into_iter().filter_map(move |link| {
+                Some(ResolvedNoteLink {
+                    target: self.resolve_markdown(source, &link.url)?,
+                    line: link.line,
+                    alias: None,
+                })
+            }))
+    }
+}
+
+pub(crate) struct ResolvedNoteLink<'catalog, 'body> {
+    pub target: &'catalog str,
+    line: usize,
+    alias: Option<&'body str>,
 }
 
 pub(crate) fn split_fragment(target: &str) -> (&str, Option<&str>) {
@@ -325,35 +363,18 @@ pub fn backlinks(root: &Path, target: &str) -> Result<Vec<Backlink>, &'static st
             .iter()
             .filter(|&&byte| byte == b'\n')
             .count();
-        let (wiki, markdown) = scan_links(body, true);
         let start = results.len();
-        for link in wiki {
-            if !link.is_image()
-                && !link.is_diagram()
-                && catalog.resolve(source, link.target) == Ok(Some(target))
-            {
-                results.push(Backlink {
+        results.extend(
+            catalog
+                .resolved_links(source, body)
+                .filter(|link| link.target == target)
+                .map(|link| Backlink {
                     source: source.clone(),
                     line: skipped_lines + link.line,
                     alias: link.alias.map(str::to_owned),
-                });
-            }
-        }
-        // One entry per link (no per-line dedup, as for wiki links); Markdown
-        // links carry no alias. Keep each source's entries in line order.
-        let wiki_count = results.len();
-        for link in markdown {
-            if catalog.resolve_markdown(source, &link.url) == Some(target) {
-                results.push(Backlink {
-                    source: source.clone(),
-                    line: skipped_lines + link.line,
-                    alias: None,
-                });
-            }
-        }
-        if results.len() > wiki_count {
-            results[start..].sort_by_key(|backlink| backlink.line);
-        }
+                }),
+        );
+        results[start..].sort_by_key(|backlink| backlink.line);
     }
     Ok(results)
 }

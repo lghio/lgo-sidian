@@ -84,6 +84,7 @@
 - **Framework**: **Tauri v2** (`tauri = { version = "2" }`, feature `desktop` par défaut) + serveur **axum 0.8** (feature `server`, binaire séparé `lgo-sidian-server`).
 - **Core Rust Crates** (déclarés dans `src-tauri/Cargo.toml`) :
   - `serde` / `serde_json` — contrat IPC (`camelCase`), préférences, favoris.
+  - `yaml-rust2` — propriétés inertes du frontmatter du Dashboard uniquement ; le rendu Markdown continue à retirer le frontmatter.
   - `sha2` — empreintes SHA-256 des tokens et noms de fichiers de préférences `<64hex>.json`, sans conserver les tokens bruts.
   - `tokio` (full) — runtime async du serveur HTTP et des commandes Tauri non bloquantes (`spawn_blocking`).
   - `walkdir` — parcours récursif du vault.
@@ -99,7 +100,7 @@
   - `axum` — routes HTTP `/api/*` du serveur Docker/NAS.
   - `windows-sys` (cible Windows uniquement) — `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` pour l'écriture atomique.
   - `tauri-plugin-dialog`, `tauri-plugin-opener`, `tauri-plugin-updater`, `tauri-plugin-process` (dépendances optionnelles desktop).
-- **Non utilisés** : pas de `serde_yaml` (le frontmatter n'est pas parsé, seulement retiré du rendu), pas de `normalize-path` (remplacé par `vault::normalize_path`).
+- **Non utilisés** : pas de `serde_yaml` ni de `normalize-path` (chemins gérés par `vault`).
 
 ### 3.3 Data & Storage Architecture
 - **Source de vérité des notes** : fichiers `.md` du vault utilisateur. Les index SQLite FTS5 (`app_data_dir()/search-indexes/<sha256>.sqlite3` sur desktop, `LGO_SIDIAN_INDEX_DIR` ou `/app/index` sur serveur) sont des **caches dérivés** : ils peuvent être reconstruits à tout moment (`reindex_vault_cmd` / `POST /api/reindex`) sans perte de données ni modification des `.md`. Un index corrompu est mis en quarantaine puis reconstruit.
@@ -121,7 +122,7 @@
 - **Renommage du fichier** et mise à jour automatique des wiki-links. Le déplacement dans un dossier existant est disponible via `Ctrl+Maj+M`.
 - **Panneaux de liens sortants / liens non résolus** et vue graphe ; seuls les liens entrants ont un panneau.
 - **Commandes dédiées non ajoutées** : `browse_vault_directory` (le picker reste dans le plugin dialog), `get_recent_notes` (tri frontend), `get_latest_release_info` (plugin updater). Pas d'événement `vault://progress`.
-- **Parsing YAML du frontmatter** (aujourd'hui uniquement retiré du rendu).
+- **Édition structurée des propriétés** : lecture/filtre YAML dans Dashboard, pas de réécriture du frontmatter.
 - **Collaboration, partage et synchronisation URL des diagrammes**, hors périmètre de l’édition locale.
 
 ---
@@ -145,6 +146,8 @@ Commandes enregistrées par `invoke_handler` (`src-tauri/src/lib.rs`) :
 | Create a note | `create_note_cmd` | `folder: Option<String>, title: String, expectedRoot: Option<String>` | `NoteContent` (suffixe ` (2)`… en cas de collision) |
 | Save a note (atomic) | `save_note_cmd` | `relativePath, content, expectedModifiedAt?, expectedRevision?, expectedRoot?` | `NoteContent` (`CONFLICT:` si modifiée ailleurs) |
 | Dossiers physiques | `list_folders_cmd` | `expectedRoot: String` | `string[]`, chemins relatifs (`""` = racine) |
+| Créer un sous-dossier | `create_folder_cmd` | `parent: String, name: String, expectedRoot: String` | `String`, chemin relatif du nouveau dossier |
+| Catalogue Dashboard | `list_dashboard_cmd` | `expectedRoot: String` | `DashboardCatalog { folders: string[], files: DashboardFile[] }` |
 | Déplacer une note | `move_note_cmd` | `expectedRoot: String, request: { relativePath, folder, expectedRevision }` | `{ note: NoteContent, bookmarks: string[] \| null }` |
 | Delete to Recycle Bin | `delete_note_cmd` | `relativePath: String, expectedRoot: Option<String>` | `Result<(), String>` (`trash::delete` + cleanup favori + index) |
 | Render Markdown | `render_markdown_cmd` | `content: String, sourcePath?: String, expectedRoot?: String` | `String` (HTML) ; sans `sourcePath`, aucun embed de note n'est transclus |
@@ -183,7 +186,7 @@ Toutes les routes sauf `GET /api/health` (publique) passent par le middleware `a
 | `GET /api/health` | Healthcheck |
 | `GET /api/info` | `{ version, defaultVault }` (équivalent `get_app_info`) |
 | `GET /api/notes` | `{ rootPath, notes }` (équivalent `open_vault` / `list_notes_cmd`) |
-| `POST /api/notes` | `{ folder?, title }` → `NoteContent` |
+| `POST /api/notes` | `{ folder?, title }` → `NoteContent` ; dossier public physique existant ou racine ; création atomique sans remplacement, suffixes `(2)` à `(100)` |
 | `GET /api/notes/{*path}` | `NoteContent` |
 | `GET /api/attachments` | Métadonnées relatives des pièces jointes prises en charge |
 | `GET /api/attachments/{*path}` | Octets bruts, type MIME validé, `Content-Disposition: attachment`, `no-store` ; `400` type/chemin invalide, `404` fichier absent, `413` limite dépassée |
@@ -191,6 +194,8 @@ Toutes les routes sauf `GET /api/health` (publique) passent par le middleware `a
 | `PUT /api/notes/{*path}` | `{ content, expectedModifiedAt?, expectedRevision?, expectedRoot? }` → `NoteContent` |
 | `DELETE /api/notes/{*path}` | `204` (Corbeille) |
 | `GET /api/vault/folders?expectedRoot=…` | `string[]`, chemins relatifs (`""` = racine) |
+| `POST /api/vault/folders?expectedRoot=…` + `{ parent, name }` | `201` avec chemin relatif (chaîne JSON), `400` nom/parent invalide, `404` parent absent, `409` collision ou vault changé |
+| `GET /api/dashboard?expectedRoot=…` | `DashboardCatalog` (ci-dessous), `400` requête invalide, `409` vault changé |
 | `POST /api/vault/move-note?expectedRoot=…` | `{ relativePath, folder, expectedRevision }` → `{ note: NoteContent, bookmarks: string[] \| null }` ; `409` si conflit, destination occupée ou vault différent |
 | `POST /api/render` | `{ content, sourcePath? }` → `{ html }` ; `sourcePath` désigne le contexte relatif du texte, éventuellement non sauvegardé |
 | `GET /api/diagrams` / `GET /api/diagrams/{*path}` | Liste `[{ relativePath }]` / lecture `{ relativePath, content, revision }` |
@@ -207,6 +212,10 @@ Toutes les routes sauf `GET /api/health` (publique) passent par le middleware `a
 | `GET /api/tags` | `[{ tag, count }]` (tags du vault normalisés, triés) |
 | `GET /api/tag-tree` | Arbre résolu `{ version, nodes: [{ id, label, tag, count, notes, children }] }` ; arbre vide si absent ; `409 tag_tree_corrupt` si le fichier est illisible |
 | `PUT /api/tag-tree` | `{ version: 1, nodes }` → arbre résolu ; `400 invalid_tag_tree` ; `409 tag_tree_corrupt` (fichier existant jamais écrasé) ; `500 tag_tree_unavailable` |
+
+**Contrats V4.** Les deux routes du vault vérifient `expectedRoot` et réutilisent le middleware Bearer, sans élargir les capacités Tauri. La création de dossier accepte un parent public existant (`""` = racine), sans lien ni point de reparse, et un nom portable d’un seul composant (1 à 255 octets UTF-8 ; pas de noms réservés, ignorés, séparateurs ni contrôles). Elle crée un seul niveau avec `create_dir`. Les erreurs sont `{ error, code }` : `400 invalid_folder_request`/`invalid_folder_name`/`invalid_folder_parent`, `404 folder_parent_not_found`, `409 folder_exists`/`VAULT_CHANGED`, `500 folder_unavailable`. Le frontend rafraîchit les dossiers ; aucun événement de dossier vide n’est ajouté.
+
+`DashboardCatalog` contient `folders` (racine `""` et dossiers vides inclus) et `files`. Chaque fichier contient `relativePath`, `name` (extension incluse), `sizeBytes`, `modifiedAt` (RFC 3339), `createdAt` (RFC 3339 ou `null`), `kind: note | attachment | diagram | other`, `tags: string[]`, `properties` (objet JSON), `incoming` et `outgoing`. Les entrées non publiques, liens et points de reparse sont ignorés. Le catalogue est recalculé sur demande, sans cache persistant ; seuls les Markdown sont ouverts pour l’enrichissement, jusqu’à 10 Mio par note. Un frontmatter non valide ou hors limites (64 Kio, 8 niveaux, 2 048 événements YAML) ne masque ni le fichier ni ses tags du corps. Les compteurs comptent les occurrences résolues entre notes selon la logique des backlinks. Une requête invalide renvoie `400` (rejet de la query par Axum), une racine périmée `409`, et un catalogue indisponible `500 dashboard_unavailable`. Le catalogue est servi avec `Cache-Control: no-store`.
 
 Variables d'environnement du serveur : `LGO_SIDIAN_VAULT` (`/app/vault`), `LGO_SIDIAN_CONFIG_DIR` (`/app/config`), `LGO_SIDIAN_INDEX_DIR` (`/app/index`), `LGO_SIDIAN_BIND` (`127.0.0.1:8000`), `LGO_SIDIAN_TOKEN`, `LGO_SIDIAN_TOKENS`, `LGO_SIDIAN_REQUIRE_AUTH`.
 

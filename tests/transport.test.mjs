@@ -232,6 +232,70 @@ test('move and folder listing use the authenticated HTTP contract and guarded Ta
   ]);
 });
 
+test('createFolder returns a relative string and uses the guarded HTTP and Tauri contracts', async (t) => {
+  const expectedRoot = 'C:/Fixture & été';
+  const parent = 'Projets';
+  const name = 'Été 2027';
+  const relative = `${parent}/${name}`;
+  let conflict = false;
+  runtime(t, {}, async (path, options) => {
+    assert.equal(path, `/api/vault/folders?${new URLSearchParams({ expectedRoot })}`);
+    assert.equal(options.method, 'POST');
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.headers.Authorization, 'Bearer folders-fixture');
+    assert.equal(options.headers['Content-Type'], 'application/json');
+    assert.deepEqual(JSON.parse(options.body), { parent, name });
+    return conflict
+      ? Response.json({ error: 'folder_exists', code: 'folder_exists' }, { status: 409 })
+      : Response.json(relative, { status: 201 });
+  });
+  const web = await import('../src/js/transport.js?create-folder-web');
+  web.setWebToken('folders-fixture');
+  assert.equal(await web.createFolder(parent, name, expectedRoot), relative);
+  conflict = true;
+  await assert.rejects(() => web.createFolder(parent, name, expectedRoot), {
+    status: 409, code: 'folder_exists',
+  });
+
+  window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+    assert.equal(command, 'create_folder_cmd');
+    assert.deepEqual(args, { parent, name, expectedRoot });
+    return relative;
+  } };
+  const desktop = await import('../src/js/transport.js?create-folder-tauri');
+  assert.equal(await desktop.createFolder(parent, name, expectedRoot), relative);
+});
+
+test('dashboard catalog uses the active root on both transports', async (t) => {
+  const expectedRoot = 'C:/Fixture été & espace';
+  const catalog = {
+    folders: ['', 'Empty'],
+    files: [{
+      relativePath: 'Notes.md', name: 'Notes.md', kind: 'note', sizeBytes: 64,
+      modifiedAt: '2026-12-30T00:00:00.000Z', createdAt: null,
+      tags: ['top'], properties: { rank: 3 }, incoming: 1, outgoing: 2,
+    }],
+  };
+  runtime(t, {}, async (path, options) => {
+    assert.equal(path, `/api/dashboard?${new URLSearchParams({ expectedRoot })}`);
+    assert.equal(options.method, 'GET');
+    assert.equal(options.headers.Authorization, 'Bearer dashboard-fixture');
+    assert.equal(options.cache, 'no-store');
+    return Response.json(catalog);
+  });
+  const web = await import('../src/js/transport.js?dashboard-web');
+  web.setWebToken('dashboard-fixture');
+  assert.deepEqual(await web.listDashboard(expectedRoot), catalog);
+
+  window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+    assert.equal(command, 'list_dashboard_cmd');
+    assert.deepEqual(args, { expectedRoot });
+    return catalog;
+  } };
+  const desktop = await import('../src/js/transport.js?dashboard-tauri');
+  assert.deepEqual(await desktop.listDashboard(expectedRoot), catalog);
+});
+
 test('Tauri queryTasks invokes query_tasks_cmd with the vault root', async (t) => {
   const calls = [];
   runtime(t, {

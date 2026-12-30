@@ -17,6 +17,7 @@ mod desktop {
 
     use crate::core::attachments::{list_folder_images, read_attachment, GalleryImage};
     use crate::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
+    use crate::core::dashboard::{list_dashboard, DashboardCatalog};
     use crate::core::diagrams::{
         create_diagram, list_diagrams, read_diagram, save_diagram, DiagramContent, DiagramEntry,
     };
@@ -36,7 +37,8 @@ mod desktop {
     use crate::core::tasks::{query_tasks, today_local, TaskQueryResult};
     use crate::core::types::{AppInfo, BookmarkList, NoteContent, NoteMeta, VaultInfo};
     use crate::core::vault::{
-        default_vault_path, display_path, list_attachments, list_folders, list_notes, validate_root,
+        create_folder, default_vault_path, display_path, list_attachments, list_folders,
+        list_notes, validate_root,
     };
     use crate::core::watch::VaultWatcher;
     use crate::core::{AppState, VaultSession};
@@ -320,6 +322,30 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn create_folder_cmd(
+        parent: String,
+        name: String,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<String, String> {
+        vault_operation(&state, None, move |root, _| {
+            create_folder(root, &parent, &name, &expected_root).map_err(str::to_owned)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn list_dashboard_cmd(
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<DashboardCatalog, String> {
+        vault_read(&state, Some(expected_root), |root| {
+            list_dashboard(root).map_err(str::to_owned)
+        })
+        .await
+    }
+
+    #[tauri::command]
     async fn move_note_cmd(
         request: MoveRequest,
         expected_root: String,
@@ -541,6 +567,8 @@ mod desktop {
                 create_note_cmd,
                 save_note_cmd,
                 list_folders_cmd,
+                create_folder_cmd,
+                list_dashboard_cmd,
                 move_note_cmd,
                 delete_note_cmd,
                 list_diagrams_cmd,

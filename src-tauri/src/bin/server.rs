@@ -4,7 +4,7 @@
 
 use axum::{
     extract::{
-        rejection::{JsonRejection, PathRejection},
+        rejection::{JsonRejection, PathRejection, QueryRejection},
         DefaultBodyLimit, Extension, Path, Query, Request, State,
     },
     http::{
@@ -18,6 +18,7 @@ use axum::{
 };
 use lgo_sidian_lib::core::attachments::{list_folder_images, read_attachment};
 use lgo_sidian_lib::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
+use lgo_sidian_lib::core::dashboard::{list_dashboard, DASHBOARD_UNAVAILABLE};
 use lgo_sidian_lib::core::diagrams::{
     create_diagram, list_diagrams, read_diagram, save_diagram, DiagramError, MAX_DIAGRAM_BYTES,
     MAX_DIAGRAM_PATH_BYTES,
@@ -37,7 +38,7 @@ use lgo_sidian_lib::core::tags::{
 use lgo_sidian_lib::core::tasks::{query_tasks, today_local};
 use lgo_sidian_lib::core::types::{AppInfo, BookmarkList, VaultInfo};
 use lgo_sidian_lib::core::vault::{
-    display_path, list_attachments, list_folders, list_notes, validate_root,
+    create_folder, display_path, list_attachments, list_folders, list_notes, validate_root,
 };
 use lgo_sidian_lib::core::watch::{EventPage, EventStream, VaultWatcher};
 use serde::Deserialize;
@@ -392,6 +393,75 @@ async fn get_folders(
         Ok(Ok(folders)) => Json(folders).into_response(),
         Ok(Err(e)) => api_error(e),
         Err(_) => api_error("vault_unavailable".into()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateFolderBody {
+    parent: String,
+    name: String,
+}
+
+fn folder_error(status: StatusCode, code: &str) -> Response {
+    (
+        status,
+        Json(serde_json::json!({ "error": code, "code": code })),
+    )
+        .into_response()
+}
+
+async fn post_folder(
+    State(st): State<Arc<ServerState>>,
+    query: Result<Query<ExpectedVault>, QueryRejection>,
+    body: Result<Json<CreateFolderBody>, JsonRejection>,
+) -> Response {
+    let response = match (query, body) {
+        (Err(_), _) => folder_error(StatusCode::BAD_REQUEST, "invalid_folder_request"),
+        (_, Err(error)) => {
+            let status = match error.status() {
+                status @ (StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNSUPPORTED_MEDIA_TYPE) => {
+                    status
+                }
+                _ => StatusCode::BAD_REQUEST,
+            };
+            folder_error(status, "invalid_folder_request")
+        }
+        (Ok(Query(query)), Ok(Json(body))) => {
+            match indexed_mutation(st, move |_, root| {
+                create_folder(root, &body.parent, &body.name, &query.expected_root)
+                    .map_err(str::to_owned)
+            })
+            .await
+            {
+                Ok(relative) => (StatusCode::CREATED, Json(relative)).into_response(),
+                Err(code) => {
+                    let (status, code) = match code.as_str() {
+                        code @ ("invalid_folder_request"
+                        | "invalid_folder_name"
+                        | "invalid_folder_parent") => (StatusCode::BAD_REQUEST, code),
+                        code @ "folder_parent_not_found" => (StatusCode::NOT_FOUND, code),
+                        code @ ("folder_exists" | "VAULT_CHANGED") => (StatusCode::CONFLICT, code),
+                        _ => (StatusCode::INTERNAL_SERVER_ERROR, "folder_unavailable"),
+                    };
+                    folder_error(status, code)
+                }
+            }
+        }
+    };
+    ([(header::CACHE_CONTROL, "no-store")], response).into_response()
+}
+
+async fn get_dashboard(
+    State(st): State<Arc<ServerState>>,
+    Query(query): Query<ExpectedVault>,
+) -> Response {
+    if let Err(error) = check_root(&st.root, &query.expected_root) {
+        return api_error(error);
+    }
+    match tokio::task::spawn_blocking(move || list_dashboard(&st.root)).await {
+        Ok(Ok(catalog)) => ([(header::CACHE_CONTROL, "no-store")], Json(catalog)).into_response(),
+        _ => preferences_error(StatusCode::INTERNAL_SERVER_ERROR, DASHBOARD_UNAVAILABLE),
     }
 }
 
@@ -831,6 +901,7 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/notes", get(get_notes).post(post_note))
         .route("/api/attachments", get(get_attachments))
         .route("/api/attachments/{*path}", get(get_attachment))
+        .route("/api/dashboard", get(get_dashboard))
         .route("/api/gallery", get(get_gallery))
         .route(
             "/api/notes/{*path}",
@@ -854,7 +925,7 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/tag-tree", get(get_tag_tree).put(put_tag_tree))
         .route("/api/links/backlinks", get(get_backlinks))
         .route("/api/vault/events", get(get_events))
-        .route("/api/vault/folders", get(get_folders))
+        .route("/api/vault/folders", get(get_folders).post(post_folder))
         .route("/api/vault/move-note", post(post_move_note))
         .route("/api/render", post(render))
         .route("/api/search", post(search))
@@ -1048,6 +1119,153 @@ mod tests {
         let mut state = test_state(parse_identities(Some(identity), None).unwrap());
         Arc::get_mut(&mut state).unwrap().root = root;
         (directory, build_app(state))
+    }
+
+    #[tokio::test]
+    async fn create_folder_http_contract_guards_auth_and_active_root() {
+        const IDENTITY: &str = "test-folder-http-identity";
+        const ROUTE: &str = "/api/vault/folders";
+        let (directory, app) = diagram_fixture(IDENTITY);
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let expected = urlencoding_component(&display_path(&root));
+        let uri = format!("{ROUTE}?expectedRoot={expected}");
+        let body = serde_json::json!({"parent": "", "name": "Projet été"});
+
+        for token in [None, Some("wrong-identity")] {
+            let response = send_json(app.clone(), Method::POST, &uri, token, body.clone()).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        for (uri, payload, status, code) in [
+            (
+                ROUTE,
+                body.clone(),
+                StatusCode::BAD_REQUEST,
+                "invalid_folder_request",
+            ),
+            (
+                "/api/vault/folders?expectedRoot=",
+                body.clone(),
+                StatusCode::BAD_REQUEST,
+                "invalid_folder_request",
+            ),
+            (
+                "/api/vault/folders?expectedRoot=old",
+                body.clone(),
+                StatusCode::CONFLICT,
+                "VAULT_CHANGED",
+            ),
+            (
+                &uri,
+                serde_json::json!({"name": "Missing parent field"}),
+                StatusCode::BAD_REQUEST,
+                "invalid_folder_request",
+            ),
+            (
+                &uri,
+                serde_json::json!({"parent": "", "name": "con.txt"}),
+                StatusCode::BAD_REQUEST,
+                "invalid_folder_name",
+            ),
+            (
+                &uri,
+                serde_json::json!({"parent": "../Private", "name": "Child"}),
+                StatusCode::BAD_REQUEST,
+                "invalid_folder_parent",
+            ),
+            (
+                &uri,
+                serde_json::json!({"parent": "Absent", "name": "Child"}),
+                StatusCode::NOT_FOUND,
+                "folder_parent_not_found",
+            ),
+        ] {
+            let response = send_json(app.clone(), Method::POST, uri, Some(IDENTITY), payload).await;
+            assert_eq!(response.status(), status, "{uri}");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                json_body(response).await,
+                serde_json::json!({"code": code, "error": code})
+            );
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+
+        let response = send_json(
+            app.clone(),
+            Method::POST,
+            &uri,
+            Some(IDENTITY),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(json_body(response).await, serde_json::json!("Projet été"));
+        let conflict = send_json(app.clone(), Method::POST, &uri, Some(IDENTITY), body).await;
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(conflict).await["code"], "folder_exists");
+        let listed = send(app, Method::GET, &uri, Some(IDENTITY)).await;
+        assert_eq!(
+            json_body(listed).await,
+            serde_json::json!(["", "Projet été"])
+        );
+        assert_eq!(fs::read_dir(root.join("Projet été")).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn dashboard_http_contract_guards_auth_and_active_root() {
+        const IDENTITY: &str = "test-dashboard-http-identity";
+        let (directory, app) = diagram_fixture(IDENTITY);
+        let root = fs::canonicalize(directory.path()).unwrap();
+        fs::create_dir(root.join("Empty")).unwrap();
+        fs::write(root.join("A.md"), "---\nrank: 3\ntags: [Topic]\n---\n[[A]]").unwrap();
+        fs::write(root.join("Data.csv"), b"x").unwrap();
+        let expected = urlencoding_component(&display_path(&root));
+        let uri = format!("/api/dashboard?expectedRoot={expected}");
+
+        for token in [None, Some("wrong-identity")] {
+            let response = send(app.clone(), Method::GET, &uri, token).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        let missing = send(app.clone(), Method::GET, "/api/dashboard", Some(IDENTITY)).await;
+        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+        let stale = send(
+            app.clone(),
+            Method::GET,
+            "/api/dashboard?expectedRoot=old",
+            Some(IDENTITY),
+        )
+        .await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert!(json_body(stale).await["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("VAULT_CHANGED:"));
+
+        let response = send(app, Method::GET, &uri, Some(IDENTITY)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let payload = json_body(response).await;
+        assert_eq!(payload["folders"], serde_json::json!(["", "Empty"]));
+        let files = payload["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        let note = &files[0];
+        assert_eq!(note.as_object().unwrap().len(), 10);
+        assert_eq!(note["relativePath"], "A.md");
+        assert_eq!(note["name"], "A.md");
+        assert!(note["modifiedAt"].is_string());
+        assert!(note.as_object().unwrap().contains_key("createdAt"));
+        assert!(note["createdAt"].is_string() || note["createdAt"].is_null());
+        assert!(note["sizeBytes"].is_u64());
+        assert_eq!(note["kind"], "note");
+        assert_eq!(note["tags"], serde_json::json!(["topic"]));
+        assert_eq!(
+            note["properties"],
+            serde_json::json!({"rank": 3, "tags": ["Topic"]})
+        );
+        assert_eq!(note["incoming"], 1);
+        assert_eq!(note["outgoing"], 1);
+        assert_eq!(files[1]["kind"], "other");
+        assert_eq!(files[1]["properties"], serde_json::json!({}));
     }
 
     #[tokio::test]

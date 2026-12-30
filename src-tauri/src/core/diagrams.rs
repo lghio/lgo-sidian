@@ -113,6 +113,10 @@ fn path_format(relative: &str) -> Result<Format, DiagramError> {
     }
 }
 
+pub(crate) fn is_diagram_path(relative: &str) -> bool {
+    path_format(relative).is_ok()
+}
+
 fn forbidden_entry(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -219,7 +223,7 @@ pub fn list_diagrams(root: &Path) -> Result<Vec<DiagramEntry>, DiagramError> {
                 .strip_prefix(&root)
                 .map_err(|_| DiagramError::Unavailable)?,
         );
-        if path_format(&relative_path).is_ok() {
+        if is_diagram_path(&relative_path) {
             diagrams.push(DiagramEntry { relative_path });
         }
     }

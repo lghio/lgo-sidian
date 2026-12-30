@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::types::NoteContent;
-use super::vault::{canonicalize_target, display_path, public_note_path};
+use super::vault::{display_path, public_folder_path, public_note_path};
 
 pub fn modified_at(path: &Path) -> Result<String, String> {
     let modified = fs::metadata(path)
@@ -64,13 +64,8 @@ pub fn resolve_note_path(root: &Path, relative_path: &str) -> Result<PathBuf, St
     Ok(dunce::simplified(&final_path).to_owned())
 }
 
-/// Stage a unique `.tmp.md` next to the note before replacing it atomically.
-fn atomic_write(
-    target: &Path,
-    content: &str,
-    check_revision: impl FnOnce() -> Result<(), String>,
-) -> Result<SystemTime, String> {
-    let parent = target.parent().ok_or("Dossier de note invalide.")?;
+/// Stage a unique `.tmp.md` next to the note before publishing it atomically.
+fn stage_note(parent: &Path, content: &str) -> Result<(tempfile::TempPath, SystemTime), String> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".lgo-note-").suffix(".tmp.md");
     #[cfg(unix)]
@@ -89,6 +84,16 @@ fn atomic_write(
     let modified = fs::metadata(&tmp)
         .and_then(|meta| meta.modified())
         .map_err(|e| format!("Date de modification temporaire indisponible : {e}"))?;
+    Ok((tmp, modified))
+}
+
+fn atomic_write(
+    target: &Path,
+    content: &str,
+    check_revision: impl FnOnce() -> Result<(), String>,
+) -> Result<SystemTime, String> {
+    let parent = target.parent().ok_or("Dossier de note invalide.")?;
+    let (tmp, modified) = stage_note(parent, content)?;
     check_revision()?;
     tmp.persist(target)
         .map_err(|e| format!("Remplacement atomique impossible : {}", e.error))?;
@@ -261,47 +266,45 @@ fn validate_title(title: &str) -> Result<String, String> {
     Ok(t.to_string())
 }
 
-fn relative_to_display(root: &Path, path: &Path) -> Result<String, String> {
-    let canonical_root = canonicalize_target(root)?;
-    let canonical_path = canonicalize_target(path)?;
-    let relative = canonical_path
-        .strip_prefix(&canonical_root)
-        .map_err(|_| "Chemin de note en dehors du vault.".to_string())?;
-    Ok(display_path(relative))
-}
-
 pub fn create_note(root: &Path, folder: Option<&str>, title: &str) -> Result<NoteContent, String> {
     let title = validate_title(title)?;
-    let dir = match folder {
-        Some(f) if !f.trim().is_empty() => {
-            if f.starts_with('/')
-                || f.starts_with('\\')
-                || f.contains(':')
-                || f.split(['/', '\\']).any(|p| p == "..")
-            {
-                return Err("Dossier de destination invalide.".into());
+    let root = fs::canonicalize(root).map_err(|e| format!("Vault inaccessible : {e}"))?;
+    let folder = folder
+        .filter(|part| !part.trim().is_empty())
+        .unwrap_or_default();
+    let dir = public_folder_path(&root, folder).map_err(String::from)?;
+    let relative_dir = dir
+        .strip_prefix(&root)
+        .map_err(|_| "Dossier de destination invalide.")?;
+    let body = format!("# {title}\n\n");
+    let (mut tmp, modified) = stage_note(&dir, &body)?;
+    for i in 1..=100 {
+        let name = if i == 1 {
+            format!("{title}.md")
+        } else {
+            format!("{title} ({i}).md")
+        };
+        let target = dir.join(&name);
+        match tmp.persist_noclobber(&target) {
+            Ok(()) => {
+                return Ok(note_content(
+                    display_path(&relative_dir.join(name)),
+                    body,
+                    modified,
+                ));
             }
-            let candidate = root.join(f.replace('/', std::path::MAIN_SEPARATOR_STR));
-            let canon = dunce::canonicalize(&candidate)
-                .map_err(|e| format!("Dossier introuvable : {}", e))?;
-            if !canon.starts_with(dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
-            {
-                return Err("Dossier en dehors du vault.".into());
+            Err(error) => {
+                if error.error.kind() != std::io::ErrorKind::AlreadyExists {
+                    // Windows can report access denied for an occupied directory.
+                    if fs::symlink_metadata(&target).is_err() {
+                        return Err(format!("Création atomique impossible : {}", error.error));
+                    }
+                }
+                tmp = error.path;
             }
-            canon
         }
-        _ => dunce::canonicalize(root).map_err(|e| format!("Vault inaccessible : {}", e))?,
-    };
-    let mut target = dir.join(format!("{}.md", title));
-    for i in 2..=100 {
-        if !target.exists() {
-            break;
-        }
-        target = dir.join(format!("{} ({}).md", title, i));
     }
-    let rel = relative_to_display(root, &target)?;
-    let body = format!("# {}\n\n", title);
-    save_note(root, &rel, &body, None)
+    Err("Tous les noms disponibles sont déjà utilisés. Aucun fichier n’a été remplacé.".into())
 }
 
 pub fn delete_note(root: &Path, relative_path: &str) -> Result<(), String> {
@@ -315,6 +318,49 @@ pub fn delete_note(root: &Path, relative_path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_in_existing_folder_never_clobbers_even_after_suffix_exhaustion() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Empty");
+        fs::create_dir(&folder).unwrap();
+        for i in 1..=100 {
+            let name = if i == 1 {
+                "Name.md".into()
+            } else {
+                format!("Name ({i}).md")
+            };
+            fs::write(folder.join(name), format!("original {i}")).unwrap();
+        }
+        assert!(create_note(root.path(), Some("Empty"), "Name").is_err());
+        assert_eq!(
+            fs::read_to_string(folder.join("Name (100).md")).unwrap(),
+            "original 100"
+        );
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 100);
+        assert!(create_note(root.path(), Some("Missing"), "Name").is_err());
+        assert_eq!(
+            create_note(root.path(), Some(""), "Name")
+                .unwrap()
+                .relative_path,
+            "Name.md"
+        );
+    }
+
+    #[test]
+    fn concurrent_note_creation_publishes_two_distinct_files() {
+        let root = tempfile::tempdir().unwrap();
+        let mut paths = std::thread::scope(|scope| {
+            let first = scope.spawn(|| create_note(root.path(), None, "Note").unwrap());
+            let second = scope.spawn(|| create_note(root.path(), None, "Note").unwrap());
+            [
+                first.join().unwrap().relative_path,
+                second.join().unwrap().relative_path,
+            ]
+        });
+        paths.sort();
+        assert_eq!(paths, ["Note (2).md", "Note.md"]);
+    }
 
     fn temp_root(tag: &str) -> PathBuf {
         let root =

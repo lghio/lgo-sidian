@@ -232,7 +232,7 @@ fn mask_non_text(body: &str) -> String {
     String::from_utf8_lossy(&masked).into_owned()
 }
 
-fn body_tags(body: &str, out: &mut BTreeSet<String>) {
+pub(crate) fn body_tags(body: &str, out: &mut BTreeSet<String>) {
     if !body.contains('#') {
         return;
     }

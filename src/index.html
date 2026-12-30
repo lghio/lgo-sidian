@@ -61,6 +61,9 @@
               </button>
             </div>
           </div>
+          <div class="dashboard-launch">
+            <button id="dashboardBtn" type="button" class="btn" aria-pressed="false" aria-controls="dashboard-panel" data-i18n="dashboardNavigator">Dashboard Navigator</button>
+          </div>
           <p id="markdownNoteCount" class="markdown-note-count" hidden></p>
           <ul id="noteList" class="note-list"></ul>
           <div class="sidebar-foot">
@@ -94,7 +97,9 @@
             </div>
           </section>
 
-          <section id="editorView" class="editor-view" hidden>
+          <div id="fileTabs" class="file-tabs" role="tablist" aria-label="Onglets de fichiers" data-i18n-aria-label="fileTabs" hidden></div>
+          <section id="dashboard-panel" hidden></section>
+          <section id="editorView" class="editor-view" role="tabpanel" hidden>
             <div class="note-bar">
               <span id="noteTitle" class="note-title"></span>
               <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
@@ -106,6 +111,7 @@
               <span class="format-sep" aria-hidden="true"></span>
               <button type="button" data-format="bold" title="Gras (Ctrl+B)"><strong>B</strong></button>
               <button type="button" data-format="italic" title="Italique (Ctrl+I)"><em>I</em></button>
+              <button id="externalLinkBtn" type="button" aria-haspopup="dialog" data-i18n="externalLink">Lien externe</button>
               <button type="button" data-format="strike" title="Barré (Ctrl+Maj+X)"><s>S</s></button>
               <button type="button" data-format="code" title="Code (Ctrl+`)">&lt;/&gt;</button>
               <span class="format-sep" aria-hidden="true"></span>
@@ -146,7 +152,7 @@
               <ul id="backlinksList"></ul>
             </details>
           </section>
-          <section id="attachmentView" class="attachment-view" aria-labelledby="attachmentTitle" hidden>
+          <section id="attachmentView" class="attachment-view" role="tabpanel" aria-labelledby="attachmentTitle" hidden>
             <div class="note-bar">
               <h2 id="attachmentTitle" class="note-title" tabindex="-1"></h2>
               <button id="attachmentCloseBtn" class="btn btn-icon" type="button" aria-label="Fermer l’aperçu" data-i18n-aria-label="attachmentClose">×</button>
@@ -240,14 +246,49 @@
       <button id="diagramDiscard" class="btn btn-danger" type="button" data-i18n="diagramDiscard" hidden>Fermer sans enregistrer</button>
     </dialog>
 
-    <dialog id="newNoteDialog" class="dialog">
+    <dialog id="newNoteDialog" class="dialog" aria-labelledby="newNoteTitle">
       <form method="dialog" id="newNoteForm">
-        <h2 data-i18n="newNoteTitle">Nouvelle note</h2>
+        <h2 id="newNoteTitle" data-i18n="newNoteTitle">Nouvelle note</h2>
         <label for="newNoteTitleInput" data-i18n="noteTitleLabel">Titre</label>
         <input id="newNoteTitleInput" type="text" maxlength="120" required autocomplete="off" />
+        <label for="newNoteFolder" data-i18n="newNoteFolder">Dossier de destination</label>
+        <select id="newNoteFolder" aria-describedby="newNoteFolderStatus"></select>
+        <p id="newNoteFolderStatus" class="hint" role="status"></p>
         <div class="dialog-actions">
-          <button class="btn" value="cancel" data-i18n="cancel">Annuler</button>
-          <button class="btn btn-primary" value="create" data-i18n="create">Créer</button>
+          <button id="newNoteCancel" class="btn" type="button" data-i18n="cancel">Annuler</button>
+          <button id="newNoteCreate" class="btn btn-primary" type="submit" data-i18n="create">Créer</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="fileContextMenu" class="file-context-menu" role="menu" aria-label="Actions" data-i18n-aria-label="fileActions" hidden>
+      <button class="btn" type="button" role="menuitem" tabindex="-1"></button>
+    </div>
+    <dialog id="newFolderDialog" class="dialog" aria-labelledby="newFolderTitle" aria-describedby="newFolderParent">
+      <form method="dialog" id="newFolderForm">
+        <h2 id="newFolderTitle" data-i18n="newFolderTitle">Créer un sous-dossier</h2>
+        <p id="newFolderParent" class="hint"></p>
+        <label for="newFolderName" data-i18n="newFolderName">Nom du dossier</label>
+        <input id="newFolderName" type="text" required maxlength="255" autocomplete="off" />
+        <p id="newFolderStatus" class="hint" role="status"></p>
+        <div class="dialog-actions">
+          <button id="newFolderCancel" class="btn" type="button" data-i18n="cancel">Annuler</button>
+          <button id="newFolderCreate" class="btn btn-primary" type="submit" data-i18n="create">Créer</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="externalLinkDialog" class="dialog" aria-labelledby="externalLinkTitle">
+      <form method="dialog" id="externalLinkForm" novalidate>
+        <h2 id="externalLinkTitle" data-i18n="externalLink">Lien externe</h2>
+        <label for="externalLinkUrl" data-i18n="externalLinkUrl">URL (HTTP ou HTTPS)</label>
+        <input id="externalLinkUrl" type="url" required maxlength="4096" autocomplete="off" aria-describedby="externalLinkStatus" />
+        <label for="externalLinkLabel" data-i18n="externalLinkLabel">Libellé (facultatif)</label>
+        <input id="externalLinkLabel" type="text" autocomplete="off" />
+        <p id="externalLinkStatus" class="hint" role="status"></p>
+        <div class="dialog-actions">
+          <button id="externalLinkCancel" class="btn" type="button" data-i18n="cancel">Annuler</button>
+          <button class="btn btn-primary" type="submit" data-i18n="externalLinkInsert">Insérer</button>
         </div>
       </form>
     </dialog>
@@ -339,6 +380,13 @@
           <span data-i18n="showSidecarFiles">Afficher les fichiers sidecar</span>
         </label>
         <p id="showSidecarHint" class="hint" data-i18n="showSidecarFilesHint"></p>
+        <fieldset class="spellcheck-settings" aria-describedby="spellcheckHint">
+          <legend data-i18n="spellcheckTitle">Correction orthographique</legend>
+          <p id="spellcheckHint" class="hint" data-i18n="spellcheckHint">Dictionnaires hors ligne. Décochez les deux pour désactiver la correction.</p>
+          <label class="settings-check"><input type="checkbox" data-spellcheck-language="fr" /><span data-i18n="spellcheckFrench">Français</span></label>
+          <label class="settings-check"><input type="checkbox" data-spellcheck-language="en" /><span data-i18n="spellcheckEnglish">Anglais</span></label>
+          <p id="spellcheckStatus" class="hint" role="status"></p>
+        </fieldset>
       </section>
       <section id="settingsPanelModules" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabModules" data-settings-panel="modules" hidden>
         <p class="hint" data-i18n="settingsModulesHint">Ces choix s’appliquent à cette application et ne modifient pas les notes.</p>

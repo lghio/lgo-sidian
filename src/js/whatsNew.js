@@ -5,6 +5,34 @@
 
 export const WHATS_NEW = [
   {
+    version: '0.7.5',
+    date: '2026-12-30',
+    items: [
+      { fr: 'Ctrl/Cmd+clic ou « Ouvrir dans un nouvel onglet » garde plusieurs fichiers ouverts.', en: 'Ctrl/Cmd-click or “Open in new tab” keeps several files open.' },
+      { fr: 'Dashboard Navigator : statistiques, récents, favoris, tris et filtres sur les fichiers du vault.', en: 'Dashboard Navigator: vault file statistics, recents, bookmarks, sorting and filters.' },
+      { fr: 'Les notes Markdown Excalidraw affichent le dessin en Lecture, Split et Live Preview hors du bloc actif.', en: 'Excalidraw Markdown notes show the drawing in Reading, Split and Live Preview outside the active block.' },
+      { fr: 'Choisissez le dossier d’une nouvelle note. Annuler ferme le dialogue sans créer de fichier.', en: 'Choose the folder for a new note. Cancel closes the dialog without creating a file.' },
+      { fr: 'Créez un sous-dossier depuis les actions d’un dossier. Le bouton ⋮ fonctionne aussi au toucher.', en: 'Create a subfolder from folder actions. The ⋮ button also works with touch.' },
+      { fr: 'Insérez un lien Markdown HTTP(S) depuis « Lien externe » dans la barre de formatage.', en: 'Insert an HTTP(S) Markdown link with “External link” in the formatting toolbar.' },
+      { fr: 'Les dictionnaires français et anglais fonctionnent ensemble et hors ligne. Choisissez-les dans Paramètres.', en: 'The French and English dictionaries work together offline. Choose them in Settings.' },
+      { fr: 'La vue Tags s’affiche sans attendre les suggestions. ⋮ → Retirer de la vue ne modifie aucune note.', en: 'The Tags view appears without waiting for suggestions. ⋮ → Remove from view does not change any notes.' },
+    ],
+  },
+  {
+    version: '0.7.1',
+    date: '2026-12-30',
+    items: [
+      {
+        fr: 'À l’ouverture d’un fichier, ses dossiers se déplient et l’explorateur défile jusqu’au fichier sélectionné.',
+        en: 'When you open a file, the explorer expands its folders and scrolls to the selected file.',
+      },
+      {
+        fr: 'Les tableaux restent visibles en aperçu en direct si une ligne contient trop de cellules.',
+        en: 'Tables remain visible in Live Preview when a row contains too many cells.',
+      },
+    ],
+  },
+  {
     version: '0.7.0',
     date: '2026-12-30',
     items: [

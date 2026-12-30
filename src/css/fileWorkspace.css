@@ -1,0 +1,41 @@
+.dashboard-launch { padding: 4px 8px; }
+.dashboard-launch button { width: 100%; overflow-wrap: anywhere; }
+.dashboard-launch button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#dashboard-panel { flex: 1; min-height: 0; overflow: auto; }
+.file-tabs {
+  display: flex; flex: none; overflow-x: auto; min-width: 0; padding: 3px 4px 0; gap: 3px;
+  background: var(--bg-alt); border-bottom: 1px solid var(--border);
+}
+.file-tab { display: flex; align-items: stretch; min-width: 0; max-width: min(230px, 85%); flex-shrink: 0; }
+.file-tab > button {
+  background: transparent; color: var(--text); border: 0; min-height: 33px; cursor: pointer;
+}
+.file-tab > button:hover { background: var(--bg-sidebar); }
+.file-tab > [role="tab"] {
+  padding: 5px 8px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.file-tab.active { border-bottom: 2px solid var(--accent); background: var(--bg-sidebar); }
+.file-tab-close { flex: none; width: 30px; font-size: 17px; }
+.file-folder-row { position: relative; }
+.has-file-context > .tree-folder { padding-right: 35px; }
+.has-file-context > .note-item { padding-right: 64px; }
+.has-file-context > .note-bookmark { right: 33px; }
+.file-context-trigger {
+  position: absolute; top: 0; right: 0; display: grid; place-items: center;
+  min-width: 30px; min-height: 30px; color: var(--text); font-size: 19px;
+  padding: 0; border: 0; border-radius: var(--radius); background: var(--bg-sidebar); cursor: pointer;
+}
+.file-context-trigger:hover, .file-context-trigger[aria-expanded="true"] { background: var(--bg-alt); color: var(--accent); }
+.file-context-menu {
+  position: fixed; z-index: 20; max-width: calc(100vw - 8px); padding: 4px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: 0 4px 16px #0003;
+}
+.file-context-menu button { text-align: left; min-height: 36px; white-space: normal; }
+.spellcheck-settings { margin-top: 12px; border: 1px solid var(--border); }
+#newNoteFolder { width: 100%; }
+@media (pointer: coarse) {
+  .file-context-trigger { min-width: 36px; min-height: 36px; }
+  .has-file-context > .tree-folder, .has-file-context > .note-item { min-height: 38px; }
+  .has-file-context > .note-bookmark { right: 38px; }
+}
