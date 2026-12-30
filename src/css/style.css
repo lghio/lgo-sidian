@@ -333,8 +333,10 @@ pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: 
   .vault-name { display: none; }
 }
 @media (max-width: 700px) {
-  .sidebar { width: 150px !important; }
-  .sidebar-splitter { display: none; }
+  /* Largeur pilotée par sidebar.js (style inline) ; 150 px = défaut avant init JS.
+     Splitter visible et déplaçable au toucher. */
+  .sidebar { width: 150px; }
+  .sidebar-splitter::after { background: var(--text-muted); }
   body[data-mode="split"] .pane { flex: 1 1 50%; }
 }
 

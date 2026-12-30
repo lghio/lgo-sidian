@@ -5,6 +5,16 @@
 
 export const WHATS_NEW = [
   {
+    version: '0.6.6',
+    date: '2026-12-30',
+    items: [
+      {
+        fr: 'Sur mobile, faites glisser le séparateur pour régler la largeur de la barre latérale sans modifier votre réglage sur ordinateur.',
+        en: 'On mobile, drag the divider to resize the sidebar without changing your desktop setting.',
+      },
+    ],
+  },
+  {
     version: '0.6.5',
     date: '2026-12-30',
     items: [

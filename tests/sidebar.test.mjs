@@ -9,11 +9,59 @@ import {
   SIDEBAR_SPLITTER_WIDTH,
   MOBILE_SIDEBAR_WIDTH,
   SIDEBAR_STORAGE_KEY,
+  MOBILE_MIN_SIDEBAR_WIDTH,
+  MOBILE_MIN_MAIN_WIDTH,
+  MOBILE_SIDEBAR_STORAGE_KEY,
   validateSidebarWidth,
   sidebarMaximumWidth,
   clampSidebarWidth,
+  validateMobileSidebarWidth,
+  mobileSidebarMaximumWidth,
+  clampMobileSidebarWidth,
   renderMarkdownNoteCount,
 } from '../src/js/sidebar.js';
+
+test('mobile sidebar uses its own bounds and a separate cache key', () => {
+  assert.equal(MOBILE_MIN_SIDEBAR_WIDTH, 100);
+  assert.equal(MOBILE_MIN_MAIN_WIDTH, 120);
+  assert.equal(MOBILE_SIDEBAR_STORAGE_KEY, 'sidebarWidthMobile');
+  assert.notEqual(MOBILE_SIDEBAR_STORAGE_KEY, SIDEBAR_STORAGE_KEY);
+});
+
+test('validateMobileSidebarWidth accepts only integers within mobile bounds', () => {
+  assert.equal(validateMobileSidebarWidth(100), 100);
+  assert.equal(validateMobileSidebarWidth(150), 150);
+  assert.equal(validateMobileSidebarWidth(' 220 '), 220);
+  assert.equal(validateMobileSidebarWidth(480), 480);
+  for (const invalid of [99, 481, 150.5, NaN, Infinity, -150, null, undefined, true, '', 'abc', '150.0', [], {}]) {
+    assert.equal(validateMobileSidebarWidth(invalid), null, String(invalid));
+  }
+});
+
+test('mobile maximum keeps a usable range on phone viewports', () => {
+  // 390 px (iPhone portrait) : 390 - 120 - 16 = 254, alors que le max desktop s'effondre à 160.
+  assert.equal(sidebarMaximumWidth(390), 160);
+  assert.equal(mobileSidebarMaximumWidth(390), 254);
+  assert.equal(mobileSidebarMaximumWidth(360), 224);
+  assert.equal(mobileSidebarMaximumWidth(700), 480);
+  assert.equal(mobileSidebarMaximumWidth(200), 100);
+  assert.equal(mobileSidebarMaximumWidth(NaN), 480);
+  assert.equal(mobileSidebarMaximumWidth(0), 480);
+  assert.equal(mobileSidebarMaximumWidth(Number.POSITIVE_INFINITY), 480);
+});
+
+test('clampMobileSidebarWidth clamps to mobile bounds and defaults to 150', () => {
+  assert.equal(clampMobileSidebarWidth(50), 100);
+  assert.equal(clampMobileSidebarWidth(120), 120);
+  assert.equal(clampMobileSidebarWidth(900), 480);
+  assert.equal(clampMobileSidebarWidth('200'), 200);
+  assert.equal(clampMobileSidebarWidth(300, 390), 254);
+  assert.equal(clampMobileSidebarWidth(50, 390), 100);
+  assert.equal(clampMobileSidebarWidth(300, 200), 100);
+  for (const invalid of [null, undefined, '', 'abc', NaN, Infinity, {}, []]) {
+    assert.equal(clampMobileSidebarWidth(invalid), MOBILE_SIDEBAR_WIDTH, String(invalid));
+  }
+});
 
 test('sidebar constants and dedicated cache key are shared', () => {
   assert.equal(DEFAULT_SIDEBAR_WIDTH, 260);
