@@ -41,8 +41,22 @@ function unquote(value) {
   return match ? match[2] : value;
 }
 
+// Modèles Templater laissés tels quels dans une note : seul `tp.file.folder(...)`
+// est résolu, relativement à la note qui contient le bloc.
+const TEMPLATER_FOLDER = /<%[-_]?\s*tp\.file\.folder\(\s*(true|false)?\s*\)\s*[-_]?%>/g;
+
+/** Remplace `<% tp.file.folder(true) %>` (chemin) et `<% tp.file.folder() %>` (nom). */
+export function resolveTemplaterPath(value, notePath) {
+  if (notePath === undefined || notePath === null) return value;
+  const parts = normalizeGalleryPath(notePath).split('/');
+  parts.pop();
+  const folder = parts.join('/');
+  return String(value).replace(TEMPLATER_FOLDER, (_, absolute) =>
+    (absolute === 'true' ? folder : parts[parts.length - 1] ?? ''));
+}
+
 /** Lit les lignes `clé: valeur` d'un bloc ; valeurs invalides → défaut. */
-export function parseGallerySettings(src) {
+export function parseGallerySettings(src, { notePath } = {}) {
   const settings = { ...GALLERY_DEFAULTS };
   for (const line of String(src ?? '').split(/\r?\n/)) {
     const match = /^\s*([A-Za-z]+)\s*:(.*)$/.exec(line);
@@ -50,7 +64,8 @@ export function parseGallerySettings(src) {
     const key = match[1].toLowerCase();
     const value = unquote(match[2].trim());
     if (key === 'path') {
-      settings.path = value ? normalizeGalleryPath(value) : undefined;
+      const resolved = resolveTemplaterPath(value, notePath);
+      settings.path = resolved ? normalizeGalleryPath(resolved) : undefined;
     } else if (key in ENUMS) {
       const choice = value.toLowerCase();
       if (ENUMS[key].includes(choice)) settings[key] = choice;
@@ -216,14 +231,14 @@ export function createGalleryHydrator({ listImages, readImage, isCurrent: defaul
     }
   }
 
-  async function hydrateBlock(container, source, isCurrent = defaultIsCurrent) {
+  async function hydrateBlock(container, source, isCurrent = defaultIsCurrent, notePath) {
     sweep();
     releaseGallery(container);
     live.add(container);
     if (container.isConnected) container.__galleryAttached = true;
     const token = container.__galleryToken;
     const valid = () => container.__galleryToken === token && container.isConnected;
-    const settings = parseGallerySettings(source);
+    const settings = parseGallerySettings(source, { notePath });
     const doc = container.ownerDocument || document;
     if (settings.path === undefined) {
       renderMessage(container, 'galleryMissingPath', doc);
@@ -267,7 +282,7 @@ export function createGalleryHydrator({ listImages, readImage, isCurrent: defaul
     }
   }
 
-  function hydrate(rootEl, isCurrent = defaultIsCurrent) {
+  function hydrate(rootEl, isCurrent = defaultIsCurrent, notePath) {
     sweep();
     if (!rootEl) return;
     for (const code of rootEl.querySelectorAll('pre > code.language-img-gallery')) {
@@ -275,7 +290,7 @@ export function createGalleryHydrator({ listImages, readImage, isCurrent: defaul
       const container = (rootEl.ownerDocument || document).createElement('div');
       container.className = 'img-gallery-block';
       pre.replaceWith(container);
-      void hydrateBlock(container, code.textContent || '', isCurrent);
+      void hydrateBlock(container, code.textContent || '', isCurrent, notePath);
     }
   }
 

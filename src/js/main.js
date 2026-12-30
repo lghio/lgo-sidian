@@ -550,7 +550,8 @@ function newEmbedContext() {
     openLink: openWikiLink,
   };
   context.hydrateDiagrams = createEmbedPreviewHydrator(rootPath, context.isCurrent);
-  context.hydrateGallery = (el, source) => galleries.hydrateBlock(el, source, context.isCurrent);
+  context.hydrateGallery = (el, source) =>
+    galleries.hydrateBlock(el, source, context.isCurrent, current.relativePath);
   context.releaseGallery = (el) => galleries.release(el);
   return context;
 }
@@ -580,7 +581,7 @@ function schedulePreview() {
       $('preview').innerHTML = html; // HTML sûr provenant uniquement du renderer Rust.
       translateEmbedErrors($('preview'));
       tasksController?.hydrate($('preview'));
-      galleries.hydrate($('preview'), isCurrent);
+      galleries.hydrate($('preview'), isCurrent, relativePath);
       createEmbedPreviewHydrator(rootPath, isCurrent)($('preview'));
       pane.scrollTop = scrollTop;
       pane.scrollLeft = scrollLeft;

@@ -2453,7 +2453,7 @@ dependencies = [
 
 [[package]]
 name = "lgo-sidian"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "axum",
  "chrono",

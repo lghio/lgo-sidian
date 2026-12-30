@@ -19,6 +19,14 @@ test('gallery settings follow the plugin defaults', () => {
   assert.equal(parseGallerySettings('type: vertical').path, undefined);
 });
 
+test('gallery settings resolve Templater folder tokens against the note path', () => {
+  const src = 'path: <% tp.file.folder(true) %>/2_images';
+  assert.equal(parseGallerySettings(src, { notePath: 'PM/Projet/_images.md' }).path, 'PM/Projet/2_images');
+  assert.equal(parseGallerySettings(src, { notePath: 'root.md' }).path, '2_images');
+  assert.equal(parseGallerySettings('path: <%- tp.file.folder() -%>', { notePath: 'PM/Projet/n.md' }).path, 'Projet');
+  assert.equal(parseGallerySettings(src).path, '<% tp.file.folder(true) %>/2_images');
+});
+
 test('gallery settings parse every key, normalize the path and clamp numbers', () => {
   const settings = parseGallerySettings([
     'path: \\Photos\\Été 2026\\ ',

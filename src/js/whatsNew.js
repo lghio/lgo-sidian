@@ -5,6 +5,16 @@
 
 export const WHATS_NEW = [
   {
+    version: '0.6.5',
+    date: '2026-12-30',
+    items: [
+      {
+        fr: 'Les galeries comprennent « <% tp.file.folder(true) %> » de Templater : le chemin part du dossier de la note.',
+        en: 'Galleries understand Templater “<% tp.file.folder(true) %>”: the path starts from the note’s folder.',
+      },
+    ],
+  },
+  {
     version: '0.6.4',
     date: '2026-12-30',
     items: [
