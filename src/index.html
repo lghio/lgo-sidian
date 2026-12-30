@@ -34,6 +34,8 @@
             <option value="fr">FR</option>
             <option value="en">EN</option>
           </select>
+          <button id="settingsBtn" class="btn btn-icon settings-btn" type="button" title="Paramètres" aria-label="Paramètres"
+            data-i18n-title="settings" data-i18n-aria-label="settings">⚙</button>
         </div>
       </header>
 
@@ -276,6 +278,45 @@
         <button id="moveCloseBtn" class="btn" type="button" data-i18n="cancel">Annuler</button>
         <button id="moveSubmitBtn" class="btn btn-primary" type="button" data-i18n="moveConfirm">Déplacer</button>
       </div>
+    </dialog>
+
+    <dialog id="settingsDialog" class="dialog settings-dialog" aria-labelledby="settingsTitle">
+      <div class="search-dialog-head">
+        <h2 id="settingsTitle" data-i18n="settings">Paramètres</h2>
+        <button id="settingsCloseBtn" class="btn btn-icon" type="button" data-i18n-aria-label="settingsClose" aria-label="Fermer les paramètres">×</button>
+      </div>
+      <div class="settings-tabs" role="tablist" aria-labelledby="settingsTitle">
+        <button id="settingsTabGeneral" class="settings-tab" type="button" role="tab" data-settings-tab="general" aria-controls="settingsPanelGeneral" data-i18n="settingsGeneral">Général</button>
+        <button id="settingsTabWhatsNew" class="settings-tab" type="button" role="tab" data-settings-tab="whats-new" aria-controls="settingsPanelWhatsNew" data-i18n="settingsWhatsNew">Nouveautés</button>
+        <button id="settingsTabAbout" class="settings-tab" type="button" role="tab" data-settings-tab="about" aria-controls="settingsPanelAbout" data-i18n="settingsAbout">À propos</button>
+      </div>
+      <section id="settingsPanelGeneral" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabGeneral" data-settings-panel="general">
+        <label class="settings-check">
+          <input id="showSidecarToggle" type="checkbox" aria-describedby="showSidecarHint" />
+          <span data-i18n="showSidecarFiles">Afficher les fichiers sidecar</span>
+        </label>
+        <p id="showSidecarHint" class="hint" data-i18n="showSidecarFilesHint"></p>
+      </section>
+      <section id="settingsPanelWhatsNew" class="settings-panel whats-new" role="tabpanel" aria-labelledby="settingsTabWhatsNew" data-settings-panel="whats-new" hidden></section>
+      <section id="settingsPanelAbout" class="settings-panel about-panel" role="tabpanel" aria-labelledby="settingsTabAbout" data-settings-panel="about" hidden>
+        <h3>LGO Sidian</h3>
+        <p data-i18n="aboutDescription"></p>
+        <dl class="about-facts">
+          <dt data-i18n="aboutVersion">Version</dt><dd id="aboutVersion"></dd>
+          <dt data-i18n="aboutBuildDate">Date de build</dt><dd id="aboutBuildDate"></dd>
+          <dt id="aboutRuntimeLabel" data-i18n="aboutRuntimeVersion" hidden>Version du serveur</dt><dd id="aboutRuntimeVersion" hidden></dd>
+        </dl>
+        <a id="aboutRepoLink" href="https://github.com/lghio/lgo-sidian" target="_blank" rel="noopener noreferrer" data-i18n="aboutRepository">Code source sur GitHub</a>
+      </section>
+    </dialog>
+
+    <dialog id="galleryLightbox" class="gallery-lightbox" aria-labelledby="galleryLightboxTitle">
+      <div class="gallery-lightbox-head">
+        <span id="galleryLightboxTitle" class="gallery-lightbox-title"></span>
+        <button id="galleryLightboxOpen" class="btn" type="button" data-i18n="galleryOpenFile">Ouvrir le fichier</button>
+        <button id="galleryLightboxClose" class="btn btn-icon" type="button" data-i18n-aria-label="galleryClose" aria-label="Fermer l’image">×</button>
+      </div>
+      <img id="galleryLightboxImage" alt="" />
     </dialog>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

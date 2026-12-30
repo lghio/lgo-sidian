@@ -418,3 +418,27 @@ test('tag tree uses GET /api/tags, GET+PUT /api/tag-tree and guarded Tauri comma
     ['save_tag_tree_cmd', { tree: config, expectedRoot: root }],
   ]);
 });
+
+test('gallery listing uses GET /api/gallery and the scoped Tauri command', async (t) => {
+  const root = 'C:/Vault FR & EN';
+  const images = [{ relativePath: 'Images FR/a.png', name: 'a.png' }];
+  const fetchCalls = [];
+  runtime(t, {}, async (path, options) => {
+    fetchCalls.push({ path, options });
+    return { ok: true, status: 200, json: async () => images };
+  });
+  const web = await import('../src/js/transport.js?gallery-web');
+  web.setWebToken('test-token');
+  assert.deepEqual(await web.listGalleryImages('Images FR', root), images);
+  assert.deepEqual(await web.listGalleryImages('', ''), images);
+  assert.deepEqual(fetchCalls.map(({ path, options }) => [path, options.method, options.cache, options.headers.Authorization]), [
+    [`/api/gallery?${new URLSearchParams({ folder: 'Images FR', expectedRoot: root })}`, 'GET', 'no-store', 'Bearer test-token'],
+    ['/api/gallery?folder=', 'GET', 'no-store', 'Bearer test-token'],
+  ]);
+
+  const invokes = [];
+  window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => { invokes.push([cmd, args]); return images; } };
+  const desktop = await import('../src/js/transport.js?gallery-tauri');
+  assert.deepEqual(await desktop.listGalleryImages('Images FR', root), images);
+  assert.deepEqual(invokes, [['list_gallery_images_cmd', { folder: 'Images FR', expectedRoot: root }]]);
+});

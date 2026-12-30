@@ -8,7 +8,7 @@ import {
   setMenuState, subscribeMenuActions, quitApp,
   listFolders, moveNote,
   listTags, getTagTree, saveTagTree,
-  listAttachments, readAttachment,
+  listAttachments, readAttachment, listGalleryImages,
 } from './transport.js';
 import { createTagTreeView } from './tagTreeView.js';
 import {
@@ -17,7 +17,10 @@ import {
 import { getLanguage, setLanguage, t } from './i18n.js';
 import { MODES, modeLabelKey, normalizeMode, nextMode } from './modes.js';
 import { createEditor } from './editor.js';
-import { applyAppVersion, decodeWikiTarget, formatDate, formatDateTime, parseStoredStringArray, showToast } from './utils.js';
+import {
+  applyAppVersion, decodeWikiTarget, filterSidecarNotes, formatDate, formatDateTime,
+  parseStoredStringArray, showToast, SHOW_SIDECAR_KEY,
+} from './utils.js';
 import { initSidebar, renderMarkdownNoteCount, SIDEBAR_STORAGE_KEY } from './sidebar.js';
 import { initSearch } from './search.js';
 import { initTasks } from './tasks.js';
@@ -28,7 +31,7 @@ import { initBacklinks } from './backlinks.js';
 import { initQuickSwitcher } from './quickSwitcher.js';
 import { commandForEvent } from './shortcuts.js';
 import { batchVaultEvents, reconcileWatchedNote } from './vaultWatcher.js';
-import { createMenuStateSync, quitSafely } from './nativeMenu.js';
+import { createMenuStateSync, nativeActionCommand, quitSafely } from './nativeMenu.js';
 import { memoizeEmbedRenderer, translateEmbedErrors } from './embeds.js';
 import { errorKey, initDiagrams } from './diagrams/dialog.js';
 import { initInlineDiagram } from './diagrams/inlineDiagram.js';
@@ -41,6 +44,8 @@ import {
 import { decodeDiagramLink } from './diagrams/paths.js';
 import { initMovePicker, moveNoteSafely } from './moveNote.js';
 import { attachmentMime, initAttachmentViewer, matchesAttachment } from './attachments.js';
+import { createGalleryHydrator, initGalleryLightbox } from './gallery.js';
+import { initSettings } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
 const drawingButtons = document.querySelectorAll('.format-bar button[data-create-diagram]');
@@ -65,9 +70,23 @@ const state = {
     ? localStorage.getItem('sidebarView')
     : 'files',
   bookmarks: [],
+  showSidecar: localStorage.getItem(SHOW_SIDECAR_KEY) === 'true',
 };
 
+// Notes proposées dans les listes (arbre, récents, favoris, compteur, Ctrl+P, `[[`) :
+// les notes sidecar d'Obsidian sont masquées par défaut, jamais modifiées sur disque.
+const listedNotes = () => filterSidecarNotes(state.notes, state.showSidecar);
+
 const RECENT_LIMIT = 20;
+
+// Galeries `img-gallery` (aperçu et Live Preview) : un seul hydrateur pour borner
+// les lectures concurrentes et révoquer les URL blob des galeries remplacées.
+let galleryLightbox;
+const galleries = createGalleryHydrator({
+  listImages: (folder) => listGalleryImages(folder, state.rootPath),
+  readImage: (path) => readAttachment(path, state.rootPath),
+  onOpen: (image, blob) => { if (!isLocked()) galleryLightbox?.open(image, blob); },
+});
 
 let syncingScroll = false;
 let searchController = null;
@@ -78,6 +97,7 @@ let diagrams = null;
 let inlineDiagram;
 let creatingDrawing = false;
 let switcher = null;
+let settings;
 let backlinks = null;
 let watcher = null;
 let embedContext;
@@ -132,7 +152,7 @@ function jumpPreviewToSource(el) {
 }
 
 const editor = createEditor($('cmHost'), {
-  getNotes: () => state.notes,
+  getNotes: () => listedNotes(),
   diagramContext: {
     open: (path, position) => void inlineDiagram?.open(path, position),
     update: () => inlineDiagram?.update(),
@@ -345,10 +365,11 @@ async function loadBookmarksForVault() {
 }
 
 function renderNoteList() {
-  renderMarkdownNoteCount($('markdownNoteCount'), state);
+  const notes = listedNotes();
+  renderMarkdownNoteCount($('markdownNoteCount'), { ...state, notes });
   const q = state.filter.trim().toLowerCase();
   const filterActive = Boolean(q);
-  const visible = state.notes.filter((n) => !filterActive || n.relativePath.toLowerCase().includes(q));
+  const visible = notes.filter((n) => !filterActive || n.relativePath.toLowerCase().includes(q));
   if (state.view === 'recent') renderRecentList(visible);
   else if (state.view === 'bookmarks') renderBookmarkList(visible);
   else if (state.view === 'tags') tagTreeView.render($('noteList'), state.filter);
@@ -489,6 +510,7 @@ function clearCurrent(status = 'noNote') {
   embedContext = undefined;
   editor.setValue('');
   $('preview').replaceChildren();
+  galleries.sweep();
   $('noteTitle').textContent = '';
   setStatus(status, status === 'noNote' ? '' : 'error');
   updateInputLock();
@@ -528,6 +550,8 @@ function newEmbedContext() {
     openLink: openWikiLink,
   };
   context.hydrateDiagrams = createEmbedPreviewHydrator(rootPath, context.isCurrent);
+  context.hydrateGallery = (el, source) => galleries.hydrateBlock(el, source, context.isCurrent);
+  context.releaseGallery = (el) => galleries.release(el);
   return context;
 }
 
@@ -556,6 +580,7 @@ function schedulePreview() {
       $('preview').innerHTML = html; // HTML sûr provenant uniquement du renderer Rust.
       translateEmbedErrors($('preview'));
       tasksController?.hydrate($('preview'));
+      galleries.hydrate($('preview'), isCurrent);
       createEmbedPreviewHydrator(rootPath, isCurrent)($('preview'));
       pane.scrollTop = scrollTop;
       pane.scrollLeft = scrollLeft;
@@ -1037,9 +1062,9 @@ function showNewNoteDialog() {
   $('newNoteTitleInput').focus();
 }
 
-function showPreferences() {
-  // The existing language selector is the only toolbar preference control.
-  $('languageSelect').focus();
+function showPreferences(tab = 'general') {
+  if (isLocked() || hasModal()) return;
+  settings?.open(tab);
 }
 
 const actions = [
@@ -1048,15 +1073,15 @@ const actions = [
   { id: 'new-note', labelKey: 'newNote', run: showNewNoteDialog, available: () => Boolean(state.rootPath) },
   { id: 'diagrams', labelKey: 'diagrams', run: () => diagrams?.open(), available: () => Boolean(state.rootPath) },
   { id: 'open-vault', labelKey: IS_TAURI ? 'openVault' : 'connectServer', run: openVaultDialog },
-  { id: 'preferences', labelKey: 'languagePreferences', run: showPreferences },
+  { id: 'settings', labelKey: 'settings', run: () => showPreferences('general') },
+  { id: 'whats-new', labelKey: 'settingsWhatsNew', run: () => showPreferences('whats-new') },
+  { id: 'about', labelKey: 'settingsAbout', run: () => showPreferences('about') },
   { id: 'search', labelKey: 'searchTitle', run: () => searchController?.open() },
   { id: 'view-files', labelKey: 'viewFilesTooltip', run: () => applySidebarView('files') },
   { id: 'view-recent', labelKey: 'viewRecentTooltip', run: () => applySidebarView('recent') },
   { id: 'view-bookmarks', labelKey: 'viewBookmarksTooltip', run: () => applySidebarView('bookmarks') },
   { id: 'view-tags', labelKey: 'viewTagsTooltip', run: () => applySidebarView('tags') },
 ];
-
-const nativeActions = new Set(['new-note', 'open-vault', 'preferences', ...MODES.map((mode) => `mode-${mode}`)]);
 
 function runAction(id) {
   if (isLocked() || hasModal()) return;
@@ -1066,7 +1091,8 @@ function runAction(id) {
 
 function onNativeAction(action) {
   if (action !== 'quit') {
-    if (nativeActions.has(action)) runAction(action);
+    const command = nativeActionCommand(action, MODES);
+    if (command) runAction(command);
     return;
   }
   if (inlineDiagram?.redirectToSession()) return;
@@ -1111,6 +1137,41 @@ async function init() {
     updateInputLock();
     $('noteFilter').focus();
   });
+  galleryLightbox = initGalleryLightbox({
+    dialog: $('galleryLightbox'), title: $('galleryLightboxTitle'), image: $('galleryLightboxImage'),
+    openButton: $('galleryLightboxOpen'), closeButton: $('galleryLightboxClose'),
+    onOpenFile: (path) => void openAttachment(path),
+  });
+  settings = initSettings({
+    dialog: $('settingsDialog'),
+    closeButton: $('settingsCloseBtn'),
+    tabs: [...document.querySelectorAll('#settingsDialog [data-settings-tab]')],
+    panels: [...document.querySelectorAll('#settingsDialog [data-settings-panel]')],
+    sidecarToggle: $('showSidecarToggle'),
+    whatsNew: $('settingsPanelWhatsNew'),
+    about: {
+      version: $('aboutVersion'), buildDate: $('aboutBuildDate'),
+      runtimeLabel: $('aboutRuntimeLabel'), runtimeVersion: $('aboutRuntimeVersion'), link: $('aboutRepoLink'),
+    },
+    isSidecarShown: () => state.showSidecar,
+    onSidecarChange: (show) => {
+      state.showSidecar = show;
+      try { localStorage.setItem(SHOW_SIDECAR_KEY, String(show)); } catch { /* préférence locale best-effort */ }
+      renderNoteList();
+    },
+    getRuntimeInfo: getAppInfo,
+    // Sur desktop, le lien passe par le navigateur système (plugin opener) ;
+    // sur le web, le lien <a target="_blank" rel="noopener noreferrer"> suffit.
+    openExternal: IS_TAURI ? async (url) => {
+      try {
+        const { openUrl } = await import('@tauri-apps/plugin-opener');
+        await openUrl(url);
+      } catch {
+        showToast(t('aboutLinkFailed'));
+      }
+    } : undefined,
+  });
+  $('settingsBtn').addEventListener('click', () => showPreferences('general'));
   searchController = initSearch({
     searchNotes: searchCurrentVault,
     reindexVault: reindexCurrentVault,
@@ -1144,7 +1205,7 @@ async function init() {
   switcher = initQuickSwitcher({
     dialog: $('switcherDialog'), input: $('switcherInput'), list: $('switcherList'), status: $('switcherStatus'),
     closeButton: $('switcherCloseBtn'),
-    getNotes: () => isLocked() ? [] : state.notes,
+    getNotes: () => isLocked() ? [] : listedNotes(),
     getCommands: () => isLocked() ? [] : actions.filter((action) => !action.available || action.available()),
     onChoose: (item) => item.path ? selectNote(item.path) : runAction(item.command),
   });
@@ -1242,7 +1303,8 @@ async function init() {
   });
   $('languageSelect').addEventListener('change', (e) => {
     setLanguage(e.target.value);
-    renderMarkdownNoteCount($('markdownNoteCount'), state);
+    renderMarkdownNoteCount($('markdownNoteCount'), { ...state, notes: listedNotes() });
+    settings?.refresh();
     searchController?.refreshStatus();
     tasksController?.refresh();
     updaterController?.refreshLanguage();

@@ -88,6 +88,14 @@ export function listAttachments(expectedRoot) {
     : request('GET', '/api/attachments', undefined, { cache: 'no-store' });
 }
 
+/** Images directement contenues dans `folder` (`""` = racine) pour les blocs `img-gallery`. */
+export function listGalleryImages(folder, expectedRoot) {
+  if (IS_TAURI) return invoke('list_gallery_images_cmd', { folder, expectedRoot });
+  const query = new URLSearchParams({ folder });
+  if (expectedRoot) query.set('expectedRoot', expectedRoot);
+  return request('GET', `/api/gallery?${query}`, undefined, { cache: 'no-store' });
+}
+
 export async function readAttachment(relativePath, expectedRoot, signal) {
   const type = attachmentMime(relativePath);
   if (!type) throw new Error('invalid_attachment');

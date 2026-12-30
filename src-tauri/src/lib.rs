@@ -15,7 +15,7 @@ mod desktop {
 
     use tauri::{AppHandle, Emitter, Manager, State};
 
-    use crate::core::attachments::read_attachment;
+    use crate::core::attachments::{list_folder_images, read_attachment, GalleryImage};
     use crate::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
     use crate::core::diagrams::{
         create_diagram, list_diagrams, read_diagram, save_diagram, DiagramContent, DiagramEntry,
@@ -194,6 +194,18 @@ mod desktop {
             read_attachment(root, &relative_path)
                 .map(|(_, bytes)| tauri::ipc::Response::new(bytes))
                 .map_err(str::to_owned)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn list_gallery_images_cmd(
+        folder: String,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<Vec<GalleryImage>, String> {
+        vault_read(&state, Some(expected_root), move |root| {
+            list_folder_images(root, &folder).map_err(str::to_owned)
         })
         .await
     }
@@ -524,6 +536,7 @@ mod desktop {
                 list_notes_cmd,
                 list_attachments_cmd,
                 read_attachment_cmd,
+                list_gallery_images_cmd,
                 read_note_cmd,
                 create_note_cmd,
                 save_note_cmd,

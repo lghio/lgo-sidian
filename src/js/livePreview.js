@@ -142,6 +142,33 @@ class CodeBlockWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
+class GalleryWidget extends WidgetType {
+  constructor(lines, context) {
+    super();
+    this.source = lines.join('\n');
+    this.context = context;
+  }
+  eq(other) {
+    return other.source === this.source && other.context === this.context;
+  }
+  toDOM(view) {
+    const el = view.dom.ownerDocument.createElement('div');
+    el.className = 'lp-gallery img-gallery-block';
+    // Les images chargées changent la hauteur du bloc : CodeMirror doit remesurer.
+    el.addEventListener('load', () => view.requestMeasure(), true);
+    void this.context.hydrateGallery(el, this.source);
+    return el;
+  }
+  destroy(dom) {
+    this.context.releaseGallery?.(dom);
+  }
+  ignoreEvent() { return true; }
+}
+
+export function isGalleryFence(lang) {
+  return lang.split(/\s+/)[0].toLowerCase() === 'img-gallery';
+}
+
 class FrontmatterWidget extends WidgetType {
   constructor(fields) {
     super();
@@ -414,7 +441,9 @@ function blockRanges(state) {
       if (!lines.slice(i, end + 1).some((l) => active.has(l.number))) {
         const inner = lines.slice(i + 1, j).map((l) => l.text);
         ranges.push(Decoration.replace({
-          widget: new CodeBlockWidget(inner, lang),
+          widget: context?.hydrateGallery && isGalleryFence(lang)
+            ? new GalleryWidget(inner, context)
+            : new CodeBlockWidget(inner, lang),
         }).range(line.from, lines[end].to));
       }
       i = end + 1;

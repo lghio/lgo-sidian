@@ -1,5 +1,16 @@
 import { ensureNoteSaved } from './utils.js';
 
+/**
+ * Commande de l'application déclenchée par une action du menu natif (hors « quit »).
+ * « Préférences » ouvre le dialogue Paramètres ; les actions inconnues sont ignorées.
+ */
+export function nativeActionCommand(action, modes = []) {
+  if (action === 'preferences') return 'settings';
+  if (action === 'new-note' || action === 'open-vault') return action;
+  if (typeof action === 'string' && action.startsWith('mode-') && modes.includes(action.slice(5))) return action;
+  return null;
+}
+
 /** Serialize IPC so a slow mode update cannot overwrite the latest checkmarks. */
 export function createMenuStateSync(send) {
   let pending;

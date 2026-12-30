@@ -141,6 +141,7 @@ Commandes enregistrées par `invoke_handler` (`src-tauri/src/lib.rs`) :
 | Read a note | `read_note_cmd` | `relativePath: String, expectedRoot: Option<String>` | `NoteContent { relativePath, content, modifiedAt, revision }` |
 | Lister les pièces jointes | `list_attachments_cmd` | `expectedRoot: String` | `[{ relativePath, name, modifiedAt, sizeBytes }]` ; `name` inclut l’extension |
 | Lire une pièce jointe | `read_attachment_cmd` | `relativePath: String, expectedRoot: String` | Octets bruts, non JSON |
+| Lister les images d'une galerie | `list_gallery_images_cmd` | `folder: String` (`""` = racine), `expectedRoot: String` | `[{ relativePath, name, modifiedAt, createdAt, sizeBytes }]` : enfants directs png/jpg/jpeg/gif/webp/bmp, sans liens ni dossiers cachés, 1000 max ; erreurs `invalid_gallery_folder`, `gallery_folder_not_found` |
 | Create a note | `create_note_cmd` | `folder: Option<String>, title: String, expectedRoot: Option<String>` | `NoteContent` (suffixe ` (2)`… en cas de collision) |
 | Save a note (atomic) | `save_note_cmd` | `relativePath, content, expectedModifiedAt?, expectedRevision?, expectedRoot?` | `NoteContent` (`CONFLICT:` si modifiée ailleurs) |
 | Dossiers physiques | `list_folders_cmd` | `expectedRoot: String` | `string[]`, chemins relatifs (`""` = racine) |
@@ -171,7 +172,7 @@ Commandes enregistrées par `invoke_handler` (`src-tauri/src/lib.rs`) :
 | :--- | :--- | :--- |
 | `server://log` | `{ level: "INFO" \| "ERROR" \| "PROGRESS" \| "SUCCESS", msg: String }` | Émis par `src-tauri/src/logger.rs` |
 | `vault://event` | `{ kind: "create" \| "update" \| "delete", path, rootPath }` | `.md` du vault, caches réconciliés avant émission |
-| `menu://action` | Chaîne : `new-note`, `open-vault`, `mode-edit`, `mode-live`, `mode-split`, `mode-view`, `preferences`, `quit` | Windows, action à exécuter dans l'UI |
+| `menu://action` | Chaîne : `new-note`, `open-vault`, `mode-edit`, `mode-live`, `mode-split`, `mode-view`, `preferences` (ouvre le dialogue Paramètres), `quit` | Windows, action à exécuter dans l'UI |
 
 ### 4.3 HTTP API (serveur `axum`)
 
@@ -186,6 +187,7 @@ Toutes les routes sauf `GET /api/health` (publique) passent par le middleware `a
 | `GET /api/notes/{*path}` | `NoteContent` |
 | `GET /api/attachments` | Métadonnées relatives des pièces jointes prises en charge |
 | `GET /api/attachments/{*path}` | Octets bruts, type MIME validé, `Content-Disposition: attachment`, `no-store` ; `400` type/chemin invalide, `404` fichier absent, `413` limite dépassée |
+| `GET /api/gallery?folder=…&expectedRoot=…` | Images directes d'un dossier (contrat de `list_gallery_images_cmd`) ; `expectedRoot` facultatif ; `400 invalid_gallery_folder`, `404 gallery_folder_not_found`, `409 VAULT_CHANGED` |
 | `PUT /api/notes/{*path}` | `{ content, expectedModifiedAt?, expectedRevision?, expectedRoot? }` → `NoteContent` |
 | `DELETE /api/notes/{*path}` | `204` (Corbeille) |
 | `GET /api/vault/folders?expectedRoot=…` | `string[]`, chemins relatifs (`""` = racine) |

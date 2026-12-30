@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMenuStateSync, quitSafely } from '../src/js/nativeMenu.js';
+import { createMenuStateSync, nativeActionCommand, quitSafely } from '../src/js/nativeMenu.js';
 
 test('native menu synchronization serializes writes and skips redundant intermediate states', async () => {
   const calls = [];
@@ -48,4 +48,15 @@ test('quit remains locked through save and quit IPC, and dirty/failed saves bloc
     });
     assert.deepEqual(calls, [true, 'save', expected, false]);
   }
+});
+
+test('native menu actions map to app commands; Preferences opens the settings dialog', () => {
+  const modes = ['edit', 'live', 'split', 'view'];
+  assert.equal(nativeActionCommand('preferences', modes), 'settings');
+  assert.equal(nativeActionCommand('new-note', modes), 'new-note');
+  assert.equal(nativeActionCommand('open-vault', modes), 'open-vault');
+  assert.equal(nativeActionCommand('mode-live', modes), 'mode-live');
+  assert.equal(nativeActionCommand('mode-bogus', modes), null);
+  assert.equal(nativeActionCommand('quit', modes), null);
+  assert.equal(nativeActionCommand('delete-vault', modes), null);
 });

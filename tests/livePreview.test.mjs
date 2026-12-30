@@ -232,3 +232,44 @@ test('external edits preserve selection positions outside the changed span', () 
   assert.equal(next.doc.toString(), after);
   assert.equal(next.selection.main.head, after.indexOf('Third') + 2);
 });
+
+test('img-gallery fences become gallery widgets outside the cursor, code blocks otherwise', () => {
+  const doc = ['# Photos', '', '```img-gallery', 'path: 2_images', 'type: vertical', '```', '', '```js', 'x()', '```', 'end'].join('\n');
+  const hydrated = [];
+  const released = [];
+  const context = {
+    hydrateGallery: (el, source) => hydrated.push([el, source]),
+    releaseGallery: (el) => released.push(el),
+  };
+  const widgetsOf = (state) => {
+    const found = [];
+    state.field(livePreviewBlockField).between(0, state.doc.length, (from, to, deco) => {
+      found.push([deco.widget.constructor.name, state.doc.sliceString(from, to).split('\n')[0]]);
+    });
+    return found;
+  };
+  const withContext = EditorState.create({
+    doc, selection: { anchor: doc.length },
+    extensions: [markdown(), liveEmbedContext.of(context), livePreviewBlockField],
+  });
+  assert.deepEqual(widgetsOf(withContext), [['GalleryWidget', '```img-gallery'], ['CodeBlockWidget', '```js']]);
+
+  const inside = withContext.update({ selection: { anchor: doc.indexOf('path:') } }).state;
+  assert.deepEqual(widgetsOf(inside), [['CodeBlockWidget', '```js']], 'source shown under the cursor');
+
+  const withoutContext = EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [markdown(), livePreviewBlockField] });
+  assert.deepEqual(widgetsOf(withoutContext), [['CodeBlockWidget', '```img-gallery'], ['CodeBlockWidget', '```js']]);
+
+  withContext.field(livePreviewBlockField).between(0, doc.length, (_, __, deco) => {
+    if (deco.widget.constructor.name !== 'GalleryWidget') return;
+    const listeners = [];
+    const node = { addEventListener: (...args) => listeners.push(args) };
+    const dom = deco.widget.toDOM({ dom: { ownerDocument: { createElement: () => node } }, requestMeasure() {} });
+    assert.equal(dom, node);
+    assert.equal(node.className, 'lp-gallery img-gallery-block');
+    assert.equal(listeners[0][0], 'load');
+    deco.widget.destroy(dom);
+  });
+  assert.deepEqual(hydrated.map(([, source]) => source), ['path: 2_images\ntype: vertical']);
+  assert.equal(released.length, 1);
+});

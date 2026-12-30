@@ -25,6 +25,7 @@ Liste les fichiers du projet (hors `.git/`, `node_modules/`, `src-tauri/target/`
 - Ajoute une ligne en tête du tableau avec la date d'aujourd'hui (`YYYY-MM-DD`) et un résumé concis des modifications effectuées pendant cette session (format Conventional Commits : `feat(...)`, `fix(...)`, `test(...)`, `docs(...)`, `chore(...)`)
 - Garde toutes les entrées précédentes intactes
 - Conserve dans `CONTEXT.md` le renvoi vers `CHANGELOG.md` pour l'historique détaillé
+- **Notes utilisateur (`src/js/whatsNew.js`)** : chaque fonctionnalité visible par l'utilisateur ajoute UNE ligne courte et fonctionnelle (non technique) `{ fr, en }` dans l'entrée `version: 'unreleased'` (créer l'entrée en tête du tableau si absente). À la publication d'une version, renommer `unreleased` en numéro de version et ajouter la `date` (`YYYY-MM-DD`) ; `tests/whatsNew.test.mjs` vérifie que la version de `package.json` y figure.
 
 ## Étape 4 — Mettre à jour "Key implementation decisions", "API & IPC Mapping" et "Current capabilities"
 

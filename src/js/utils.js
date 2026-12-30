@@ -24,6 +24,19 @@ export function formatDateTime(rfc3339) {
   return `${date} ${time}`;
 }
 
+/** Notes « Attachment Sidecar » d'Obsidian (`image.png.sidecar.md`), masquées par défaut. */
+export function isSidecarPath(path) {
+  return typeof path === 'string' && path.toLowerCase().endsWith('.sidecar.md');
+}
+
+export const SHOW_SIDECAR_KEY = 'showSidecarFiles';
+
+/** Retire les notes sidecar d'une liste de notes `{ relativePath }`, sauf si `show` est vrai. */
+export function filterSidecarNotes(notes, show = false) {
+  if (show || !Array.isArray(notes)) return notes;
+  return notes.filter((note) => !isSidecarPath(note?.relativePath));
+}
+
 export function decodeWikiTarget(href) {
   if (!href.startsWith('vault-note:')) return null;
   try {

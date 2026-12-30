@@ -107,7 +107,9 @@ lgo-sidian/
 │   ├── quickSwitcher.test.mjs         # Ctrl/Cmd+P, fuzzy notes et commandes, affichage des raccourcis
 │   ├── shortcuts.test.mjs             # Libellés par plateforme, touches physiques Ctrl+1..4, AltGr, alias recherche
 │   ├── tagTree.test.mjs               # Helpers purs de l'arbre de tags : réordonner, indenter, supprimer, filtrer
-│   ├── nativeMenu.test.mjs            # État du menu natif et sauvegarde avant de quitter
+│   ├── nativeMenu.test.mjs            # État du menu natif, Préférences → Paramètres et sauvegarde avant de quitter
+│   ├── gallery.test.mjs               # Blocs img-gallery : paramètres, tri, hydratation, URL blob révoquées
+│   ├── whatsNew.test.mjs              # Notes de version FR/EN bien formées, version package.json présente
 │   └── api.test.mjs                   # TNR HTTP authentifiée et isolée, CRUD et limites de diagrammes inclus
 ├── src/                               # Frontend Vite partagé (desktop + web)
 │   ├── index.html / css/style.css     # Shell, 4 modes, split bar, panneau de recherche, dialogues et tokens
@@ -129,6 +131,8 @@ lgo-sidian/
 │       ├── shortcuts.js               # Source unique des raccourcis : correspondance clavier et libellés par plateforme
 │       ├── tagTree.js / tagTreeView.js  # Helpers purs de l'arbre de tags + vue Tags de la sidebar
 │       ├── tasks.js                   # Hydratation des blocs `tasks`, rendu DOM sûr, groupes et navigation note/ligne
+│       ├── gallery.js                 # Blocs `img-gallery` (aperçu + Live Preview) et visionneuse
+│       ├── settings.js / whatsNew.js  # Dialogue Paramètres (Général, Nouveautés, À propos) et notes de version FR/EN
 │       ├── backlinks.js / embeds.js / vaultWatcher.js / quickSwitcher.js / nativeMenu.js  # Panneau backlinks, embeds, réconciliation UI, palette, menu
 │       ├── diagrams/                  # Dialogues, chemins, aperçus, éditeurs et exports
 │       │   ├── dialog.js / paths.js / previews.js / engines.js
@@ -202,7 +206,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - **Changement de fichier sans perte** : `selectFileSafely` sauvegarde avant de quitter la note et recommence si elle a été modifiée pendant la lecture d’une autre note. Il revérifie `selectToken` et `dirty` avant d’appliquer la sélection dans le même tour JS. `vaultTreeOpen` utilise un parsing JSON avec repli sûr.
 - **Garde de déplacement** : le dialogue réserve la note, bloque les transitions et suspend la réconciliation locale. Un enregistrement en vol est attendu ; après la sauvegarde, une note dirty, manquante ou devenue obsolète bloque le déplacement. Si le déplacement lui-même est refusé, une sauvegarde préalable réussie reste acquise. L'éditeur n'est pas recréé ; ses positions et son historique sont conservés sans relire un autre fichier.
 - **Opérations de vault invalidées** : `vaultEpoch`, `rootPath` et `selectToken` invalident les opérations UI en vol. `switch_vault` remplace la session (racine, index, watcher) d'un seul bloc ; `with_root` conserve la racine pendant la lecture et vérifie `expectedRoot` s'il est fourni. Le watcher d'une session retirée ne peut pas modifier la suivante. Une transition annulée restaure l'ancien vault avant de reprendre l'autosave.
-- **Menu natif Windows** : langue et mode reflètent l'UI via `set_menu_state_cmd`. Préférences place le focus sur le sélecteur de langue existant. Quitter émet une demande ; l'UI verrouille l'édition et n'invoque `quit_app_cmd` que si la note est propre après sauvegarde.
+- **Menu natif Windows** : langue et mode reflètent l'UI via `set_menu_state_cmd`. Préférences ouvre le dialogue Paramètres (le sélecteur de langue reste dans la barre supérieure). Quitter émet une demande ; l'UI verrouille l'édition et n'invoque `quit_app_cmd` que si la note est propre après sauvegarde.
 - **Releases vérifiées** : `v0.1.0` (run `51917392217`, SHA-256 setup `f587cd879408cf6e1563810854d3cd6a6756119341a2404c5424593e70a31aa1` ; tag réécrit sur `1a380e3` après nettoyage d'historique), `v0.2.0` (run `51927995381` — ⚠️ installeur défectueux, mauvais binaire), `v0.2.1` (run `51933925750` `success` 6m52s, setup 4.6 Mo, `.sig` + `latest.json` publiés), `v0.2.3` (run `51961955493` `success`, setup + `.sig` + `latest.json` vérifiés via l'API GitHub). `v0.2.4` : échec CI du run initial `52123360383` (TNR sensible à la précision ms du filesystem, fix `fix(test)`), tag recentré sur `e9369b2`, run `52124093212` `success`, release publiée avec setup + `.sig` + `latest.json`. Pour toute nouvelle release : vérifier que le setup embarqué est bien l'app desktop (taille NSIS compressée ~4-5 Mo, et présence de `lgo-sidian.exe` ~18 Mo dans le dossier d'installation, pas seulement `lgo-sidian-server.exe` ~6-7 Mo).
 
 ### Règles CodeMirror 6 & performance frontend (établies cette session)
@@ -240,7 +244,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - Versions synchronisées dans `package.json`, `src-tauri/tauri.conf.json` et `src-tauri/Cargo.toml`, ainsi que dans `package-lock.json` et `src-tauri/Cargo.lock`.
 - Porte TNR (`npm test` = `npm run test:tnr`) : `npm run build` + `npm run test:js` + `cargo test --manifest-path src-tauri/Cargo.toml --lib`, complétée par les tests du binaire serveur. `tests/api.test.mjs` refuse les mutations sans origine loopback, token jetable et racine temporaire canonique correspondant au serveur ; voir [DOCKER-LOCAL.md](./DOCKER-LOCAL.md#tnr-http-sur-fixture-isolée). Le workflow `.github/workflows/release.yml` exécute build et tests JS/Rust avant le build/publish Windows x64 signé. **Précision filesystem** : ne jamais comparer des `modifiedAt` séparés par une seule opération disque — le filesystem de GitHub Actions n'est pas à la milliseconde près (le test `create_save_read_and_conflict` a cassé le premier run v0.2.4 ; fix `e9369b2` : boucle bornée à 2 s garantissant une empreinte distincte avant l'assertion de conflit).
 - **Verrou de publication** : après la TNR, demander si l'utilisateur veut pousser et choisir patch/mineure/majeure. Aucun commit/push/bump/tag/release sans approbation explicite ; une seconde confirmation est requise pour le tag et les artefacts. Le TNR PASS ne vaut pas autorisation.
-- `CHANGELOG.md` reste le journal technique développeur ; les notes utilisateur bilingues (`src/js/whatsNew.js`) seront ajoutées avec le menu/à-propos.
+- `CHANGELOG.md` reste le journal technique développeur. **Notes utilisateur** : toute fonctionnalité visible par l'utilisateur ajoute UNE ligne courte et fonctionnelle FR/EN (`{ fr, en }`) dans l'entrée `version: 'unreleased'` de `src/js/whatsNew.js` (affichée « Prochaine version » dans Paramètres → Nouveautés) ; à la publication, `unreleased` est renommée en numéro de version + `date` (`YYYY-MM-DD`). `tests/whatsNew.test.mjs` exige que la version de `package.json` y figure.
 - Après chaque session de modifications importantes, lancer le skill `update-context` pour synchroniser `CONTEXT.md` et `CHANGELOG.md`.
 
 ## API & IPC Mapping Reference
@@ -254,7 +258,7 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | Choose / open vault folder | `@tauri-apps/plugin-dialog` `open({ directory: true })` → `open_vault({ path })` → `VaultInfo` |
 | Vault tree | `list_notes_cmd` → `Vec<NoteMeta>` |
 | Read a note | `read_note_cmd({ relativePath })` → `NoteContent` |
-| Pièces jointes | `list_attachments_cmd({ expectedRoot })` → `[{ relativePath, name, modifiedAt, sizeBytes }]` ; `read_attachment_cmd({ relativePath, expectedRoot })` → octets bruts |
+| Pièces jointes | `list_attachments_cmd({ expectedRoot })` → `[{ relativePath, name, modifiedAt, sizeBytes }]` ; `read_attachment_cmd({ relativePath, expectedRoot })` → octets bruts ; `list_gallery_images_cmd({ folder, expectedRoot })` → `[{ relativePath, name, modifiedAt, createdAt, sizeBytes }]` (images directes du dossier, non récursif, 1000 max) |
 | Create a note | `create_note_cmd({ folder, title })` → `NoteContent` |
 | Save a note (atomic + conflit) | `save_note_cmd({ relativePath, content, expectedModifiedAt?, expectedRevision?, expectedRoot? })` → `NoteContent` avec `revision` |
 | Dossiers physiques | `list_folders_cmd({ expectedRoot })` → `string[]` (`""` = racine) |
@@ -289,6 +293,7 @@ Les commandes Tauri dépendant du vault acceptent `expectedRoot` (obligatoire po
 | `GET /api/notes/{*path}` | `read_note_cmd` | `NoteContent` |
 | `GET /api/attachments` | `list_attachments_cmd` | Métadonnées des PDF et images pris en charge ; ne change pas `GET /api/notes` |
 | `GET /api/attachments/{*path}` | `read_attachment_cmd` | Octets binaires, MIME validé, `no-store`, `attachment` ; `400` invalide, `404` absent, `413` trop grand |
+| `GET /api/gallery?folder=…&expectedRoot=…` | `list_gallery_images_cmd` | Images directes (png, jpg, jpeg, gif, webp, bmp) d'un dossier public, `""` = racine ; `400 invalid_gallery_folder`, `404 gallery_folder_not_found`, `409 VAULT_CHANGED` si `expectedRoot` diffère |
 | `POST /api/notes` | `create_note_cmd` | `{ title, folder? }` → 201 |
 | `PUT /api/notes/{*path}` | `save_note_cmd` | `{ content, expectedModifiedAt?, expectedRevision?, expectedRoot? }`, 409 en cas de conflit |
 | `DELETE /api/notes/{*path}` | `delete_note_cmd` | 204, suppression vers la Corbeille |
@@ -377,6 +382,7 @@ node --test tests/api.test.mjs
 - ✅ Toolbar 3 vues + Bookmarks : icônes SVG avec tooltips i18n FR/EN dans la sidebar, favori au survol des notes, persistance `<vault>/.lgo-sidian/bookmarks.json` partagée desktop/HTTP (`GET /api/bookmarks`, `POST /api/bookmarks/toggle`), cleanup à la suppression ; 6 tests Rust + 4 tests JS + 2 tests HTTP validés sur fixture isolée (73/73 JS, 33/33 Rust lib, 6/6 serveur)
 - ✅ Badge de version dans la barre supérieure : `applyAppVersion` (`utils.js`) affiche `vX.Y.Z` à partir de `getAppInfo()` (Tauri `get_app_info` / `GET /api/info`), `textContent` uniquement, échec non bloquant (badge masqué sans serveur ni token côté web) ; puces et numéros de liste stylisés en Live Preview (widgets `lp-bullet`/`lp-list-num`, régression testée)
 - ✅ Requêtes de tâches ` ```tasks ` compatibles Obsidian Tasks (lecture seule V1) : portage Rust ciblé `core/tasks/` avec cache dérivé invalidé au changement de vault et mis à jour au CRUD, filtres/tri/groupement/limites/explain fidèles à la sémantique Tasks (registre par défaut, urgence, ordres par défaut, `group by path` sans `.md`, dates invalides d'abord), booléens `AND`/`OR`/`NOT`/`XOR`, erreurs avec ligne ; frontend `tasks.js` (DOM `textContent` uniquement, clic → note/ligne, états i18n FR/EN, total « X sur Y ») ; TNR 93 Rust lib + 7/7 serveur + 85 JS (dont 13 dédiés tasks/transport) + TNR HTTP étendue ; attribution MIT dans `THIRD_PARTY_NOTICES.md`
+- 🚧 Non publié (prochaine version) : notes Obsidian `*.sidecar.md` masquées des listes (explorateur, Récents, favoris, compteur, `Ctrl+P`, autocomplétion `[[`) avec option « Afficher les fichiers sidecar » (`localStorage.showSidecarFiles`, défaut désactivé ; recherche plein texte, résolution des liens, backlinks, tags et tâches inchangés) ; blocs ` ```img-gallery ` (plugin lucaorio/obsidian-image-gallery : `path`, `type`, `gutter`, `radius`, `sortby`, `sort`, `height`, `columns`, `mobile` via media query 700 px ; TIFF non pris en charge) en aperçu et Live Preview hors curseur, visionneuse `<dialog>` ; dialogue Paramètres (Général / Nouveautés / À propos, version et date de build injectées par Vite `define`).
 
 ## Next steps
 
@@ -384,6 +390,6 @@ node --test tests/api.test.mjs
 2. Valider dans le navigateur et WebView2 : recherche `Ctrl/Cmd+Maj+F` (alias `Ctrl/Cmd+K`), pertinence/surlignage, ouverture des notes, split bar tactile, persistance après rechargement et changement de token.
 3. Tester l'UI depuis Android (`http://192.168.1.14:3038` en Wi-Fi ou `http://100.94.5.19:3038` via Tailscale) et ajuster l'ergonomie tactile.
 4. `tasks` V1.1 (cf. `PLAN/tasks.md`) : widget Live Preview pour les blocs `tasks` hors curseur, cocher/décocher depuis les résultats avec gestion de conflit, plages de dates et dates naturelles, statuts personnalisés, `status.name`, placeholders `{{query.file.*}}`.
-5. Valider le déplacement, les diagrammes et l'aperçu PDF/images dans WebView2 sur un profil Windows isolé. Les dossiers vides restent masqués dans l'explorateur, mais sont proposés comme destinations de déplacement. Thème sombre, à-propos et extension à d'autres formats (`PLAN/search.md`) restent hors périmètre.
+5. Valider le déplacement, les diagrammes et l'aperçu PDF/images dans WebView2 sur un profil Windows isolé. Les dossiers vides restent masqués dans l'explorateur, mais sont proposés comme destinations de déplacement. Thème sombre et extension à d'autres formats (`PLAN/search.md`) restent hors périmètre.
 6. Installer le [setup signé v0.6.0](https://github.com/lghio/lgo-sidian/releases/tag/v0.6.0), valider WebView2 et tester la mise à jour depuis une version publiée antérieure sur un profil Windows isolé.
 7. V3 : valider sous WebView2 (vue Tags, raccourcis, `AltGr` sur clavier physique), vérifier `Cmd` sur macOS et la conservation du brouillon pendant le rafraîchissement de la vue Tags, puis rejouer `drawio-browser.py` / `excalidraw-browser.py`. Évaluer un index des backlinks pour les grands vaults.

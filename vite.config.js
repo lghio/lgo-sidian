@@ -88,7 +88,20 @@ function pdfAssets() {
   };
 }
 
+// Version (source de vérité : package.json) et date de build (ISO, reproductible
+// via SOURCE_DATE_EPOCH) affichées dans « À propos ».
+const appVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
+function buildDate() {
+  const epoch = Number.parseInt(process.env.SOURCE_DATE_EPOCH ?? '', 10);
+  const date = Number.isFinite(epoch) ? new Date(epoch * 1000) : new Date();
+  return (Number.isNaN(date.getTime()) ? new Date() : date).toISOString().slice(0, 10);
+}
+
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+    __BUILD_DATE__: JSON.stringify(buildDate()),
+  },
   plugins: [excalidrawFonts(), pdfAssets(), drawioAssets()],
   optimizeDeps: {
     esbuildOptions: { plugins: [{

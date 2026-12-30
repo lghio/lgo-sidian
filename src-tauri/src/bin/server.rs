@@ -16,7 +16,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use lgo_sidian_lib::core::attachments::read_attachment;
+use lgo_sidian_lib::core::attachments::{list_folder_images, read_attachment};
 use lgo_sidian_lib::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
 use lgo_sidian_lib::core::diagrams::{
     create_diagram, list_diagrams, read_diagram, save_diagram, DiagramError, MAX_DIAGRAM_BYTES,
@@ -515,6 +515,46 @@ async fn get_attachment(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GalleryQuery {
+    folder: String,
+    expected_root: Option<String>,
+}
+
+fn gallery_error(code: &str) -> Response {
+    let status = match code {
+        "gallery_folder_not_found" => StatusCode::NOT_FOUND,
+        "invalid_gallery_folder" => StatusCode::BAD_REQUEST,
+        "VAULT_CHANGED" => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    preferences_error(status, code)
+}
+
+async fn get_gallery(
+    State(st): State<Arc<ServerState>>,
+    query: Result<Query<GalleryQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return gallery_error("invalid_gallery_folder");
+    };
+    match tokio::task::spawn_blocking(move || {
+        if let Some(expected) = query.expected_root.as_deref() {
+            if check_root(&st.root, expected).is_err() {
+                return Err("VAULT_CHANGED");
+            }
+        }
+        list_folder_images(&st.root, &query.folder)
+    })
+    .await
+    {
+        Ok(Ok(images)) => Json(images).into_response(),
+        Ok(Err(code)) => gallery_error(code),
+        Err(_) => gallery_error("gallery_unavailable"),
+    }
+}
+
 async fn get_diagram(
     State(st): State<Arc<ServerState>>,
     path: Result<Path<String>, PathRejection>,
@@ -791,6 +831,7 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/notes", get(get_notes).post(post_note))
         .route("/api/attachments", get(get_attachments))
         .route("/api/attachments/{*path}", get(get_attachment))
+        .route("/api/gallery", get(get_gallery))
         .route(
             "/api/notes/{*path}",
             get(get_note).put(put_note).delete(remove_note),
@@ -1007,6 +1048,75 @@ mod tests {
         let mut state = test_state(parse_identities(Some(identity), None).unwrap());
         Arc::get_mut(&mut state).unwrap().root = root;
         (directory, build_app(state))
+    }
+
+    #[tokio::test]
+    async fn gallery_http_contract_and_bearer_auth() {
+        const IDENTITY: &str = "test-gallery-http-identity";
+        let (directory, app) = diagram_fixture(IDENTITY);
+        let root = fs::canonicalize(directory.path()).unwrap();
+        fs::create_dir_all(root.join("Images FR").join("sub")).unwrap();
+        fs::write(root.join("Images FR").join("b.png"), b"x").unwrap();
+        fs::write(root.join("Images FR").join("a.jpg"), b"x").unwrap();
+        fs::write(root.join("Images FR").join("a.jpg.sidecar.md"), b"x").unwrap();
+        fs::write(root.join("Images FR").join("sub").join("c.png"), b"x").unwrap();
+        let expected = urlencoding_component(&display_path(&root));
+        let uri = format!("/api/gallery?folder=Images%20FR&expectedRoot={expected}");
+
+        let anonymous = send(app.clone(), Method::GET, &uri, None).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let response = send(app.clone(), Method::GET, &uri, Some(IDENTITY)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload = json_body(response).await;
+        let paths: Vec<_> = payload
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|image| image["relativePath"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(paths, ["Images FR/a.jpg", "Images FR/b.png"]);
+        assert!(payload[0]["createdAt"].is_string());
+        assert!(payload[0]["sizeBytes"].is_u64());
+
+        for (uri, status, code) in [
+            (
+                "/api/gallery?folder=..".to_owned(),
+                StatusCode::BAD_REQUEST,
+                "invalid_gallery_folder",
+            ),
+            (
+                "/api/gallery".to_owned(),
+                StatusCode::BAD_REQUEST,
+                "invalid_gallery_folder",
+            ),
+            (
+                "/api/gallery?folder=Missing".to_owned(),
+                StatusCode::NOT_FOUND,
+                "gallery_folder_not_found",
+            ),
+            (
+                "/api/gallery?folder=Images%20FR&expectedRoot=other".to_owned(),
+                StatusCode::CONFLICT,
+                "VAULT_CHANGED",
+            ),
+        ] {
+            let response = send(app.clone(), Method::GET, &uri, Some(IDENTITY)).await;
+            assert_eq!(response.status(), status, "{uri}");
+            assert_eq!(json_body(response).await["error"], code, "{uri}");
+        }
+    }
+
+    fn urlencoding_component(value: &str) -> String {
+        value
+            .bytes()
+            .map(|byte| match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (byte as char).to_string()
+                }
+                _ => format!("%{byte:02X}"),
+            })
+            .collect()
     }
 
     #[tokio::test]

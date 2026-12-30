@@ -54,3 +54,17 @@ test('applyAppVersion renders a normalized badge and stays hidden on missing dat
   }
   assert.equal(applyAppVersion(null, { version: '1.0.0' }), false);
 });
+
+test('sidecar notes are detected case-insensitively and filtered unless shown', async () => {
+  const { isSidecarPath, filterSidecarNotes } = await import('../src/js/utils.js');
+  assert.equal(isSidecarPath('2_images/foo.png.sidecar.md'), true);
+  assert.equal(isSidecarPath('A/B.JPG.SideCar.MD'), true);
+  assert.equal(isSidecarPath('sidecar.md'), false);
+  assert.equal(isSidecarPath('notes/sidecar notes.md'), false);
+  assert.equal(isSidecarPath('foo.sidecar.md.bak'), false);
+  assert.equal(isSidecarPath(undefined), false);
+  const notes = [{ relativePath: 'a.md' }, { relativePath: 'img/x.png.sidecar.md' }, { relativePath: 'b.md' }];
+  assert.deepEqual(filterSidecarNotes(notes).map((note) => note.relativePath), ['a.md', 'b.md']);
+  assert.equal(filterSidecarNotes(notes, true), notes);
+  assert.equal(notes.length, 3);
+});
