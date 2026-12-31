@@ -5,6 +5,22 @@
 
 export const WHATS_NEW = [
   {
+    version: '0.7.8',
+    date: '2026-12-31',
+    items: [
+      { fr: 'Déplacer ou renommer un fichier est immédiat ; les liens qui y pointent sont mis à jour en arrière-plan, avec une notification à la fin.', en: 'Moving or renaming a file is instant; links pointing to it are updated in the background, with a notification when done.' },
+      { fr: 'Clic droit sur une note, un dossier ou une pièce jointe → « Copier le chemin relatif » (et « Copier le chemin absolu » dans l’application Windows), aussi depuis l’en-tête de la note.', en: 'Right-click a note, folder or attachment → “Copy relative path” (and “Copy absolute path” in the Windows app), also from the note header.' },
+      { fr: 'Nouveaux thèmes Dracula (sombre) et Alucard (clair) dans Paramètres → Général.', en: 'New Dracula (dark) and Alucard (light) themes in Settings → General.' },
+      { fr: 'Images collées : motif de nom configurable (date, nom de la note, propriété de la note) dans Paramètres, suffixe -1, -2… si le nom existe.', en: 'Pasted images: configurable name pattern (date, note name, note property) in Settings, with a -1, -2… suffix if the name exists.' },
+      { fr: 'Barre de formatage à icônes : titres H1–H6, surlignage ==texte==, blocs de code et de maths, retrait, annuler/rétablir, casse ; les boutons en trop passent dans « … ».', en: 'Icon formatting bar: H1–H6 headings, ==highlight==, code and math blocks, indent, undo/redo, case; extra buttons move into “…”.' },
+      { fr: 'Clic droit sur un fichier ou un dossier → icône et couleur ; règles automatiques et couleurs des dossiers par niveau dans Paramètres.', en: 'Right-click a file or folder → icon and colour; automatic rules and per-level folder colours in Settings.' },
+      { fr: 'Les dessins Excalidraw d’Obsidian (`.excalidraw.md`) s’ouvrent en grand : liens [[ ]] cliquables, notes et images glissées depuis l’explorateur, bascule vers le Markdown et export PNG/SVG automatique à côté du dessin.', en: 'Obsidian Excalidraw drawings (`.excalidraw.md`) open full size: clickable [[ ]] links, notes and images dragged from the explorer, a Markdown toggle and automatic PNG/SVG export next to the drawing.' },
+      { fr: 'Aperçu d’un dessin Excalidraw intégré dans une note : ses images s’affichent ; `![[X.excalidraw]]` ouvre aussi la note `X.excalidraw.md` en Édition et Live Preview.', en: 'An Excalidraw drawing embedded in a note now shows its images; `![[X.excalidraw]]` also opens the `X.excalidraw.md` note in Edit and Live Preview.' },
+      { fr: 'Les fichiers `.svg` (dont l’export SVG des dessins) apparaissent dans l’explorateur et s’ouvrent en aperçu.', en: '`.svg` files (including drawing SVG exports) appear in the file explorer and open in preview.' },
+      { fr: 'Règles d’icône/couleur selon un tag de la note ou une propriété YAML (`clé` ou `clé=valeur`).', en: 'Icon/colour rules based on a note tag or a YAML property (`key` or `key=value`).' },
+    ],
+  },
+  {
     version: '0.7.6',
     date: '2026-12-31',
     items: [

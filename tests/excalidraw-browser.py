@@ -2,8 +2,8 @@
 
 Run npm run build and cargo build --manifest-path src-tauri/Cargo.toml
 --no-default-features --features server --bin lgo-sidian-server first.
-Run python tests/excalidraw-browser.py for Excalidraw, add --drawio for
-draw.io, or add --http for the HTTP-only TNR.
+Run python tests/excalidraw-browser.py for Obsidian Excalidraw notes
+(`.excalidraw.md`), add --drawio for draw.io, or add --http for the HTTP-only TNR.
 No existing app service, vault, token or browser profile is used.
 """
 from contextlib import contextmanager
@@ -25,6 +25,7 @@ import secrets
 import socket
 import subprocess
 import time
+import zlib
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -242,6 +243,7 @@ def drive(page, origin, token, vault, creates, format):
     for _ in "SELECT":
         edit.press("Shift+ArrowRight")
     assert page.evaluate("window.getSelection().toString()") == "SELECT"
+    page.locator("#diagramMenuBtn").click()
     toolbar.click()
     inline_ready()
     path, = creates
@@ -297,6 +299,7 @@ def drive(page, origin, token, vault, creates, format):
     close_inline.click()
     expect(panel).to_be_hidden()
     edit.press("Control+End")
+    page.locator("#diagramMenuBtn").click()
     toolbar.click()
     inline_ready()
     assert len(creates) == 2 and not objects(creates[-1])
@@ -308,6 +311,7 @@ def drive(page, origin, token, vault, creates, format):
 
     mode("split").click()
     edit.press("Control+End")
+    page.locator("#diagramMenuBtn").click()
     toolbar.click()
     dialog_ready()
     assert len(creates) == 3 and not objects(creates[-1])
@@ -341,6 +345,137 @@ def drive(page, origin, token, vault, creates, format):
     print(f"PASS [{label}]: Split toolbar opens Diagrammes; Split/View preview title reopens; View toolbar cannot create", flush=True)
 
 
+def png_bytes(width, height):
+    raw = b"".join(b"\x00" + b"\xff\x00\x00" * width for _ in range(height))
+    chunk = lambda kind, data: (len(data).to_bytes(4, "big") + kind + data +
+                                zlib.crc32(kind + data).to_bytes(4, "big"))
+    header = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, 2, 0, 0, 0])
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+LINKED_SCENE = {"type": "excalidraw", "version": 2, "source": "tnr", "appState": {}, "files": {}, "elements": [
+    {"id": "lnk", "type": "text", "x": 100, "y": 100, "width": 120, "height": 25, "text": "Go to Cible",
+     "originalText": "Go to Cible", "fontSize": 20, "fontFamily": 1, "textAlign": "left", "verticalAlign": "top",
+     "version": 1, "versionNonce": 1, "seed": 1, "link": "[[Cible]]"}]}
+DRAWING_NOTE = ("---\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n---\nHead kept\n\n# Excalidraw Data\n"
+                "## Text Elements\nGo to Cible ^lnk\n\n## Element Links\nlnk: [[Cible]]\n\n%%\n## Drawing\n```json\n"
+                + json.dumps(LINKED_SCENE) + "\n```\n%%\n")
+
+
+def drive_drawing_note(page, origin, token, vault):
+    """Obsidian `.excalidraw.md` notes: full-tab drawing, sync, links, drops, export and creation."""
+    errors, external = [], []
+
+    def handle(route):
+        external.append(urlsplit(route.request.url).hostname)
+        route.abort()
+
+    page.route(lambda url: not url.startswith(origin + "/"), handle)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script(
+        f"if (window === window.top && location.origin === {json.dumps(origin)}) "
+        f"localStorage.setItem('serverToken', {json.dumps(token)});"
+    )
+    page.set_default_timeout(15000)
+    drawing = vault / "Dessin.excalidraw.md"
+    drawing.write_text(DRAWING_NOTE, encoding="utf-8")
+    (vault / "Cible.md").write_text("# Cible\n", encoding="utf-8")
+    (vault / "pic.png").write_bytes(png_bytes(40, 30))
+    view = page.locator("#editorView")
+    canvas = page.locator("#drawingHost canvas.interactive")
+    toggle = page.locator("#drawingToggleBtn")
+    tabs = page.locator("#fileTabs [role=tab]")
+
+    def open_drawing():
+        page.locator(".note-item").filter(has_text="Dessin").click()
+        expect(view).to_have_class(re.compile(r"\bdrawing-active\b"))
+        expect(canvas).to_be_visible()
+        expect(toggle).to_be_visible()
+        return canvas.bounding_box()
+
+    def saved(check, message):
+        eventually(lambda: check(drawing.read_text(encoding="utf-8")), message, lambda: page.wait_for_timeout(100))
+
+    page.goto(origin)
+    box = open_drawing()
+    cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    # The link icon sits at the top-right corner of the centred text element.
+    page.mouse.move(cx + 68, cy - 33)
+    page.mouse.click(cx + 68, cy - 33)
+    expect(page.locator("#noteTitle")).to_have_text("Cible.md")
+    expect(view).not_to_have_class(re.compile(r"\bdrawing-active\b"))
+    expect(toggle).to_be_hidden()
+    print("PASS [Excalidraw note]: drawing opens full tab; [[wiki]] element link opens its note", flush=True)
+
+    box = open_drawing()
+    x, y = box["x"] + box["width"] * .6, box["y"] + box["height"] * .6
+    page.mouse.click(box["x"] + 40, box["y"] + box["height"] - 40)
+    page.keyboard.press("2")
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 90, y + 60, steps=8)
+    page.mouse.up()
+    saved(lambda text: '"rectangle"' in text, "Drawing change not written back to the note")
+    text = drawing.read_text(encoding="utf-8")
+    assert text.startswith("---\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n---\nHead kept\n\n\n# Excalidraw Data\n"), text
+    assert "Go to Cible ^lnk" in text and "lnk: [[Cible]]" in text, text
+    assert '"files": {}' in text and text.endswith("```\n%%\n"), text
+    png = vault / "Dessin.excalidraw.png"
+    eventually(lambda: png.is_file() and png.read_bytes().startswith(b"\x89PNG"),
+               "PNG export missing", lambda: page.wait_for_timeout(100))
+    print("PASS [Excalidraw note]: edits saved in plugin format, user head kept, sibling PNG exported", flush=True)
+
+    def drop(path, dx, dy):
+        page.evaluate("""([path, x, y]) => {
+          const target = document.querySelector('#drawingHost canvas.interactive');
+          const data = new DataTransfer();
+          data.setData('application/x-lgo-sidian-path', path);
+          data.setData('text/plain', `[[${path}]]`);
+          for (const type of ['dragenter', 'dragover', 'drop']) target.dispatchEvent(new DragEvent(type,
+            { dataTransfer: data, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+        }""", [path, box["x"] + dx, box["y"] + dy])
+
+    drop("Cible.md", box["width"] * .45, box["height"] * .3)
+    saved(lambda text: re.search(r"^Cible \^\S+$", text, re.M) and text.count(": [[Cible]]") == 2,
+          "Dropped note is not a linked text element")
+    drop("pic.png", box["width"] * .35, box["height"] * .7)
+    saved(lambda text: re.search(r"## Embedded Files\n[0-9a-f]{40}: \[\[pic\.png\]\]\n", text),
+          "Dropped image is not an embedded vault file")
+    assert '"image"' in drawing.read_text(encoding="utf-8")
+    print("PASS [Excalidraw note]: explorer drops add a [[note]] link and an embedded vault image", flush=True)
+
+    toggle.click()
+    expect(view).not_to_have_class(re.compile(r"\bdrawing-active\b"))
+    expect(page.locator(".cm-content")).to_contain_text("Excalidraw Data")
+    toggle.click()
+    expect(canvas).to_be_visible()
+    expect(page.locator("#drawingHost canvas.excalidraw__canvas").first).to_be_visible()
+    print("PASS [Excalidraw note]: Markdown/drawing toggle", flush=True)
+
+    page.locator(".note-item").filter(has_text="Fixture").click()
+    expect(view).not_to_have_class(re.compile(r"\bdrawing-active\b"))
+    page.locator('button[data-mode="edit"]').click()
+    page.locator(".cm-content").press("Control+End")
+    page.locator("#diagramMenuBtn").click()
+    page.locator("#newExcalidrawBtn").click()
+    created = eventually(lambda: [path for path in vault.glob("Drawing *.excalidraw.md")], "No drawing note created")
+    expect(tabs).to_have_count(2)
+    expect(canvas).to_be_visible()
+    assert len(created) == 1, created
+    assert created[0].read_text(encoding="utf-8").startswith("---\n\nexcalidraw-plugin: parsed\n")
+    embed = f"![[{created[0].name}]]"
+    eventually(lambda: embed in (vault / "Fixture.md").read_text(encoding="utf-8").splitlines(),
+               "New drawing not embedded in the source note", lambda: page.wait_for_timeout(100))
+    assert not list(vault.glob("*.excalidraw")), "Toolbar still creates native .excalidraw files"
+    tabs.first.click()
+    expect(view).not_to_have_class(re.compile(r"\bdrawing-active\b"))
+    expect(page.locator(".cm-content")).to_contain_text(embed)
+    expect(page.locator(".diagram-inline-trigger")).to_have_count(0)
+    assert not errors, errors
+    assert not external, external
+    print("PASS [Excalidraw note]: toolbar creates an embedded .excalidraw.md drawing in a new tab", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     surface = parser.add_mutually_exclusive_group()
@@ -361,7 +496,10 @@ if __name__ == "__main__":
                                                  args=["--no-proxy-server"])
             page = browser.new_page(viewport={"width": 1440, "height": 920})
             try:
-                drive(page, origin, token, vault, creates, "drawio" if args.drawio else "excalidraw")
+                if args.drawio:
+                    drive(page, origin, token, vault, creates, "drawio")
+                else:
+                    drive_drawing_note(page, origin, token, vault)
             finally:
                 page.unroute_all(behavior="ignoreErrors")
                 page.close(run_before_unload=False)

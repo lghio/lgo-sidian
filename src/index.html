@@ -106,33 +106,74 @@
                 <span id="noteTitle" class="note-title"></span>
               </div>
               <div class="note-bar-end">
+                <button id="drawingToggleBtn" class="btn drawing-toggle" type="button" aria-pressed="false" data-i18n="drawingShowMarkdown" hidden>Markdown</button>
                 <span id="wordCount" class="word-count" hidden></span>
                 <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
               </div>
             </div>
-            <div class="format-bar" role="toolbar" aria-label="Formatage Markdown">
-              <button type="button" data-format="h1" title="Titre 1">H1</button>
-              <button type="button" data-format="h2" title="Titre 2">H2</button>
-              <button type="button" data-format="h3" title="Titre 3">H3</button>
+            <div id="formatBar" class="format-bar" role="toolbar" aria-label="Formatage Markdown" data-i18n-aria-label="fmtToolbar">
+              <button type="button" data-format="undo" data-icon="Undo2" data-i18n-title="fmtUndo" data-i18n-aria-label="fmtUndo"></button>
+              <button type="button" data-format="redo" data-icon="Redo2" data-i18n-title="fmtRedo" data-i18n-aria-label="fmtRedo"></button>
               <span class="format-sep" aria-hidden="true"></span>
-              <button type="button" data-format="bold" title="Gras (Ctrl+B)"><strong>B</strong></button>
-              <button type="button" data-format="italic" title="Italique (Ctrl+I)"><em>I</em></button>
-              <button id="externalLinkBtn" type="button" aria-haspopup="dialog" data-i18n="externalLink">Lien externe</button>
-              <button type="button" data-format="strike" title="Barré (Ctrl+Maj+X)"><s>S</s></button>
-              <button type="button" data-format="code" title="Code (Ctrl+`)">&lt;/&gt;</button>
+              <div class="fmt-menu">
+                <button id="headingMenuBtn" class="fmt-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" data-icon="Heading" data-i18n-title="fmtHeadings" data-i18n-aria-label="fmtHeadings"></button>
+                <div class="fmt-menu-list" role="menu" hidden>
+                  <button type="button" role="menuitem" data-format="h1" class="fmt-h1" data-i18n="fmtHeading1">Titre 1</button>
+                  <button type="button" role="menuitem" data-format="h2" class="fmt-h2" data-i18n="fmtHeading2">Titre 2</button>
+                  <button type="button" role="menuitem" data-format="h3" class="fmt-h3" data-i18n="fmtHeading3">Titre 3</button>
+                  <button type="button" role="menuitem" data-format="h4" class="fmt-h4" data-i18n="fmtHeading4">Titre 4</button>
+                  <button type="button" role="menuitem" data-format="h5" class="fmt-h5" data-i18n="fmtHeading5">Titre 5</button>
+                  <button type="button" role="menuitem" data-format="h6" class="fmt-h6" data-i18n="fmtHeading6">Titre 6</button>
+                  <button type="button" role="menuitem" data-format="h0" data-i18n="fmtParagraph">Paragraphe</button>
+                </div>
+              </div>
+              <button type="button" data-format="bold" data-icon="Bold" data-i18n-title="fmtBold" data-i18n-aria-label="fmtBold"></button>
+              <button type="button" data-format="italic" data-icon="Italic" data-i18n-title="fmtItalic" data-i18n-aria-label="fmtItalic"></button>
+              <button type="button" data-format="strike" data-icon="Strikethrough" data-i18n-title="fmtStrike" data-i18n-aria-label="fmtStrike"></button>
+              <button type="button" data-format="highlight" data-icon="Highlighter" data-i18n-title="fmtHighlight" data-i18n-aria-label="fmtHighlight"></button>
+              <button type="button" data-format="code" data-icon="Code" data-i18n-title="fmtCode" data-i18n-aria-label="fmtCode"></button>
+              <button type="button" data-format="clear" data-icon="RemoveFormatting" data-i18n-title="fmtClear" data-i18n-aria-label="fmtClear"></button>
+              <button type="button" data-format="case" data-icon="CaseSensitive" data-i18n-title="fmtCase" data-i18n-aria-label="fmtCase"></button>
               <span class="format-sep" aria-hidden="true"></span>
-              <button type="button" data-format="quote" title="Citation">❝</button>
-              <button type="button" data-format="ul" title="Liste à puces">• Liste</button>
-              <button type="button" data-format="ol" title="Liste numérotée">1. Liste</button>
-              <button type="button" data-format="task" title="Liste de tâches">☑ Tâche</button>
+              <button type="button" data-format="quote" data-icon="Quote" data-i18n-title="fmtQuote" data-i18n-aria-label="fmtQuote"></button>
+              <button type="button" data-format="ul" data-icon="List" data-i18n-title="fmtBullet" data-i18n-aria-label="fmtBullet"></button>
+              <button type="button" data-format="ol" data-icon="ListOrdered" data-i18n-title="fmtNumbered" data-i18n-aria-label="fmtNumbered"></button>
+              <button type="button" data-format="task" data-icon="ListTodo" data-i18n-title="fmtTask" data-i18n-aria-label="fmtTask"></button>
+              <button type="button" data-format="outdent" data-icon="IndentDecrease" data-i18n-title="fmtOutdent" data-i18n-aria-label="fmtOutdent"></button>
+              <button type="button" data-format="indent" data-icon="IndentIncrease" data-i18n-title="fmtIndent" data-i18n-aria-label="fmtIndent"></button>
               <span class="format-sep" aria-hidden="true"></span>
-              <button type="button" data-format="wikilink" title="Lien interne ([[)">[[ Lien ]]</button>
-              <button id="spellingBtn" type="button" aria-haspopup="menu" data-i18n="spellingMenu">Orthographe</button>
-              <button id="simpleTableBtn" type="button" data-format="table" data-i18n="tableInsert" hidden>Insérer un tableau</button>
-              <button id="tableToolsBtn" type="button" data-i18n="tableTools" aria-haspopup="dialog">Tableaux</button>
-              <button id="newExcalidrawBtn" type="button" data-create-diagram="excalidraw" data-i18n="newExcalidraw" disabled>Nouveau dessin Excalidraw</button>
-              <button id="newDrawioBtn" type="button" data-create-diagram="drawio" data-i18n="newDrawio" disabled>Nouveau dessin draw.io</button>
+              <button type="button" data-format="wikilink" data-icon="Brackets" data-i18n-title="fmtWikilink" data-i18n-aria-label="fmtWikilink"></button>
+              <button id="externalLinkBtn" type="button" aria-haspopup="dialog" data-icon="Link" data-i18n-title="externalLink" data-i18n-aria-label="externalLink"></button>
+              <div class="fmt-menu">
+                <button id="insertMenuBtn" class="fmt-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" data-icon="Plus" data-i18n-title="fmtInsert" data-i18n-aria-label="fmtInsert"></button>
+                <div class="fmt-menu-list" role="menu" hidden>
+                  <button id="insertImageBtn" type="button" role="menuitem" data-icon="ImagePlus"><span data-i18n="fmtImageFile">Image depuis un fichier…</span></button>
+                  <button type="button" role="menuitem" data-format="embed" data-icon="Paperclip"><span data-i18n="fmtEmbed">Image ou pièce jointe du vault</span></button>
+                  <button type="button" role="menuitem" data-format="codeblock" data-icon="SquareCode"><span data-i18n="fmtCodeBlock">Bloc de code</span></button>
+                  <button type="button" role="menuitem" data-format="mathblock" data-icon="Sigma"><span data-i18n="fmtMathBlock">Bloc de maths</span></button>
+                  <button type="button" role="menuitem" data-format="hr" data-icon="Minus"><span data-i18n="fmtRule">Ligne horizontale</span></button>
+                </div>
+              </div>
+              <input id="insertImageInput" type="file" accept="image/*" multiple hidden>
+              <button id="simpleTableBtn" type="button" data-format="table" data-icon="Table" data-i18n-title="tableInsert" data-i18n-aria-label="tableInsert" hidden></button>
+              <button id="tableToolsBtn" type="button" data-icon="Table" data-i18n-title="tableTools" data-i18n-aria-label="tableTools" aria-haspopup="dialog"></button>
+              <div id="diagramMenu" class="fmt-menu">
+                <button id="diagramMenuBtn" class="fmt-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" data-icon="PenTool" data-i18n-title="fmtDiagrams" data-i18n-aria-label="fmtDiagrams"></button>
+                <div class="fmt-menu-list" role="menu" hidden>
+                  <button id="newExcalidrawBtn" type="button" role="menuitem" data-create-diagram="excalidraw" data-i18n="newExcalidraw" disabled>Nouveau dessin Excalidraw</button>
+                  <button id="newDrawioBtn" type="button" role="menuitem" data-create-diagram="drawio" data-i18n="newDrawio" disabled>Nouveau dessin draw.io</button>
+                </div>
+              </div>
+              <button id="spellingBtn" type="button" aria-haspopup="menu" data-icon="SpellCheck" data-i18n-title="spellingMenu" data-i18n-aria-label="spellingMenu"></button>
+              <div class="fmt-menu fmt-overflow" hidden>
+                <button id="formatOverflowBtn" class="fmt-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" data-icon="Ellipsis" data-i18n-title="fmtMore" data-i18n-aria-label="fmtMore"></button>
+                <div class="fmt-menu-list fmt-overflow-list" role="menu" hidden></div>
+              </div>
             </div>
+            <section id="drawingView" class="drawing-view" data-i18n-aria-label="drawingView" aria-label="Dessin Excalidraw">
+              <p id="drawingStatus" class="hint drawing-status" role="status"></p>
+              <div id="drawingHost" class="drawing-host"></div>
+            </section>
             <div class="panes">
               <div id="editorPane" class="pane pane-edit">
                 <div id="cmHost" class="cm-host"></div>
@@ -288,6 +329,31 @@
     <div id="fileContextMenu" class="file-context-menu" role="menu" aria-label="Actions" data-i18n-aria-label="fileActions" hidden>
       <button class="btn" type="button" role="menuitem" tabindex="-1"></button>
     </div>
+    <dialog id="fileStyleDialog" class="dialog file-style-dialog" aria-labelledby="fileStyleTitle" aria-describedby="fileStyleTarget">
+      <form method="dialog">
+        <h2 id="fileStyleTitle" data-i18n="fileStyleTitle">Icône et couleur</h2>
+        <p id="fileStyleTarget" class="hint"></p>
+        <p id="fileStylePreview" class="file-style-preview" aria-hidden="true"></p>
+        <div class="file-style-tabs" role="tablist">
+          <button type="button" class="settings-tab" role="tab" data-style-tab="lucide" data-i18n="fileStyleIcons">Icônes</button>
+          <button type="button" class="settings-tab" role="tab" data-style-tab="emoji" data-i18n="fileStyleEmojis">Emojis</button>
+        </div>
+        <input id="fileStyleSearch" type="search" autocomplete="off" spellcheck="false" data-i18n-placeholder="fileStyleSearch" data-i18n-aria-label="fileStyleSearch" placeholder="Rechercher une icône" aria-label="Rechercher une icône" />
+        <div id="fileStyleGrid" class="file-style-grid"></div>
+        <p id="fileStyleStatus" class="hint" role="status"></p>
+        <fieldset class="file-style-colors">
+          <legend data-i18n="fileStyleColor">Couleur</legend>
+          <div id="fileStyleSwatches" class="file-style-swatches"></div>
+          <label class="file-style-custom"><input id="fileStyleCustomColor" type="color" value="#4f7cff" /><span data-i18n="fileStyleCustomColor">Couleur personnalisée</span></label>
+        </fieldset>
+        <div class="dialog-actions">
+          <button id="fileStyleReset" class="btn" type="button" data-i18n="fileStyleReset">Réinitialiser</button>
+          <button id="fileStyleCancel" class="btn" type="button" data-i18n="cancel">Annuler</button>
+          <button id="fileStyleSave" class="btn btn-primary" type="submit" data-i18n="fileStyleSave">Appliquer</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="newFolderDialog" class="dialog" aria-labelledby="newFolderTitle" aria-describedby="newFolderParent">
       <form method="dialog" id="newFolderForm">
         <h2 id="newFolderTitle" data-i18n="newFolderTitle">Créer un sous-dossier</h2>
@@ -313,18 +379,6 @@
         <div class="dialog-actions">
           <button id="externalLinkCancel" class="btn" type="button" data-i18n="cancel">Annuler</button>
           <button class="btn btn-primary" type="submit" data-i18n="externalLinkInsert">Insérer</button>
-        </div>
-      </form>
-    </dialog>
-
-    <dialog id="linkUpdateDialog" class="dialog" aria-labelledby="linkUpdateTitle" aria-describedby="linkUpdateText">
-      <form method="dialog">
-        <h2 id="linkUpdateTitle" data-i18n="linkUpdateTitle">Mettre à jour les liens ?</h2>
-        <p id="linkUpdateText"></p>
-        <div class="dialog-actions">
-          <button class="btn" value="cancel" data-i18n="cancel">Annuler</button>
-          <button class="btn" value="skip" data-i18n="linkUpdateSkip">Ne pas mettre à jour</button>
-          <button class="btn btn-primary" value="update" data-i18n="linkUpdateConfirm">Mettre à jour</button>
         </div>
       </form>
     </dialog>
@@ -422,6 +476,8 @@
             <option value="nord" data-i18n="themeNord">Nord</option>
             <option value="solarized-light" data-i18n="themeSolarizedLight">Solarized clair</option>
             <option value="solarized-dark" data-i18n="themeSolarizedDark">Solarized sombre</option>
+            <option value="dracula" data-i18n="themeDracula">Dracula</option>
+            <option value="alucard" data-i18n="themeAlucard">Alucard (Dracula clair)</option>
           </select>
           <p id="themeHint" class="hint" data-i18n="themeHint">Mémorisé sur cet appareil uniquement, jamais dans le vault.</p>
           <p id="themeStatus" class="hint" role="status"></p>
@@ -446,6 +502,31 @@
           <label class="settings-check"><input type="radio" name="attachmentFolderMode" value="folder" /><span data-i18n="attachmentFolderFixed">Sous-dossier fixe (créé si besoin)</span></label>
           <input id="attachmentSubfolder" type="text" autocomplete="off" spellcheck="false" data-i18n-aria-label="attachmentFolderFixedName" aria-label="Nom du sous-dossier" data-i18n-placeholder="attachmentFolderPlaceholder" placeholder="attachments" />
           <p id="attachmentFolderStatus" class="hint" role="status"></p>
+          <label for="pasteNamePattern" class="settings-field-label" data-i18n="pasteNameLabel">Nom des images collées</label>
+          <input id="pasteNamePattern" type="text" autocomplete="off" spellcheck="false" aria-describedby="pasteNameHint pasteNameStatus" />
+          <p id="pasteNameHint" class="hint" data-i18n="pasteNameHint">Variables : {{DATE:YYYY_MM_DD-HH[h]mm}}, {{fileName}} (note active), {{imageNameKey}} (propriété de la note). Suffixe -1, -2… si le nom existe. Glisser-déposer garde le nom d’origine.</p>
+          <p id="pasteNameStatus" class="hint" role="status"></p>
+        </fieldset>
+        <fieldset class="spellcheck-settings drawing-export-settings" aria-describedby="drawingExportHint">
+          <legend data-i18n="drawingExportTitle">Export des dessins Excalidraw</legend>
+          <p id="drawingExportHint" class="hint" data-i18n="drawingExportHint">Après chaque modification d’un fichier « X.excalidraw.md », une image « X.excalidraw.png » ou « .svg » est écrite à côté. Mémorisé sur cet appareil.</p>
+          <select id="drawingExportFormat" data-i18n-aria-label="drawingExportTitle" aria-label="Export des dessins Excalidraw">
+            <option value="none" data-i18n="drawingExportNone">Aucun export</option>
+            <option value="png" data-i18n="drawingExportPng">PNG</option>
+            <option value="svg" data-i18n="drawingExportSvg">SVG</option>
+            <option value="both" data-i18n="drawingExportBoth">PNG et SVG</option>
+          </select>
+        </fieldset>
+        <fieldset id="fileStyleSettings" class="spellcheck-settings file-style-settings" aria-describedby="fileStyleSettingsHint">
+          <legend data-i18n="fileStyleSettingsTitle">Apparence des fichiers et dossiers</legend>
+          <p id="fileStyleSettingsHint" class="hint" data-i18n="fileStyleSettingsHint"></p>
+          <label class="settings-check"><input id="fileStyleLevelColors" type="checkbox" /><span data-i18n="fileStyleLevelColors">Colorer les dossiers selon leur niveau</span></label>
+          <label class="settings-check"><input id="fileStyleInherit" type="checkbox" /><span data-i18n="fileStyleInherit">Les fichiers et sous-dossiers héritent de la couleur de leur dossier</span></label>
+          <p class="settings-field-label" data-i18n="fileStyleRules">Règles automatiques</p>
+          <p class="hint" data-i18n="fileStyleRulesHint"></p>
+          <ul id="fileStyleRuleList" class="file-style-rules"></ul>
+          <button id="fileStyleAddRule" class="btn" type="button" data-i18n="fileStyleAddRule">Ajouter une règle</button>
+          <p id="fileStyleSettingsStatus" class="hint" role="status"></p>
         </fieldset>
       </section>
       <section id="settingsPanelModules" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabModules" data-settings-panel="modules" hidden>

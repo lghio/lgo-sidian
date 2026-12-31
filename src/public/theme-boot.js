@@ -3,7 +3,7 @@
 // aucun script inline). Doit rester aligné sur THEME_SCHEMES de src/js/theme.js
 // (vérifié par tests/themes.test.mjs).
 (function () {
-  var themes = ['light', 'dark', 'github-light', 'github-dark', 'nord', 'solarized-light', 'solarized-dark'];
+  var themes = ['light', 'dark', 'github-light', 'github-dark', 'nord', 'solarized-light', 'solarized-dark', 'dracula', 'alucard'];
   var theme = null;
   try { theme = window.localStorage.getItem('uiTheme'); } catch (e) { /* stockage indisponible */ }
   if (themes.indexOf(theme) < 0) {

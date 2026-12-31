@@ -300,3 +300,88 @@
   --shadow: rgba(0, 0, 0, 0.5);
   --diagram-filter: invert(93%) hue-rotate(180deg);
 }
+
+/* Palette Dracula (draculatheme.com) et sa variante claire officielle Alucard. */
+:root[data-theme="dracula"] {
+  color-scheme: dark;
+  --bg: #282a36;
+  --bg-alt: #343746;
+  --bg-sidebar: #21222c;
+  --text: #f8f8f2;
+  --text-muted: #a9b1d6;
+  --border: #44475a;
+  --control-border: #7c80a0;
+  --accent: #d4b8fb;
+  --accent-hover: #e2cffc;
+  --accent-text: #282a36;
+  --danger: #ff7b7b;
+  --danger-hover: #ff9a9a;
+  --on-danger: #282a36;
+  --focus: #d4b8fb;
+  --link: #8be9fd;
+  --heading: #ff79c6;
+  --code-bg: #343746;
+  --code-text: #50fa7b;
+  --syntax-keyword: #ff79c6;
+  --syntax-string: #f1fa8c;
+  --syntax-comment: #8a96c4;
+  --syntax-constant: #bd93f9;
+  --syntax-function: #50fa7b;
+  --syntax-type: #8be9fd;
+  --syntax-variable: #ffb86c;
+  --syntax-meta: #ff79c6;
+  --codeblock-text: #f8f8f2;
+  --hover-bg: #3c3f52;
+  --pressed-bg: #44475a;
+  --mark-bg: #6b5a2c;
+  --selection-bg: #44475a;
+  --active-line: #313342;
+  --cursor: #f8f8f2;
+  --toast-bg: #f8f8f2;
+  --toast-text: #282a36;
+  --backdrop: rgba(20, 21, 28, 0.65);
+  --shadow: rgba(0, 0, 0, 0.5);
+  --diagram-filter: invert(93%) hue-rotate(180deg);
+}
+
+:root[data-theme="alucard"] {
+  color-scheme: light;
+  --bg: #fffbeb;
+  --bg-alt: #efeddc;
+  --bg-sidebar: #f7f3dd;
+  --text: #1f1f1f;
+  --text-muted: #5c573f;
+  --border: #dedccf;
+  --control-border: #77715a;
+  --accent: #644ac9;
+  --accent-hover: #4f38a8;
+  --accent-text: #fffbeb;
+  --danger: #b5321f;
+  --danger-hover: #932818;
+  --on-danger: #fffbeb;
+  --focus: #644ac9;
+  --link: #036a96;
+  --heading: #a3144d;
+  --code-bg: #efeddc;
+  --code-text: #14710a;
+  --syntax-keyword: #a3144d;
+  --syntax-string: #846e15;
+  --syntax-comment: #6c664b;
+  --syntax-constant: #644ac9;
+  --syntax-function: #14710a;
+  --syntax-type: #036a96;
+  --syntax-variable: #a34d14;
+  --syntax-meta: #a3144d;
+  --codeblock-text: #1f1f1f;
+  --hover-bg: #ecead8;
+  --pressed-bg: #e4e1cc;
+  --mark-bg: #f1e7a0;
+  --selection-bg: #cfcfde;
+  --active-line: #f7f3dd;
+  --cursor: #1f1f1f;
+  --toast-bg: #1f1f1f;
+  --toast-text: #fffbeb;
+  --backdrop: rgba(31, 31, 31, 0.4);
+  --shadow: rgba(31, 31, 31, 0.18);
+  --diagram-filter: none;
+}

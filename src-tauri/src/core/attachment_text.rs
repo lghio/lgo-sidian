@@ -34,6 +34,9 @@ pub fn start(root: PathBuf, jobs: Vec<Job>) -> Result<Receiver<Outcome>, String>
             for job in jobs {
                 let result = if attachment_mime(&job.path) == Some("application/pdf") {
                     read_attachment(&root, &job.path).and_then(|(_, bytes)| extract_pdf(&bytes))
+                } else if attachment_mime(&job.path) == Some(super::attachments::SVG_MIME) {
+                    // Listed and previewed, but no text indexing (V5 choice).
+                    Ok(String::new())
                 } else {
                     if ocr.is_none() {
                         let engine = platform::Engine::new();

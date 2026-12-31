@@ -517,10 +517,7 @@ def rename(page, vault, _):
     expect(field).to_have_value("B")
     field.fill("Bis")
     field.press("Enter")
-    links = page.locator("#linkUpdateDialog")
-    expect(links).to_be_visible()
-    expect(links).to_contain_text("1 note contient un lien")
-    links.get_by_role("button", name="Mettre à jour", exact=True).click()
+    expect(page.locator("#linkUpdateDialog")).to_have_count(0)
     expect(item(page, "Bis.md")).to_be_visible()
     expect(page.locator("#toast")).to_contain_text("Liens mis à jour dans 1 note.")
     expect(tab(page, "Bis.md")).to_have_attribute("aria-selected", "false")
@@ -993,14 +990,10 @@ def mermaid_math(page, vault, _):
     page.locator("#moveInput").fill("zzz_Perso/tests")
     expect(page.locator("#moveFolders").get_by_role("option").first).to_have_text("zzz_Perso/tests")
     page.locator("#moveInput").press("Enter")
-    links = page.locator("#linkUpdateDialog")
-    expect(links).to_be_visible()
-    links.get_by_role("button", name="Mettre à jour", exact=True).click()
     expect(dialog).to_be_hidden()
-    expect(links).to_be_hidden()
     assert (vault / "zzz_Perso/tests/mermaid.md").exists() and not (vault / "Tools/mermaid.md").exists()
     expect(page.locator("#noteTitle")).to_have_text("zzz_Perso/tests/mermaid.md")
-    print("PASS: Déplacer vers… depuis le menu, question des liens, note déplacée et dialogue fermé", flush=True)
+    print("PASS: Déplacer vers… depuis le menu, sans question, liens en arrière-plan, dialogue fermé", flush=True)
 
 
 def copy_note(page, vault, _):

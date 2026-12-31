@@ -70,7 +70,7 @@ pub fn list_folder_images(root: &Path, folder: &str) -> Result<Vec<GalleryImage>
             continue;
         };
         if !is_public_component(name)
-            || !attachment_mime(name).is_some_and(|mime| mime.starts_with("image/"))
+            || !attachment_mime(name).is_some_and(|mime| mime.starts_with("image/") && mime != SVG_MIME)
         {
             continue;
         }
@@ -119,7 +119,22 @@ pub fn attachment_mime(path: &str) -> Option<&'static str> {
         "webp" => Some("image/webp"),
         "gif" => Some("image/gif"),
         "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
         _ => None,
+    }
+}
+
+pub const SVG_MIME: &str = "image/svg+xml";
+
+/// SVG is text: UTF-8 with an `<svg` root (previewed through `<img>`, where
+/// scripts never run; not decoded by `image` nor OCR'd).
+fn validate_svg(bytes: &[u8]) -> Result<(), &'static str> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "invalid_attachment_format")?;
+    let head: String = text.chars().take(4096).collect::<String>().to_ascii_lowercase();
+    if head.contains("<svg") {
+        Ok(())
+    } else {
+        Err("invalid_attachment_format")
     }
 }
 
@@ -165,6 +180,8 @@ pub fn read_attachment(
         if !bytes.starts_with(b"%PDF-") {
             return Err("invalid_attachment_format");
         }
+    } else if mime == SVG_MIME {
+        validate_svg(&bytes)?;
     } else {
         validate_image(&bytes, mime)?;
     }
@@ -270,7 +287,7 @@ pub fn save_attachment(
         return Err("invalid_attachment_name");
     }
     let mime = attachment_mime(name)
-        .filter(|mime| mime.starts_with("image/"))
+        .filter(|mime| mime.starts_with("image/") && *mime != SVG_MIME)
         .ok_or("unsupported_attachment_type")?;
     if bytes.len() > MAX_UPLOAD_BYTES {
         return Err("attachment_too_large");
@@ -333,6 +350,78 @@ pub fn save_attachment(
         }
     }
     Err("attachment_name_exhausted")
+}
+
+/// Automatic image export of an Obsidian Excalidraw note: `Folder/Name.excalidraw.md`
+/// is written to `Folder/Name.excalidraw.png` (or `.svg`) next to it. Unlike a paste,
+/// the export replaces its previous version atomically, but only a regular file.
+pub fn export_drawing(
+    root: &Path,
+    note_path: &str,
+    format: &str,
+    bytes: &[u8],
+    expected_root: &str,
+) -> Result<String, &'static str> {
+    if expected_root.is_empty() {
+        return Err("invalid_drawing_export");
+    }
+    if expected_root != display_path(root) {
+        return Err("VAULT_CHANGED");
+    }
+    let lower = note_path.to_ascii_lowercase();
+    if note_path.len() > MAX_UPLOAD_FOLDER_BYTES + MAX_UPLOAD_NAME_BYTES
+        || !lower.ends_with(".excalidraw.md")
+        || !note_path.split('/').all(is_upload_component)
+    {
+        return Err("invalid_drawing_export");
+    }
+    if bytes.len() > MAX_UPLOAD_BYTES {
+        return Err("attachment_too_large");
+    }
+    match format {
+        "png" => validate_image(bytes, "image/png")?,
+        "svg" => {
+            let text = std::str::from_utf8(bytes).map_err(|_| "invalid_attachment_format")?;
+            let start = text.trim_start().trim_start_matches('\u{feff}');
+            let lower = text.to_ascii_lowercase();
+            if !(start.starts_with("<svg") || start.starts_with("<?xml"))
+                || !lower.contains("<svg")
+                || ["<script", "<foreignobject", "<!doctype", "<!entity", "javascript:"]
+                    .iter()
+                    .any(|needle| lower.contains(needle))
+            {
+                return Err("invalid_attachment_format");
+            }
+        }
+        _ => return Err("invalid_drawing_export"),
+    }
+    let (parent, name) = note_path.rsplit_once('/').unwrap_or(("", note_path));
+    let directory = public_folder_path(root, parent).map_err(|error| match error {
+        PublicFolderError::Unavailable(_) => "attachment_unavailable",
+        _ => "invalid_drawing_export",
+    })?;
+    let target_name = format!("{}.{format}", &name[..name.len() - 3]);
+    let target = directory.join(&target_name);
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if !meta.is_file() || is_link(&meta) => return Err("invalid_drawing_export"),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("attachment_unavailable"),
+    }
+    let mut file = tempfile::Builder::new()
+        .prefix(".lgo-attachment-")
+        .suffix(".tmp")
+        .tempfile_in(&directory)
+        .map_err(|_| "attachment_unavailable")?;
+    file.write_all(bytes)
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|_| "attachment_unavailable")?;
+    file.persist(&target).map_err(|_| "attachment_unavailable")?;
+    Ok(if parent.is_empty() {
+        target_name
+    } else {
+        format!("{parent}/{target_name}")
+    })
 }
 
 fn read_error(error: std::io::Error) -> &'static str {
@@ -437,6 +526,51 @@ mod tests {
         assert_eq!(save_attachment(&root, "", "a.png", &bytes, ""), Err("invalid_attachment_request"));
         assert_eq!(save_attachment(&root, "", "a.png", &bytes, "/other"), Err("VAULT_CHANGED"));
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn svg_attachments_are_read_as_text_images() {
+        let (_temp, root) = fixture();
+        fs::write(root.join("Plan.excalidraw.svg"), "<?xml version=\"1.0\"?>\n<SVG xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        fs::write(root.join("fake.svg"), b"\x89PNG not svg").unwrap();
+        fs::write(root.join("text.svg"), "hello").unwrap();
+        let (mime, bytes) = read_attachment(&root, "Plan.excalidraw.svg").unwrap();
+        assert_eq!(mime, "image/svg+xml");
+        assert!(bytes.starts_with(b"<?xml"));
+        assert_eq!(read_attachment(&root, "fake.svg"), Err("invalid_attachment_format"));
+        assert_eq!(read_attachment(&root, "text.svg"), Err("invalid_attachment_format"));
+    }
+
+    #[test]
+    fn export_drawing_replaces_sibling_image_atomically() {
+        let (_temp, root) = fixture();
+        let expected = display_path(&root);
+        fs::create_dir(root.join("Plans")).unwrap();
+        let path = export_drawing(&root, "Plans/Map.excalidraw.md", "png", &png(), &expected).unwrap();
+        assert_eq!(path, "Plans/Map.excalidraw.png");
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>"#;
+        assert_eq!(
+            export_drawing(&root, "Plans/Map.excalidraw.md", "svg", svg, &expected).unwrap(),
+            "Plans/Map.excalidraw.svg"
+        );
+        let other = {
+            let mut bytes = Vec::new();
+            image::RgbaImage::new(3, 3).write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png).unwrap();
+            bytes
+        };
+        export_drawing(&root, "Plans/Map.excalidraw.md", "png", &other, &expected).unwrap();
+        assert_eq!(fs::read(root.join("Plans/Map.excalidraw.png")).unwrap(), other);
+        assert_no_staging(&root.join("Plans"));
+
+        let bad_svg = br#"<svg><script>alert(1)</script></svg>"#;
+        assert_eq!(export_drawing(&root, "Plans/Map.excalidraw.md", "svg", bad_svg, &expected), Err("invalid_attachment_format"));
+        assert_eq!(export_drawing(&root, "Plans/Map.md", "png", &png(), &expected), Err("invalid_drawing_export"));
+        assert_eq!(export_drawing(&root, "../Map.excalidraw.md", "png", &png(), &expected), Err("invalid_drawing_export"));
+        assert_eq!(export_drawing(&root, "Plans/Map.excalidraw.md", "gif", &png(), &expected), Err("invalid_drawing_export"));
+        assert_eq!(export_drawing(&root, "Missing/Map.excalidraw.md", "png", &png(), &expected), Err("invalid_drawing_export"));
+        assert_eq!(export_drawing(&root, "Plans/Map.excalidraw.md", "png", &png(), "/other"), Err("VAULT_CHANGED"));
+        fs::create_dir(root.join("Plans/Dir.excalidraw.png")).unwrap();
+        assert_eq!(export_drawing(&root, "Plans/Dir.excalidraw.md", "png", &png(), &expected), Err("invalid_drawing_export"));
     }
 
     #[test]

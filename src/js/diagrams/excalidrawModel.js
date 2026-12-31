@@ -13,6 +13,9 @@ const text = (val, max = 4096) => typeof val === 'string' ? val.slice(0, max) : 
 const choice = (val, choices, fallback) => choices.includes(val) ? val : fallback;
 export const color = (val, fallback) => typeof val === 'string' &&
   /^(?:#[a-f\d]{3,8}|transparent)$/i.test(val) ? val : fallback;
+// Only vault wiki links are kept on elements: never URLs or scripts.
+export const wikiLink = (val) => typeof val === 'string' && /^\[\[[^\[\]\r\n]{1,1000}\]\]$/.test(val.trim())
+  ? val.trim() : null;
 
 function pair(value, fallback = [0, 0], min, max) {
   return Array.isArray(value) && value.length === 2 ? value.map((v) => num(v, 0, min, max)) : fallback;
@@ -74,7 +77,7 @@ function binding(value) {
 const arrowheads = [null, 'arrow', 'bar', 'circle', 'circle_outline', 'triangle', 'triangle_outline',
   'diamond', 'diamond_outline', 'crowfoot_one', 'crowfoot_many', 'crowfoot_one_or_many'];
 
-function toElement(raw, files, budget) {
+function toElement(raw, files, budget, wikiLinks = false) {
   if (!record(raw) || !id(raw.id) || !TYPES.has(raw.type)) return null;
   const { type } = raw;
   if (type === 'image' && (!id(raw.fileId) || !files[raw.fileId])) return null;
@@ -101,7 +104,7 @@ function toElement(raw, files, budget) {
     boundElements: Array.isArray(raw.boundElements)
       ? raw.boundElements.slice(0, MAX_ELEMENTS).filter((entry) => record(entry) &&
         id(entry.id) && ['arrow', 'text'].includes(entry.type)).map(({ id, type }) => ({ id, type })) : null,
-    link: null,
+    link: wikiLinks ? wikiLink(raw.link) : null,
   };
   if (type === 'text') Object.assign(el, {
     text: text(raw.text), originalText: text(raw.originalText ?? raw.text),
@@ -146,7 +149,11 @@ export function safeAppState(raw) {
   };
 }
 
-export function readScene(content) {
+/**
+ * `options.files`: extra scene files (vault images of a Markdown drawing) that are
+ * not part of `content`; `options.wikiLinks`: keep `[[...]]` element links.
+ */
+export function readScene(content, options = {}) {
   if (typeof content !== 'string') throw new Error('invalid');
   if (utf8Length(content) > MAX_DIAGRAM_BYTES) throw new Error('limit');
   let raw;
@@ -155,7 +162,8 @@ export function readScene(content) {
   if (raw?.type !== 'excalidraw' || !Array.isArray(raw.elements) ||
       !raw.elements.every((element) => record(element) && typeof element.type === 'string')) throw new Error('invalid');
   if (raw.elements.length > MAX_ELEMENTS) throw new Error('limit');
-  const files = rasterFiles(raw.files);
+  const files = rasterFiles(options.files ? { ...(record(raw.files) ? raw.files : {}), ...options.files } : raw.files);
+  const wikiLinks = options.wikiLinks === true;
   const budget = { points: 0 };
   const seen = new Set();
   const originals = new Map();
@@ -167,11 +175,11 @@ export function readScene(content) {
       if (seen.has(original.id)) throw new Error('invalid');
       seen.add(original.id);
     }
-    const el = toElement(original, files, budget);
+    const el = toElement(original, files, budget, wikiLinks);
     if (el) { originals.set(el.id, original); elements.push(el); }
     else omitted.push(original);
   }
-  return { raw, originals, omitted, elements, files, appState: safeAppState(raw.appState) };
+  return { raw, originals, omitted, elements, files, wikiLinks, appState: safeAppState(raw.appState) };
 }
 
 export const elementRevision = (el) => JSON.stringify([el.id, el.version, el.versionNonce, el.isDeleted, el.index]);
@@ -195,8 +203,15 @@ export function mergeScene(scene, serialized, baseline = new Map()) {
     const original = scene.originals.get(element.id);
     // An unrelated edit must not persist the render-safety projection
     // (clamped coordinates, labels, etc.) over untouched native data.
-    elements.push(original && baseline.get(element.id) === elementRevision(element)
-      ? original : { ...original, ...element, link: original?.link ?? null });
+    if (original && baseline.get(element.id) === elementRevision(element)) {
+      elements.push(original);
+      continue;
+    }
+    const merged = { ...original, ...element,
+      link: scene.wikiLinks ? wikiLink(element.link) : original?.link ?? null };
+    // The Obsidian plugin rebuilds text from `rawText`: keep it in sync with an edit.
+    if (typeof original?.rawText === 'string' && element.type === 'text') merged.rawText = element.originalText ?? element.text;
+    elements.push(merged);
   }
   for (const bucket of buckets.values()) elements.push(...bucket);
   return JSON.stringify({

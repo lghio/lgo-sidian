@@ -3,10 +3,46 @@ import assert from 'node:assert/strict';
 import {
   attachmentFolder, attachmentLinksText, attachmentSaveErrorKey, createAttachmentSettings,
   embedLinkTarget, normalizeAttachmentSubfolder, pastedImageName, pickImageFiles, sanitizeAttachmentName,
+  DEFAULT_PASTE_PATTERN, createPasteNameSettings, expandPasteName, formatPasteDate, frontmatterImageNameKey, uniquePasteName,
 } from '../src/js/attachmentPaste.js';
 
 const file = (name, type, size = 3) => ({ name, type, size });
 const transfer = (files, text = '') => ({ files, getData: (type) => (type === 'text/plain' ? text : '') });
+
+test('paste rename pattern expands date, note name and frontmatter key', () => {
+  const date = new Date(2026, 2, 7, 9, 5, 4);
+  assert.equal(formatPasteDate('YYYY_MM_DD-HH[h]mm', date), '2026_03_07-09h05');
+  assert.equal(formatPasteDate('YY-M-D H:m:s [MM]', date), '26-3-7 9:5:4 MM');
+  assert.equal(expandPasteName(DEFAULT_PASTE_PATTERN, { date, fileName: 'Réunion.md' }), '2026_03_07-09h05-Réunion');
+  assert.equal(expandPasteName('{{imageNameKey}}-{{DATE}}', { date, imageNameKey: 'proj' }), 'proj-20260307090504');
+  assert.equal(expandPasteName('a/b:{{fileName}}', { date, fileName: 'x#y.md' }), 'a-b-x-y');
+  assert.equal(expandPasteName('{{imageNameKey}}', { date }), 'image');
+  assert.equal(frontmatterImageNameKey('---\ntitle: T\nimageNameKey: "projet"\n---\nimageNameKey: no'), 'projet');
+  assert.equal(frontmatterImageNameKey('imageNameKey: body only'), '');
+});
+
+test('pasted names get -1, -2 suffixes; drops keep their name', () => {
+  assert.equal(uniquePasteName('n', 'png', []), 'n.png');
+  assert.equal(uniquePasteName('n', 'png', ['N.png', 'n-1.png']), 'n-2.png');
+  const two = pickImageFiles(transfer([file('a.png', 'image/png'), file('b.jpg', 'image/jpeg'), file('c.png', 'image/png')]),
+    { pasteStem: 'shot', taken: ['shot.png'] });
+  assert.deepEqual(two.files.map((entry) => entry.name), ['shot-1.png', 'shot.jpg', 'shot-2.png']);
+  const dropped = pickImageFiles(transfer([file('a.png', 'image/png')]), { kind: 'drop', pasteStem: 'shot' });
+  assert.deepEqual(dropped.files.map((entry) => entry.name), ['a.png']);
+});
+
+test('paste pattern setting persists, resets to default and rejects long patterns', () => {
+  const data = new Map();
+  const storage = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v), removeItem: (k) => data.delete(k) };
+  const settings = createPasteNameSettings(storage);
+  assert.equal(settings.get(), DEFAULT_PASTE_PATTERN);
+  assert.deepEqual(settings.set('{{fileName}}'), { changed: true, persisted: true });
+  assert.equal(createPasteNameSettings(storage).get(), '{{fileName}}');
+  assert.deepEqual(settings.set('x'.repeat(201)), { changed: false, invalid: true });
+  settings.set('  ');
+  assert.equal(settings.get(), DEFAULT_PASTE_PATTERN);
+  assert.equal(data.size, 0);
+});
 
 test('pasted images get Obsidian-style local timestamp names', () => {
   const date = new Date(2026, 11, 31, 4, 5, 6);

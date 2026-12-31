@@ -16,6 +16,8 @@ export const THEME_SCHEMES = Object.freeze({
   nord: 'dark',
   'solarized-light': 'light',
   'solarized-dark': 'dark',
+  dracula: 'dark',
+  alucard: 'light',
 });
 
 /** Ordre du sélecteur des Paramètres ; « system » est la valeur par défaut. */

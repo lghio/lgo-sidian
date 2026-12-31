@@ -1,7 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import '@excalidraw/excalidraw/index.css';
-import { readScene, mergeScene, safeAppState, localRaster, elementRevision } from './excalidrawModel.js';
+import { readScene, mergeScene, safeAppState, localRaster, elementRevision, wikiLink } from './excalidrawModel.js';
 import { t } from '../i18n.js';
 import { isDarkTheme, THEME_CHANGE_EVENT } from '../theme.js';
 
@@ -100,8 +100,8 @@ async function makeExport(scene, format, maxSize) {
     (blob) => blob ? resolve(blob) : reject(new Error('invalid')), 'image/png'));
 }
 
-export function preview(content) {
-  return makeExport(readScene(content), 'png', 960);
+export function preview(content, options) {
+  return makeExport(readScene(content, options), 'png', 960);
 }
 
 const el = React.createElement;
@@ -113,14 +113,18 @@ class EditorBoundary extends React.Component {
   render() { return this.state.failed ? el('p', { role: 'alert' }, t('diagramUnavailable')) : this.props.children; }
 }
 
-export async function mount(host, { content, lang = 'fr', dark = isDarkTheme(), onChange, signal }) {
-  const scene = readScene(content);
-  const { Excalidraw, MainMenu, serializeAsJSON } = await sdk();
+export async function mount(host, { content, lang = 'fr', dark = isDarkTheme(), onChange, signal,
+  readOptions, onLinkOpen, acceptDrop, onDrop }) {
+  const scene = readScene(content, readOptions);
+  const { Excalidraw, MainMenu, serializeAsJSON, viewportCoordsToSceneCoords, convertToExcalidrawElements } = await sdk();
   signal?.throwIfAborted();
   const wrapper = host.ownerDocument.createElement('div');
   wrapper.className = 'excalidraw-host';
+  let api;
   // Keep the upstream secondary import and link handlers away from untrusted
-  // content. The application owns file intake, export and persistence.
+  // content. The application owns file intake, export and persistence; only
+  // vault paths dragged from the explorer (`acceptDrop`) and `[[wiki]]` links
+  // (`onLinkOpen`) are handed back to it.
   const abort = new AbortController();
   for (const event of ['dragover', 'drop', 'click', 'auxclick', 'paste']) {
     wrapper.addEventListener(event, (e) => {
@@ -128,7 +132,23 @@ export async function mount(host, { content, lang = 'fr', dark = isDarkTheme(), 
       if (event === 'paste' && e.target.closest('textarea,input,[contenteditable="true"]')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      if (event === 'click' || event === 'auxclick') {
+        const link = wikiLink(e.target.closest('a').textContent);
+        if (link) onLinkOpen?.(link, e);
+        return;
+      }
+      const payload = (event === 'dragover' || event === 'drop') && acceptDrop?.(e.dataTransfer);
+      if (event === 'dragover' && payload) e.dataTransfer.dropEffect = 'copy';
+      if (event === 'drop' && payload && api) void dropped(payload, e);
     }, { capture: true, signal: abort.signal });
+  }
+  async function dropped(payload, event) {
+    const point = viewportCoordsToSceneCoords({ clientX: event.clientX, clientY: event.clientY }, api.getAppState());
+    const result = await onDrop(payload, point);
+    if (!result || abort.signal.aborted) return;
+    if (result.files?.length) api.addFiles(result.files);
+    const added = convertToExcalidrawElements(result.elements, { regenerateIds: true });
+    api.updateScene({ elements: [...api.getSceneElementsIncludingDeleted(), ...added] });
   }
   host.append(wrapper);
   const root = createRoot(wrapper);
@@ -163,7 +183,12 @@ export async function mount(host, { content, lang = 'fr', dark = isDarkTheme(), 
       handleKeyboardGlobally: false,
       aiEnabled: false,
       validateEmbeddable: () => false,
-      onLinkOpen: (_element, event) => event.preventDefault(),
+      excalidrawAPI: (instance) => { api = instance; },
+      onLinkOpen: (element, event) => {
+        event.preventDefault();
+        const link = wikiLink(element.link);
+        if (link) onLinkOpen?.(link, event.detail?.nativeEvent ?? event);
+      },
       onPaste: () => false,
       UIOptions: { canvasActions: { export: false, loadScene: false, saveToActiveFile: false, saveAsImage: false },
         tools: { image: false } },
@@ -191,7 +216,9 @@ export async function mount(host, { content, lang = 'fr', dark = isDarkTheme(), 
     : content;
   return {
     serialize,
-    export: (format) => makeExport(readScene(serialize()), format, 2048),
+    // The live state already went through the SDK; it may hold vault images
+    // that are not part of the serialized size budget.
+    export: (format) => makeExport(state ?? scene, format, 2048),
     destroy,
   };
 }

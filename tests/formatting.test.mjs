@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EditorState, EditorSelection } from '@codemirror/state';
 import {
   wrapSelection, toggleLinePrefix, insertSnippet, continueList, wikiLinkContext,
+  setHeading, wrapBlock, insertRule, stripFormatting, clearFormatting, nextCase, changeCase,
 } from '../src/js/formatting.js';
 
 function makeView(doc, from = doc.length, to = from) {
@@ -96,4 +97,75 @@ test('table snippet is inserted with cursor in first cell', () => {
   insertSnippet(v, '| A | B |\n| :--- | :--- |\n|  |  |\n', 2);
   assert.ok(text(v).startsWith('| A | B |'));
   assert.equal(v.state.selection.main.anchor, 2);
+});
+
+test('heading menu sets H1-H6, toggles the same level off and 0 makes a paragraph', () => {
+  const v = makeView('Titre\nSuite', 0, 8);
+  setHeading(v, 4);
+  assert.equal(text(v), '#### Titre\n#### Suite');
+  setHeading(v, 6);
+  assert.equal(text(v), '###### Titre\n###### Suite');
+  setHeading(v, 6);
+  assert.equal(text(v), 'Titre\nSuite');
+  const one = makeView('## Deux', 3);
+  setHeading(one, 1);
+  assert.equal(text(one), '# Deux');
+  setHeading(one, 0);
+  assert.equal(text(one), 'Deux');
+});
+
+test('highlight wraps with == and code/math blocks wrap the selection on their own lines', () => {
+  const h = makeView('mot', 0, 3);
+  wrapSelection(h, '==');
+  assert.equal(text(h), '==mot==');
+  const code = makeView('avant x = 1 après', 6, 11);
+  wrapBlock(code, '```');
+  assert.equal(text(code), 'avant \n```\nx = 1\n```\n après');
+  assert.equal(code.state.sliceDoc(code.state.selection.main.from, code.state.selection.main.to), 'x = 1');
+  const math = makeView('', 0);
+  wrapBlock(math, '$$');
+  assert.equal(text(math), '$$\n\n$$');
+  assert.equal(math.state.selection.main.anchor, 3);
+});
+
+test('horizontal rule never turns the previous line into a setext heading', () => {
+  const v = makeView('Paragraphe', 3);
+  insertRule(v);
+  assert.equal(text(v), 'Paragraphe\n\n---\n');
+  const blank = makeView('Texte\n', 6);
+  insertRule(blank);
+  assert.equal(text(blank), 'Texte\n\n---\n');
+  const empty = makeView('', 0);
+  insertRule(empty);
+  assert.equal(text(empty), '---\n');
+});
+
+test('clear formatting strips inline markers and heading/quote prefixes but keeps snake_case and links', () => {
+  assert.equal(stripFormatting('## **Gras** *ital* ~~barré~~ ==surligné== `code` __fort__ _em_ snake_case [l](u)'),
+    'Gras ital barré surligné code fort em snake_case [l](u)');
+  assert.equal(stripFormatting('> > citation **x**\n- liste'), 'citation x\n- liste');
+  const v = makeView('# Titre **gras**\nautre', 3);
+  clearFormatting(v);
+  assert.equal(text(v), 'Titre gras\nautre');
+});
+
+test('change case cycles UPPER, Title, lower on the selection or the word at the cursor', () => {
+  assert.equal(nextCase('été chaud'), 'ÉTÉ CHAUD');
+  assert.equal(nextCase('ÉTÉ CHAUD'), 'Été Chaud');
+  assert.equal(nextCase('Été Chaud'), 'été chaud');
+  const v = makeView('un mot ici', 4);
+  changeCase(v);
+  assert.equal(text(v), 'un MOT ici');
+});
+
+test('embed completion offers attachments only after ![[ with unique basenames', () => {
+  const notes = [{ name: 'Note', relativePath: 'Note.md' }];
+  const files = [{ relativePath: 'img/a.png' }, { relativePath: 'x/b.png' }, { relativePath: 'y/b.png' }];
+  const embed = makeView('![[', 3);
+  const res = wikiLinkContext({ state: embed.state, pos: 3 }, notes, files);
+  assert.deepEqual(res.options.map((o) => o.label), ['a.png', 'x/b.png', 'y/b.png', 'Note']);
+  res.options[0].apply(embed, res.options[0], res.from, 3);
+  assert.equal(text(embed), '![[a.png]]');
+  const link = makeView('[[', 2);
+  assert.deepEqual(wikiLinkContext({ state: link.state, pos: 2 }, notes, files).options.map((o) => o.label), ['Note']);
 });

@@ -3,6 +3,7 @@ import { decodeWikiTarget } from '../utils.js';
 import { decodeDiagramLink, diagramFormat, MAX_DIAGRAM_BYTES } from './paths.js';
 import { loadDiagramEngine } from './engines.js';
 import { decodeExcalidrawDrawing, extractExcalidrawDrawing, findExcalidrawDrawing } from './excalidrawMarkdown.js';
+import { parseExcalidrawNote } from './excalidrawNote.js';
 
 // Serialize the heavier rasterization work and share in-flight requests within
 // a single Markdown render / Live Preview context.
@@ -19,8 +20,8 @@ function queuePreviews(load, isCurrent) {
   };
 }
 
-async function previewData(engine, content) {
-  const png = await engine.preview(content);
+async function previewData(engine, content, options) {
+  const png = await engine.preview(content, options);
   if (png.type !== 'image/png' || png.size > 8 * 1024 * 1024) throw new Error('invalid');
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -28,6 +29,37 @@ async function previewData(engine, content) {
     reader.addEventListener('error', reject, { once: true });
     reader.readAsDataURL(png);
   });
+}
+
+// Shared by preview renders in one web vault session. A watcher refresh can
+// rebuild every widget even when the missing diagram itself hasn't changed.
+export function cacheMissingDiagramReads(read, now = () => performance.now()) {
+  const cooldown = 30_000;
+  const entries = new Map();
+  return (path) => {
+    const previous = entries.get(path);
+    if (previous && now() < previous.until) return previous.result;
+    entries.delete(path);
+    if (entries.size >= 64) entries.delete(entries.keys().next().value);
+    const entry = { until: now() + cooldown };
+    entry.result = Promise.resolve().then(() => read(path)).then((diagram) => {
+      if (entries.get(path) === entry) entries.delete(path);
+      return diagram;
+    }, (error) => {
+      if (entries.get(path) === entry) {
+        if (error?.status === 404 && error.code === 'diagram_not_found') {
+          // Native files are not tracked by the Markdown/attachment watcher.
+          // Retry on a subsequent render after a short cooldown.
+          entry.until = now() + cooldown;
+        } else {
+          entries.delete(path);
+        }
+      }
+      throw error;
+    });
+    entries.set(path, entry);
+    return entry.result;
+  };
 }
 
 export function createDiagramPreviewLoader(read, isCurrent) {
@@ -39,20 +71,24 @@ export function createDiagramPreviewLoader(read, isCurrent) {
   }, isCurrent);
 }
 
-export function createExcalidrawMarkdownPreviewLoader(readNote, isCurrent) {
+/** `loadFiles(embedded)`: scene files of the note's `Embedded Files` (vault images). */
+export function createExcalidrawMarkdownPreviewLoader(readNote, isCurrent, loadFiles = async () => ({})) {
   return queuePreviews(async (path) => {
     const { content } = await readNote(path);
     if (!isCurrent()) return null;
     const drawing = extractExcalidrawDrawing(content);
-    return drawing ? loadExcalidrawPreview(drawing, isCurrent) : null;
+    if (!drawing || drawing.message) return drawing;
+    const embedded = parseExcalidrawNote(content)?.embedded;
+    const files = embedded?.size ? await loadFiles(embedded).catch(() => ({})) : {};
+    return isCurrent() ? loadExcalidrawPreview(drawing, isCurrent, files) : null;
   }, isCurrent);
 }
 
-async function loadExcalidrawPreview(drawing, isCurrent = () => true) {
+async function loadExcalidrawPreview(drawing, isCurrent = () => true, files) {
   if (drawing.message) return drawing;
   try {
     const engine = await loadDiagramEngine('excalidraw');
-    return isCurrent() ? { data: await previewData(engine, drawing.json) } : null;
+    return isCurrent() ? { data: await previewData(engine, drawing.json, files ? { files } : undefined) } : null;
   } catch {
     return { message: 'diagramPreviewUnavailable' };
   }

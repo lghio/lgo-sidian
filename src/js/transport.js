@@ -137,6 +137,26 @@ export async function saveAttachment(folder, name, bytes, expectedRoot) {
   return data;
 }
 
+/** Écrit l'export automatique `Nom.excalidraw.png|svg` à côté de `Nom.excalidraw.md` (remplace l'ancien). */
+export async function exportDrawing(notePath, format, bytes, expectedRoot) {
+  if (IS_TAURI) {
+    return invoke('export_drawing_cmd', bytes, {
+      headers: {
+        'x-lgo-note': encodeURIComponent(notePath),
+        'x-lgo-format': encodeURIComponent(format),
+        'x-lgo-expected-root': encodeURIComponent(expectedRoot ?? ''),
+      },
+    });
+  }
+  const query = new URLSearchParams({ expectedRoot: expectedRoot ?? '', notePath, format });
+  const headers = authHeaders('application/json');
+  headers['Content-Type'] = 'application/octet-stream';
+  const res = await fetch(`/api/drawings/export?${query}`, { method: 'PUT', headers, body: bytes, cache: 'no-store' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw responseError(res, data);
+  return data.relativePath;
+}
+
 export async function createNote(folder, title, expectedRoot) {
   if (!IS_TAURI) return request('POST', '/api/notes', { folder, title });
   return invoke('create_note_cmd', { folder, title, expectedRoot });
@@ -183,6 +203,12 @@ export function renameFolder(rename, expectedRoot) {
 export function renameAttachment(rename, expectedRoot) {
   return IS_TAURI ? invoke('rename_attachment_cmd', { request: rename, expectedRoot })
     : request('POST', `/api/vault/rename-attachment?${new URLSearchParams({ expectedRoot })}`, rename);
+}
+
+// Rewrites links after a move/rename; called in the background once the move succeeded.
+export function updateLinks(update, expectedRoot) {
+  return IS_TAURI ? invoke('update_links_cmd', { request: update, expectedRoot })
+    : request('POST', `/api/links/update?${new URLSearchParams({ expectedRoot })}`, update);
 }
 
 // Desktop only: the web/Docker build has no access to the host file manager.
@@ -371,6 +397,19 @@ export async function saveTagTree(tree, expectedRoot) {
   return IS_TAURI
     ? invoke('save_tag_tree_cmd', { tree, expectedRoot })
     : request('PUT', '/api/tag-tree', tree);
+}
+
+/** Apparence des fichiers/dossiers : `{ version, items, rules, folderLevelColors, inheritColors }`. */
+export async function getFileStyles(expectedRoot) {
+  return IS_TAURI
+    ? invoke('get_file_styles_cmd', { expectedRoot })
+    : request('GET', '/api/file-styles');
+}
+
+export async function saveFileStyles(styles, expectedRoot) {
+  return IS_TAURI
+    ? invoke('save_file_styles_cmd', { styles, expectedRoot })
+    : request('PUT', '/api/file-styles', styles);
 }
 
 export async function reindexVault(expectedRoot) {

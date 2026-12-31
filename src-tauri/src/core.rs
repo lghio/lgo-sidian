@@ -2,6 +2,7 @@
 mod attachment_text;
 pub mod attachments;
 pub mod bookmarks;
+pub mod file_styles;
 pub mod dashboard;
 pub mod diagrams;
 pub mod indexes;

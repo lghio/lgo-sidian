@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt::Write as _, io::Write as _, path::Path};
+use std::{collections::BTreeMap, fmt::Write as _, fs, io::Write as _, path::Path};
 
 use comrak::{
     html::{format_node_default, ChildRendering},
@@ -112,6 +112,11 @@ comrak::create_formatter!(EmbedFormatter<BTreeMap<usize, String>>, {
         }
         return format_node_default(context, node, entering);
     },
+    // Only produced by `highlight_marks` (the `spoiler` extension stays disabled).
+    NodeValue::SpoileredText => |context, entering| {
+        context.write_all(if entering { b"<mark>" } else { b"</mark>" })?;
+        return Ok(ChildRendering::HTML);
+    },
 });
 
 /// Obsidian image size syntax: `300` (width) or `300x200` (width × height).
@@ -222,6 +227,106 @@ fn rewrite_markdown_images<'a>(doc: &'a AstNode<'a>, scope: &EmbedScope<'_>) {
     }
 }
 
+/// Split a text into plain pieces and `==` markers (runs of exactly two `=`).
+fn split_marks(text: &str) -> Vec<(String, bool)> {
+    let mut pieces: Vec<(String, bool)> = Vec::new();
+    let mut plain = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '=' {
+            plain.push(ch);
+            continue;
+        }
+        let mut run = 1;
+        while chars.peek() == Some(&'=') {
+            chars.next();
+            run += 1;
+        }
+        if run == 2 {
+            if !plain.is_empty() {
+                pieces.push((std::mem::take(&mut plain), false));
+            }
+            pieces.push(("==".to_owned(), true));
+        } else {
+            plain.extend(std::iter::repeat_n('=', run));
+        }
+    }
+    if !plain.is_empty() {
+        pieces.push((plain, false));
+    }
+    pieces
+}
+
+fn mark_edge(node: Option<&AstNode<'_>>, first: bool) -> bool {
+    let Some(node) = node else { return false };
+    match &node.data.borrow().value {
+        NodeValue::Text(text) => {
+            let ch = if first { text.chars().next() } else { text.chars().last() };
+            ch.is_some_and(|ch| !ch.is_whitespace())
+        }
+        NodeValue::SoftBreak | NodeValue::LineBreak => false,
+        _ => true,
+    }
+}
+
+/// Obsidian `==highlight==` (comrak 0.39 has no such extension): pair `==` markers
+/// among sibling inline nodes and wrap what lies between them in a `SpoileredText`
+/// node, rendered as `<mark>`. Code spans and math keep their literal `==`.
+fn highlight_marks<'a>(arena: &'a Arena<AstNode<'a>>, doc: &'a AstNode<'a>) {
+    let parents: Vec<_> = doc
+        .descendants()
+        .filter(|node| !matches!(node.data.borrow().value, NodeValue::Image(_)))
+        .filter(|node| {
+            node.children().any(|child| {
+                matches!(&child.data.borrow().value, NodeValue::Text(text) if text.contains("=="))
+            })
+        })
+        .collect();
+    for parent in parents {
+        let mut markers = Vec::new();
+        let children: Vec<_> = parent.children().collect();
+        for child in children {
+            let text = match &child.data.borrow().value {
+                NodeValue::Text(text) if text.contains("==") => text.clone(),
+                _ => continue,
+            };
+            for (piece, marker) in split_marks(&text) {
+                let node: &'a AstNode<'a> = arena.alloc(NodeValue::Text(piece).into());
+                child.insert_before(node);
+                if marker {
+                    markers.push(node);
+                }
+            }
+            child.detach();
+        }
+        let mut index = 0;
+        while index < markers.len() {
+            let open = markers[index];
+            if !mark_edge(open.next_sibling(), true) {
+                index += 1;
+                continue;
+            }
+            let Some(end) = (index + 1..markers.len())
+                .find(|&end| mark_edge(markers[end].previous_sibling(), false))
+            else {
+                break;
+            };
+            let close = markers[end];
+            let mark: &'a AstNode<'a> = arena.alloc(NodeValue::SpoileredText.into());
+            open.insert_before(mark);
+            while let Some(node) = open.next_sibling() {
+                if node.same_node(close) {
+                    break;
+                }
+                mark.append(node);
+            }
+            open.detach();
+            close.detach();
+            index = end + 1;
+        }
+    }
+}
+
 fn markdown_literal(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -296,6 +401,29 @@ impl EmbedScope<'_> {
         self.files.resolve_file(self.stack.last().unwrap(), name)
     }
 
+    /// Obsidian links Excalidraw plugin notes without `.md`: `[[X.excalidraw]]`
+    /// means `X.excalidraw.md` unless a native `X.excalidraw` file exists.
+    fn excalidraw_note(&self, link: &Link) -> Option<String> {
+        let target = link.target;
+        if !target.to_ascii_lowercase().ends_with(".excalidraw")
+            || target.contains('#')
+            || target.starts_with(['/', '\\'])
+            || target.split(['/', '\\']).any(|part| part == "..")
+        {
+            return None;
+        }
+        let native = fs::symlink_metadata(self.root.join(target)).is_ok_and(|meta| meta.is_file());
+        if native {
+            return None;
+        }
+        let note = format!("{target}.md");
+        self.catalog
+            .resolve(self.stack.last().unwrap(), &note)
+            .ok()
+            .flatten()
+            .map(str::to_owned)
+    }
+
     fn embed(&mut self, link: &Link) -> Result<String, &'static str> {
         if self.remaining == 0 || self.bytes == 0 {
             return Err("depth");
@@ -344,7 +472,30 @@ fn render(content: &str, mut scope: Option<&mut EmbedScope<'_>>) -> String {
         for link in links {
             processed.push_str(&body[end..link.start]);
             let raw = &body[link.start..link.end];
-            if link.is_diagram() {
+            let excalidraw_note = if link.is_diagram() {
+                scope.as_deref().and_then(|scope| scope.excalidraw_note(&link))
+            } else {
+                None
+            };
+            if let Some(path) = excalidraw_note {
+                let note_link = Link { target: &path, ..link };
+                if link.embed && link.standalone {
+                    let scope = scope.as_deref_mut().expect("resolved with a scope");
+                    let html = scope.embed(&note_link).unwrap_or_else(|error| {
+                        format!(
+                            "<div class=\"note-embed\" data-embed-error=\"{error}\">{}</div>\n",
+                            html_text(raw)
+                        )
+                    });
+                    embeds.insert(link.line, html);
+                    processed.push_str(EMBED_MARKER);
+                } else if link.embed {
+                    processed.push_str(&markdown_literal(raw));
+                } else {
+                    let label = Link { target: &path, alias: link.alias.or(Some(link.target)), ..link };
+                    append_link(&mut processed, &label, Some(&path));
+                }
+            } else if link.is_diagram() {
                 if link.embed && link.standalone {
                     embeds.insert(link.line, format!(
                         "<figure class=\"diagram-embed\"><a href=\"vault-diagram:{}\">{}</a></figure>\n",
@@ -390,6 +541,7 @@ fn render(content: &str, mut scope: Option<&mut EmbedScope<'_>>) -> String {
     let input = if end == 0 { body } else { &processed };
     let arena = Arena::new();
     let doc = parse_document(&arena, input, &options);
+    highlight_marks(&arena, doc);
     if let Some(scope) = scope.as_deref() {
         rewrite_markdown_images(doc, scope);
     }
@@ -502,6 +654,29 @@ mod tests {
     }
 
     #[test]
+    fn excalidraw_link_without_md_falls_back_to_plugin_note() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir(root.join("Work")).unwrap();
+        fs::write(root.join("Work/Plan.excalidraw.md"), "plugin **note**").unwrap();
+        fs::write(root.join("Native.excalidraw"), "{}").unwrap();
+        fs::write(root.join("Native.excalidraw.md"), "shadowed note").unwrap();
+
+        let html = render_note_markdown(
+            root,
+            "![[Work/Plan.excalidraw]]\n\nSee [[Plan.excalidraw]].\n\n![[Native.excalidraw]]\n\n![[Missing.excalidraw]]",
+            "Source.md",
+        )
+        .unwrap();
+        assert!(html.contains("<div class=\"note-embed\"><a href=\"vault-note:Work/Plan.excalidraw.md\">"), "{html}");
+        assert!(html.contains("plugin <strong>note</strong>"), "{html}");
+        assert!(html.contains("<a href=\"vault-note:Work/Plan.excalidraw.md\">Plan.excalidraw</a>"), "{html}");
+        assert!(html.contains("href=\"vault-diagram:Native.excalidraw\""), "{html}");
+        assert!(!html.contains("shadowed note"), "{html}");
+        assert!(html.contains("href=\"vault-diagram:Missing.excalidraw\""), "{html}");
+    }
+
+    #[test]
     fn leaves_plain_markdown_untouched() {
         assert_eq!(strip_frontmatter("# Bonjour\n"), "# Bonjour\n");
     }
@@ -530,6 +705,21 @@ mod tests {
             "got: {}",
             html
         );
+    }
+
+    #[test]
+    fn highlight_marks_render_as_mark_outside_code() {
+        let html = render_markdown(
+            "Un ==mot **gras**== et ==a <b>== puis `==code==` a == b == c, x===y=== et ==non\n\n# ==Titre==",
+        );
+        assert!(
+            html.contains("Un <mark>mot <strong>gras</strong></mark> et <mark>a <!-- raw HTML omitted --></mark>"),
+            "got: {html}"
+        );
+        assert!(html.contains("<code>==code==</code>"), "got: {html}");
+        assert!(html.contains("a == b == c, x===y=== et ==non"), "got: {html}");
+        assert!(html.contains("<h1><mark>Titre</mark></h1>"), "got: {html}");
+        assert!(!render_markdown("<mark>x</mark>").contains("<mark>"));
     }
 
     #[test]

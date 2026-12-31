@@ -7,13 +7,13 @@ import {
   listBookmarks, toggleBookmark, queryTasks, getBacklinks, getOutgoingLinks, getUnlinkedMentions, linkMention,
   subscribeVaultEvents,
   setMenuState, subscribeMenuActions, quitApp,
-  listFolders, moveNote, renameFolder, renameAttachment, createFolder, listDashboard,
-  listTags, getTagTree, saveTagTree,
-  listAttachments, readAttachment, listGalleryImages, saveAttachment, revealNote,
+  listFolders, moveNote, renameFolder, renameAttachment, updateLinks, createFolder, listDashboard,
+  listTags, getTagTree, saveTagTree, getFileStyles, saveFileStyles,
+  listAttachments, readAttachment, listGalleryImages, saveAttachment, revealNote, exportDrawing,
 } from './transport.js';
 import {
   MAX_ATTACHMENT_UPLOAD_BYTES, attachmentFolder, attachmentLinksText, attachmentSaveErrorKey,
-  createAttachmentSettings, pickImageFiles,
+  createAttachmentSettings, pickImageFiles, createPasteNameSettings, expandPasteName, frontmatterImageNameKey,
 } from './attachmentPaste.js';
 import { createTagTreeView } from './tagTreeView.js';
 import {
@@ -41,15 +41,24 @@ import { createMenuStateSync, nativeActionCommand, quitSafely } from './nativeMe
 import { memoizeEmbedRenderer, translateEmbedErrors } from './embeds.js';
 import { errorKey, initDiagrams } from './diagrams/dialog.js';
 import { initInlineDiagram } from './diagrams/inlineDiagram.js';
+import { createDrawingExportSettings, initDrawingView } from './diagrams/drawingView.js';
+import { excalidrawNoteFor, loadEmbeddedFiles, newExcalidrawNote, VAULT_PATH_MIME } from './diagrams/excalidrawNote.js';
 import { loadDiagramEngine } from './diagrams/engines.js';
 import { createEmbeddedDiagram, newDiagramPath } from './diagrams/insertDiagram.js';
 import {
-  createDiagramPreviewLoader, createExcalidrawMarkdownPreviewLoader,
+  cacheMissingDiagramReads, createDiagramPreviewLoader, createExcalidrawMarkdownPreviewLoader,
   hydrateDiagramPreviews, hydrateExcalidrawMarkdownPreviews,
   prepareExcalidrawNotePreview, hydrateExcalidrawNotePreview,
 } from './diagrams/previews.js';
 import { decodeDiagramLink } from './diagrams/paths.js';
-import { countLinkSources, filterFolders, initMovePicker, moveErrorKey, moveNoteSafely, normalizeRenameInput } from './moveNote.js';
+import { filterFolders, initMovePicker, moveErrorKey, moveNoteSafely, normalizeRenameInput } from './moveNote.js';
+import { absoluteVaultPath, copyText } from './filePath.js';
+import { setupFormatToolbar } from './formatToolbar.js';
+import {
+  applyFileStyle, buildFileMeta, emptyFileStyles, normalizeFileStyles, relocateFileStyles, resolveFileStyle,
+  rulesNeedMeta, withItemStyle,
+} from './fileStyles.js';
+import { createFileStylePicker, initFileStyleSettings } from './fileStyleDialog.js';
 import { historyTarget, renameInHistory, stepTabHistory } from './tabHistory.js';
 import { attachmentMime, initAttachmentViewer, matchesAttachment } from './attachments.js';
 import { createGalleryHydrator, initGalleryLightbox } from './gallery.js';
@@ -76,6 +85,8 @@ const drawingButtons = document.querySelectorAll('.format-bar button[data-create
 const modules = createBuiltinModules();
 const spelling = createSpellcheckSettings();
 const attachmentSettings = createAttachmentSettings();
+const pasteNameSettings = createPasteNameSettings();
+const drawingExportSettings = createDrawingExportSettings();
 const diagramsEnabled = () => modules.isEnabled('diagrams');
 const SIDEBAR_VIEWS = ['files', 'recent', 'bookmarks', 'tags', 'outline'];
 
@@ -108,6 +119,8 @@ const state = {
     ? localStorage.getItem('sidebarView')
     : 'files',
   bookmarks: [],
+  fileStyles: emptyFileStyles(),
+  fileMeta: null,
   showSidecar: localStorage.getItem(SHOW_SIDECAR_KEY) === 'true',
 };
 
@@ -137,6 +150,7 @@ let tasksController = null;
 let updaterController = null;
 let diagrams = null;
 let inlineDiagram;
+let drawingView;
 let creatingDrawing = false;
 let switcher = null;
 let openMovePicker = null;
@@ -160,6 +174,12 @@ let pendingCrud = 0;
 let treeRename = null;
 let headerRename = null;
 let bookmarkToken = 0;
+let fileStylesToken = 0;
+let fileMetaToken = 0;
+let fileMetaTimer = 0;
+let fileStylePicker = null;
+let fileStyleSettings = null;
+let styleRenderPending = false;
 let statusKey = 'noNote';
 let statusClass = '';
 const syncMenu = createMenuStateSync(setMenuState);
@@ -210,8 +230,9 @@ const editor = createEditor($('cmHost'), {
   spellcheckLanguages: spelling.getLanguages(),
   getNotes: () => listedNotes(),
   getTags: () => vaultTagNames(),
+  getAttachments: () => (isLocked() ? [] : state.attachments),
   diagramContext: {
-    open: (path, position) => void inlineDiagram?.open(path, position),
+    open: (path, position) => void openInlineDiagram(path, position),
     update: () => inlineDiagram?.update(),
     language: getLanguage,
   },
@@ -386,6 +407,8 @@ function renderTreeFolder(folder, forceExpand, physicalFolders) {
   count.className = 'tree-count';
   count.textContent = String(countNotes(folder));
   btn.append(arrow, label, count);
+  styleTreeButton(btn, folder.path, true);
+  if (btn.firstChild !== arrow) btn.insertBefore(arrow, btn.firstChild);
   const group = document.createElement('ul');
   group.className = 'tree-group';
   group.hidden = !expanded;
@@ -407,6 +430,8 @@ function renderTreeFolder(folder, forceExpand, physicalFolders) {
       { key: 'newNoteInFolder', run: () => void showNewNoteDialog(folder.path) },
       { key: 'newFolderTitle', run: () => showNewFolderDialog(folder.path) },
       { key: 'renameFolder', run: () => startFolderRename(folder.path) },
+      { key: 'fileStyleMenu', run: () => void editFileStyle(folder.path) },
+      ...pathMenuEntries(folder.path),
     ]);
     btn.addEventListener('keydown', (event) => {
       if (event.key !== 'F2' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -468,6 +493,15 @@ function renderNoteItem(note, subText) {
   sub.className = 'note-sub';
   sub.textContent = subText;
   btn.appendChild(sub);
+  styleTreeButton(btn, note.relativePath, false);
+  // Drag a file onto a drawing (link or image) or into the editor (Obsidian wiki link).
+  btn.draggable = true;
+  btn.addEventListener('dragstart', (event) => {
+    const target = /\.md$/i.test(note.relativePath) ? note.relativePath.slice(0, -3) : note.relativePath;
+    event.dataTransfer.setData(VAULT_PATH_MIME, note.relativePath);
+    event.dataTransfer.setData('text/plain', `${isAttachment ? '!' : ''}[[${target}]]`);
+    event.dataTransfer.effectAllowed = 'copyLink';
+  });
   const openFile = (newTab) => void activateFile(note.relativePath, isAttachment ? 'attachment' : 'note', { newTab });
   btn.addEventListener('click', (event) => {
     // macOS may deliver Ctrl+click as contextmenu; Cmd+click is the direct action.
@@ -492,6 +526,8 @@ function renderNoteItem(note, subText) {
       key: 'revealInExplorer',
       run: () => void revealNote(note.relativePath, state.rootPath).catch((err) => showToast(String(err))),
     },
+    { key: 'fileStyleMenu', run: () => void editFileStyle(note.relativePath) },
+    ...pathMenuEntries(note.relativePath),
   ]);
   if (treeRename?.path === note.relativePath) {
     btn.hidden = true;
@@ -507,6 +543,25 @@ function renderNoteItem(note, subText) {
 
 function renderTreeItem(note) {
   return renderNoteItem(note, formatDate(note.modifiedAt));
+}
+
+// Obsidian "Copy path": vault-relative everywhere, absolute only on desktop where
+// the vault path belongs to this machine (the web root is a server path).
+async function copyFilePath(path, absolute = false) {
+  const text = absolute ? absoluteVaultPath(state.rootPath, path) : path;
+  if (!text) return;
+  showToast(await copyText(text) ? `${t('pathCopied')} ${text}` : t('pathCopyFailed'));
+}
+
+function activeFilePath() {
+  return state.dashboard ? '' : state.attachment ?? state.current?.relativePath ?? '';
+}
+
+function pathMenuEntries(path) {
+  return [
+    { key: 'copyRelativePath', run: () => void copyFilePath(path) },
+    IS_TAURI && { key: 'copyAbsolutePath', run: () => void copyFilePath(path, true) },
+  ];
 }
 
 const fileName = (path) => path.split('/').at(-1);
@@ -578,10 +633,11 @@ async function renameFolderTo(path, value) {
   if (!name || name === fileName(path)) return {};
   if (/[\\/]/.test(name)) return { message: 'renameInvalid' };
   return runPathRename(async (rootPath) => {
-    const renamed = await renameFolder({ folder: path, name, updateLinks: true }, rootPath);
+    const renamed = await renameFolder({ folder: path, name }, rootPath);
     const prefix = `${path}/`;
     const map = (p) => (p === path ? renamed.folder : p?.startsWith(prefix) ? `${renamed.folder}/${p.slice(prefix.length)}` : p);
-    return { map, links: renamed.links, notice: 'renameFolderDone' };
+    const moves = renamed.notes.map(([from, to]) => ({ from, to }));
+    return { map, moves, notice: 'renameFolderDone' };
   });
 }
 
@@ -593,8 +649,9 @@ async function renameAttachmentTo(path, value) {
   if (!name || `${name}${ext}` === fileName(path)) return {};
   if (/[\\/]/.test(name)) return { message: 'renameInvalid' };
   return runPathRename(async (rootPath) => {
-    const renamed = await renameAttachment({ relativePath: path, name: `${name}${ext}`, updateLinks: true }, rootPath);
-    return { map: (p) => (p === path ? renamed.relativePath : p), links: renamed.links, notice: 'renameAttachmentDone' };
+    const renamed = await renameAttachment({ relativePath: path, name: `${name}${ext}` }, rootPath);
+    const moves = [{ from: path, to: renamed.relativePath }];
+    return { map: (p) => (p === path ? renamed.relativePath : p), moves, attachment: true, notice: 'renameAttachmentDone' };
   });
 }
 
@@ -608,25 +665,49 @@ async function runPathRename(rename) {
   state.moving = true;
   updateInputLock();
   try {
-    const { map, links, notice } = await rename(rootPath);
+    const { map, moves, attachment, notice } = await rename(rootPath);
     if (vaultEpoch !== state.vaultEpoch || rootPath !== state.rootPath) return { message: 'moveConflict' };
     applyRenamedPaths(map);
-    await Promise.all([refreshList(), refreshAttachments(), refreshFolders(), loadBookmarksForVault()]);
-    const { current } = state;
-    if (current && !state.dirty && links?.updated.includes(current.relativePath)) {
-      const disk = await readNote(current.relativePath, rootPath);
-      if (current === state.current && !state.dirty) {
-        editor.reloadValue(disk.content);
-        Object.assign(current, disk);
-        schedulePreview();
-      }
-    }
-    return { notice: linkNotice(notice, links) };
+    await Promise.all([refreshList(), refreshAttachments(), refreshFolders(), loadBookmarksForVault(), loadFileStylesForVault()]);
+    rewriteLinksLater(moves, { attachment });
+    return { notice };
   } catch (error) {
     return { message: moveErrorKey(error) };
   } finally {
     endMoveNote();
   }
+}
+
+// Obsidian-like: links always follow a moved file. The rewrite runs after the
+// move, outside the input lock, so a large vault never freezes the interface.
+function rewriteLinksLater(moves, { attachment = false, movedPath } = {}) {
+  if (!moves?.length) return;
+  const { vaultEpoch, rootPath } = state;
+  void (async () => {
+    let links;
+    try {
+      links = await updateLinks({ moves, ...(attachment ? { attachment: true } : {}) }, rootPath);
+    } catch {
+      if (rootPath === state.rootPath) showToast(t('linksUpdateError'));
+      return;
+    }
+    if (vaultEpoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    const { current } = state;
+    if (current && !state.dirty && !state.moving && links.updated.includes(current.relativePath)) {
+      try {
+        const disk = await readNote(current.relativePath, rootPath);
+        if (current === state.current && !state.dirty && !state.moving) {
+          editor.reloadValue(disk.content);
+          Object.assign(current, disk);
+          drawingView?.reload(disk.content);
+          schedulePreview();
+        }
+      } catch { /* The watcher resyncs the note. */ }
+    }
+    if (links.updated.length) refreshDerivedViews();
+    const summary = linkSummary(links, movedPath);
+    if (summary) showToast(summary);
+  })();
 }
 
 function applyRenamedPaths(map) {
@@ -734,6 +815,29 @@ function renderNoteTitle() {
     renderNoteTitle();
   });
   host.append(button);
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'note-copy-path';
+  copy.title = t(IS_TAURI ? 'copyPathHeaderDesktop' : 'copyPathHeader');
+  copy.setAttribute('aria-label', t('copyRelativePath'));
+  copy.append(copySvgNode());
+  copy.addEventListener('click', (event) => void copyFilePath(path, IS_TAURI && event.shiftKey));
+  host.append(copy);
+}
+
+function copySvgNode() {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [tag, attrs] of [
+    ['rect', { x: 8, y: 8, width: 14, height: 14, rx: 2 }],
+    ['path', { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' }],
+  ]) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
+    svg.append(node);
+  }
+  return svg;
 }
 
 function revealFolder(folder) {
@@ -752,52 +856,27 @@ function revealFolder(folder) {
   target?.focus({ preventScroll: true });
 }
 
-// Obsidian-like: offer to rewrite the links pointing to a renamed or moved note.
-// Resolves to true/false, or null when the user cancels the whole operation.
-async function askUpdateLinks(path, rootPath) {
-  let backlinks;
-  try { backlinks = await getBacklinks(path, rootPath); } catch { return true; }
-  const count = countLinkSources(backlinks, path);
-  if (!count || rootPath !== state.rootPath) return true;
-  const dialog = $('linkUpdateDialog');
-  $('linkUpdateText').textContent = t(count === 1 ? 'linkUpdateQuestionSingle' : 'linkUpdateQuestionPlural')
-    .replace('{count}', String(count));
-  dialog.returnValue = '';
-  dialog.showModal();
-  dialog.querySelector('[value="update"]').focus();
-  return new Promise((resolve) => {
-    dialog.addEventListener('close', () => {
-      const action = dialog.returnValue;
-      resolve(action === 'update' ? true : action === 'skip' ? false : null);
-    }, { once: true });
-  });
-}
-
-function linkNotice(key, links, movedPath) {
-  if (!links) return key;
+function linkSummary(links, movedPath) {
   const updated = links.updated.filter((path) => path !== movedPath).length;
-  let text = t(key);
-  if (updated) text += ` ${t(updated === 1 ? 'linksUpdatedSingle' : 'linksUpdatedPlural').replace('{count}', String(updated))}`;
-  if (links.failed.length) text += ` ${t('linksFailed').replace('{paths}', links.failed.join(', '))}`;
-  return text;
+  const parts = [];
+  if (updated) parts.push(t(updated === 1 ? 'linksUpdatedSingle' : 'linksUpdatedPlural').replace('{count}', String(updated)));
+  if (links.failed.length) parts.push(t('linksFailed').replace('{paths}', links.failed.join(', ')));
+  return parts.join(' ');
 }
 
 async function renameNote(path, name) {
   if (!canRenameNote()) return { message: 'moveConflict' };
   const slash = path.lastIndexOf('/');
   const folder = slash < 0 ? '' : path.slice(0, slash);
-  const updateLinks = await askUpdateLinks(path, state.rootPath);
-  if (updateLinks === null) return {};
-  if (!canRenameNote()) return { message: 'moveConflict' };
   if (path === state.current?.relativePath) {
     const context = beginMoveNote();
     if (!context) return { message: 'moveConflict' };
-    try { return await commitMoveNote(context, folder, name, updateLinks); }
+    try { return await commitMoveNote(context, folder, name); }
     catch { return { message: 'moveFailed' }; }
     finally { endMoveNote(); }
   }
   // Rewritten links may touch the open note: persist its edits first.
-  if (updateLinks && state.dirty && !await saveCurrent(true)) return { message: 'moveSaveRequired' };
+  if (state.dirty && !await saveCurrent(true)) return { message: 'moveSaveRequired' };
   // Background note: rename it without opening it, guarded by its current revision.
   const { vaultEpoch, rootPath } = state;
   selectToken += 1;
@@ -807,22 +886,12 @@ async function renameNote(path, name) {
   try {
     const note = await readNote(path, rootPath);
     if (vaultEpoch !== state.vaultEpoch || rootPath !== state.rootPath) return { message: 'moveConflict' };
-    const moved = await moveNote({
-      relativePath: path, folder, expectedRevision: note.revision, name,
-      ...(updateLinks ? { updateLinks: true } : {}),
-    }, rootPath);
+    const moved = await moveNote({ relativePath: path, folder, expectedRevision: note.revision, name }, rootPath);
     if (vaultEpoch !== state.vaultEpoch || rootPath !== state.rootPath) return { message: 'moveConflict' };
     applyRenamedNote(path, moved.note, moved.bookmarks);
-    const { current } = state;
-    if (current && !state.dirty && moved.links?.updated.includes(current.relativePath)) {
-      const disk = await readNote(current.relativePath, rootPath);
-      if (current === state.current && !state.dirty) {
-        editor.reloadValue(disk.content);
-        Object.assign(current, disk);
-        schedulePreview();
-      }
-    }
-    return { notice: linkNotice(moved.bookmarks ? 'renameDone' : 'moveBookmarkWarning', moved.links, moved.note.relativePath) };
+    const to = moved.note.relativePath;
+    rewriteLinksLater([{ from: path, to }], { movedPath: to });
+    return { notice: moved.bookmarks ? 'renameDone' : 'moveBookmarkWarning' };
   } catch (error) {
     return { message: moveErrorKey(error) };
   } finally {
@@ -840,6 +909,9 @@ function applyRenamedNote(oldPath, note, bookmarks) {
   ++listToken;
   ++bookmarkToken;
   if (bookmarks) state.bookmarks = normalizeBookmarkList(bookmarks);
+  // Le cœur a déjà reporté le style sur disque ; miroir local immédiat.
+  ++fileStylesToken;
+  state.fileStyles = relocateFileStyles(state.fileStyles, oldPath, relativePath);
   state.notes = state.notes.filter((meta) => meta.relativePath !== oldPath && meta.relativePath !== relativePath);
   state.notes.push({
     relativePath, name: relativePath.split('/').at(-1).slice(0, -3), modifiedAt,
@@ -878,6 +950,93 @@ async function loadBookmarksForVault() {
     // Favoris indisponibles : liste vide, non bloquant pour l'édition.
   }
 }
+
+// ---- Apparence des fichiers et dossiers (icône, couleur, règles) ----
+async function loadFileStylesForVault() {
+  const token = ++fileStylesToken;
+  const { vaultEpoch, rootPath } = state;
+  try {
+    const styles = await getFileStyles(rootPath);
+    if (token !== fileStylesToken || vaultEpoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    state.fileStyles = normalizeFileStyles(styles);
+    renderNoteList();
+    fileStyleSettings?.render();
+    scheduleFileMeta(0);
+  } catch (error) {
+    // Réglages illisibles : arbre sans styles, l'édition reste possible.
+    if (String(error?.code ?? error?.message ?? error).includes('file_styles_corrupt')) showToast(t('fileStyleCorrupt'));
+  }
+}
+
+// Tags/propriétés des notes, chargés seulement si une règle `tag`/`property` existe.
+function scheduleFileMeta(delay = 800) {
+  clearTimeout(fileMetaTimer);
+  if (!rulesNeedMeta(state.fileStyles)) {
+    fileMetaToken++;
+    state.fileMeta = null;
+    return;
+  }
+  if (delay === 0 && state.fileMeta) return;
+  fileMetaTimer = setTimeout(() => void loadFileMeta(), delay);
+}
+
+async function loadFileMeta() {
+  const token = ++fileMetaToken;
+  const { vaultEpoch, rootPath } = state;
+  if (!rootPath) return;
+  try {
+    const catalog = await listDashboard(rootPath);
+    if (token !== fileMetaToken || vaultEpoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    state.fileMeta = buildFileMeta(catalog?.files);
+    renderNoteList();
+  } catch {
+    // Catalogue indisponible : les règles tag/propriété restent inactives.
+  }
+}
+
+async function persistFileStyles(next) {
+  const token = ++fileStylesToken;
+  const { vaultEpoch, rootPath } = state;
+  const previous = state.fileStyles;
+  state.fileStyles = normalizeFileStyles(next);
+  scheduleFileMeta(0);
+  renderNoteList();
+  try {
+    const saved = await saveFileStyles(state.fileStyles, rootPath);
+    if (token !== fileStylesToken || vaultEpoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    state.fileStyles = normalizeFileStyles(saved);
+  } catch (error) {
+    if (token === fileStylesToken && vaultEpoch === state.vaultEpoch) state.fileStyles = previous;
+    const code = String(error?.code ?? error?.message ?? error);
+    showToast(code.includes('file_styles_corrupt') ? t('fileStyleCorrupt') : `${t('fileStyleSaveError')} ${code}`);
+    throw error;
+  } finally {
+    renderNoteList();
+  }
+}
+
+async function editFileStyle(path) {
+  if (!fileStylePicker || isLocked() || hasModal() || !state.rootPath) return;
+  const { vaultEpoch } = state;
+  const style = await fileStylePicker.open({
+    title: t('fileStyleTitle'), target: path, style: state.fileStyles.items[path],
+  });
+  if (!style || vaultEpoch !== state.vaultEpoch) return;
+  await persistFileStyles(withItemStyle(state.fileStyles, path, style)).catch(() => {});
+}
+
+// Les icônes Lucide arrivent par import dynamique : un seul rendu une fois chargées.
+function rerenderAfterIcons() {
+  if (styleRenderPending) return;
+  styleRenderPending = true;
+  queueMicrotask(() => {
+    styleRenderPending = false;
+    renderNoteList();
+  });
+}
+
+const styleTreeButton = (button, path, isFolder) =>
+  applyFileStyle(button, resolveFileStyle(state.fileStyles, path, isFolder, state.fileMeta), rerenderAfterIcons);
 
 function renderNoteList() {
   contextMenu.close();
@@ -1185,6 +1344,8 @@ function setVault(info) {
   state.folders = [];
   state.revealedFolder = '';
   state.bookmarks = [];
+  state.fileStyles = emptyFileStyles();
+  state.fileMeta = null;
   state.tabs = [];
   state.activeTab = null;
   state.recentOpened = [];
@@ -1197,6 +1358,7 @@ function setVault(info) {
   clearCurrent();
   if (!state.vaultTransition) watchVault();
   void loadBookmarksForVault();
+  void loadFileStylesForVault();
   void refreshAttachments();
   void refreshFolders();
 }
@@ -1207,6 +1369,7 @@ function clearAttachment() {
 }
 
 function clearCurrent(status = 'noNote') {
+  drawingView?.detach();
   state.current = null;
   state.dirty = false;
   state.noteMissing = false;
@@ -1281,9 +1444,24 @@ async function linkUnlinkedMention(mention, target) {
   }
 }
 
+let diagramPreviewReads;
+
 function createEmbedPreviewHydrator(rootPath, isCurrent) {
-  const native = createDiagramPreviewLoader((path) => readDiagram(path, rootPath), isCurrent);
-  const markdown = createExcalidrawMarkdownPreviewLoader((path) => readNote(path, rootPath), isCurrent);
+  let read = (path) => readDiagram(path, rootPath);
+  if (!IS_TAURI) {
+    // Identity changes reload the page; vault transitions advance the epoch.
+    const { vaultEpoch } = state;
+    if (diagramPreviewReads?.epoch !== vaultEpoch) {
+      diagramPreviewReads = { epoch: vaultEpoch, read: cacheMissingDiagramReads(read) };
+    }
+    read = diagramPreviewReads.read;
+  }
+  const native = createDiagramPreviewLoader(read, isCurrent);
+  const markdown = createExcalidrawMarkdownPreviewLoader((path) => readNote(path, rootPath), isCurrent,
+    (embedded) => loadEmbeddedFiles(embedded, {
+      resolveFile: (target) => resolveLinkTarget(target, state.attachments),
+      readImage: (path) => readAttachment(path, rootPath),
+    }));
   return (el, resize) => {
     updateDiagramLinks(el);
     hydrateDiagramPreviews(el, native, isCurrent, resize);
@@ -1429,6 +1607,7 @@ function scheduleSave() {
 async function saveCurrent(manual, allowLocked = false) {
   if (isLocked() && !allowLocked) return false;
   if (pendingSave) return pendingSave;
+  drawingView?.flush();
   clearTimeout(state.saveTimer);
   if (!state.current || !state.dirty) return !state.dirty;
   if (state.noteMissing) {
@@ -1534,6 +1713,7 @@ async function refreshFolders() {
 function refreshDerivedViews() {
   if (state.vaultTransition) return;
   dashboard.invalidate();
+  if (state.fileMeta) scheduleFileMeta();
   refreshBacklinks();
   searchController?.refreshActive();
   // L'index des tags a changé côté backend : relit l'arbre résolu (pas la note ouverte).
@@ -1591,6 +1771,7 @@ function watchVault() {
       if (resync || previousPaths.length !== state.notes.length ||
         previousPaths.some((note, i) => note.relativePath !== state.notes[i].relativePath)) {
         void loadBookmarksForVault();
+        void loadFileStylesForVault();
         void refreshFolders();
         const present = new Set(state.notes.map((note) => note.relativePath));
         const removed = new Set(previousPaths.filter((note) => !present.has(note.relativePath)).map((note) => note.relativePath));
@@ -1622,6 +1803,7 @@ function watchVault() {
           onReload: (disk) => {
             editor.reloadValue(disk.content);
             Object.assign(current, disk);
+            drawingView?.reload(disk.content);
             schedulePreview();
           },
         });
@@ -1640,6 +1822,7 @@ function watchVault() {
 
 async function selectFile(relativePath, { readFile, onSelected, onReadError }) {
   if (isLocked() || !state.rootPath || inlineDiagram?.redirectToSession()) return 'stale';
+  drawingView?.flush();
   const token = ++selectToken;
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
@@ -1724,6 +1907,8 @@ function activateFile(path, kind, { newTab = false, targetTab, closing, focusTab
         setStatus('saved');
         updateInputLock();
         applyMode(tab.mode, { remember: false });
+        if (diagramsEnabled()) drawingView?.attach(tab, note.content);
+        else drawingView?.detach();
         refreshBacklinks();
         updateNoteInfo();
         if (!focusTab) {
@@ -1899,12 +2084,45 @@ function openWikiLink(link, event) {
   else showToast(t('noteNotFound'));
 }
 
+/** Vault file for an Obsidian link target (`Note`, `dir/Note`, `image.png`), notes first. */
+function resolveLinkTarget(target, files = [...state.notes, ...state.attachments]) {
+  const clean = String(target || '').split('#')[0].split('|')[0].trim().replace(/^\/+/, '').toLowerCase();
+  if (!clean) return null;
+  const candidates = [clean, `${clean}.md`];
+  const exact = files.find((file) => candidates.includes(file.relativePath.toLowerCase()));
+  if (exact) return exact.relativePath;
+  const bases = candidates.map((name) => name.split('/').at(-1));
+  return files.find((file) => bases.includes(file.relativePath.toLowerCase().split('/').at(-1)))?.relativePath ?? null;
+}
+
+// `![[X.excalidraw]]` in Edit/Live: a native file wins, otherwise the plugin note
+// `X.excalidraw.md` opens in a new tab (same rule as the Rust renderer).
+async function openInlineDiagram(path, position) {
+  const note = excalidrawNoteFor(path, state.notes);
+  if (note) {
+    const { rootPath, vaultEpoch } = state;
+    let native = true;
+    try { await readDiagram(path, rootPath); } catch (error) { native = errorKey(error, 'load') !== 'diagramMissing'; }
+    if (rootPath !== state.rootPath || vaultEpoch !== state.vaultEpoch) return;
+    if (!native) { void selectNote(note, true); return; }
+  }
+  inlineDiagram?.open(path, position);
+}
+
+function openDrawingLink(target, event) {
+  const path = resolveLinkTarget(target);
+  if (!path) { showToast(t('noteNotFound')); return; }
+  if (/\.md$/i.test(path)) void selectNote(path, event ? opensInNewTab(event) : false);
+  else void openAttachment(path);
+}
+
 const hasModal = () => Boolean(document.querySelector('dialog[open]'));
 
 function updateDrawingButtons() {
   const enabled = diagramsEnabled();
   const disabled = !enabled || creatingDrawing || isLocked() || !state.current || state.noteMissing || state.mode === 'view';
   drawingButtons.forEach((button) => { button.hidden = !enabled; button.disabled = disabled; });
+  $('diagramMenu').hidden = !enabled;
   $('diagramsBtn').hidden = !enabled;
   $('diagramsBtn').disabled = !enabled || isLocked() || !state.rootPath;
 }
@@ -1927,6 +2145,7 @@ function updateDiagramLinks(root) {
 }
 
 async function createDrawingInNote(format) {
+  if (format === 'excalidraw') return createExcalidrawNoteInNote();
   const { current, rootPath, mode, vaultEpoch } = state;
   if (!diagramsEnabled() || !current || !rootPath || state.noteMissing || mode === 'view' || isLocked() ||
       hasModal() || creatingDrawing || inlineDiagram.redirectToSession()) return;
@@ -1961,6 +2180,54 @@ async function createDrawingInNote(format) {
   }
 }
 
+// Obsidian Excalidraw plugin layout: `Drawing YYYY-MM-DD HH.mm.ss.excalidraw.md` next to the
+// current note, embedded with its full name (`![[….excalidraw.md]]`: the short `.excalidraw`
+// form would be taken for a native diagram by the editor widgets) and opened in a new tab.
+async function createExcalidrawNoteInNote() {
+  const { current, rootPath, mode, vaultEpoch } = state;
+  if (!diagramsEnabled() || !current || !rootPath || state.noteMissing || mode === 'view' || isLocked() ||
+      hasModal() || creatingDrawing || inlineDiagram.redirectToSession()) return;
+  const slash = current.relativePath.lastIndexOf('/');
+  const folder = slash < 0 ? '' : current.relativePath.slice(0, slash);
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ` +
+    `${pad(now.getHours())}.${pad(now.getMinutes())}.${pad(now.getSeconds())}`;
+  const taken = new Set(state.notes.map((note) => note.relativePath.toLowerCase()));
+  let title = `Drawing ${stamp}.excalidraw`;
+  for (let n = 2; taken.has(`${folder ? `${folder}/` : ''}${title}.md`.toLowerCase()); n += 1) {
+    title = `Drawing ${stamp} (${n}).excalidraw`;
+  }
+  const notePath = `${folder ? `${folder}/` : ''}${title}.md`;
+  const target = editor.prepareDiagramEmbed(notePath);
+  if (!target) { showToast(t('diagramInsertOutsideCode')); return; }
+  const token = selectToken;
+  const isCurrent = () => state.current === current && state.rootPath === rootPath &&
+    state.vaultEpoch === vaultEpoch && selectToken === token && !state.noteMissing && !isLocked() &&
+    !hasModal() && target.isCurrent();
+
+  creatingDrawing = true;
+  updateDrawingButtons();
+  pendingCrud += 1;
+  try {
+    const created = await createNote(folder, title, rootPath);
+    await saveNote(created.relativePath, newExcalidrawNote(), created.modifiedAt, rootPath, created.revision);
+    const inserted = isCurrent() && created.relativePath === notePath && target.insert() != null;
+    if (!inserted) showToast(`${t('diagramCreatedWithoutEmbed')} ${created.relativePath}`);
+    if (rootPath !== state.rootPath || vaultEpoch !== state.vaultEpoch) return;
+    await refreshList();
+    if (rootPath !== state.rootPath || vaultEpoch !== state.vaultEpoch || isLocked()) return;
+    refreshDerivedViews();
+    await selectNote(created.relativePath, true);
+  } catch (error) {
+    if (isCurrent()) showToast(String(error));
+  } finally {
+    pendingCrud -= 1;
+    creatingDrawing = false;
+    updateDrawingButtons();
+  }
+}
+
 function canMoveNote() {
   return !isLocked() && !state.dashboard && !pendingCrud && !state.noteMissing && /\.md$/i.test(state.current?.relativePath || '');
 }
@@ -1984,29 +2251,23 @@ function endMoveNote() {
   if (state.dirty && !state.noteMissing) scheduleSave();
 }
 
-async function commitMoveNote({ current, vaultEpoch, rootPath }, folder, name, updateLinks) {
+async function commitMoveNote({ current, vaultEpoch, rootPath }, folder, name) {
   const isCurrent = () => state.moving && !state.noteMissing && current === state.current &&
     vaultEpoch === state.vaultEpoch && rootPath === state.rootPath && !inlineDiagram?.active;
-  if (updateLinks === undefined) {
-    updateLinks = await askUpdateLinks(current.relativePath, rootPath);
-    if (updateLinks === null) return {};
-  }
   const { message, moved } = await moveNoteSafely({
-    current, folder, name, updateLinks, isCurrent, isDirty: () => state.dirty,
+    current, folder, name, isCurrent, isDirty: () => state.dirty,
     save: () => saveCurrent(true, true),
     move: (request) => moveNote(request, rootPath),
   });
   if (!moved) return { message };
   if (!isCurrent()) return { message: 'moveConflict' };
 
-  const { note, bookmarks, links } = moved;
+  const { note, bookmarks } = moved;
   const { relativePath } = note;
   const oldPath = current.relativePath;
   // Keep CodeMirror's selection, viewport and undo history. Any late editor
   // transaction stays dirty on the new path, using the moved file as its base.
   state.current = state.dirty ? { ...note, content: current.content } : note;
-  // Links inside the moved note itself were rewritten on disk.
-  if (!state.dirty && links?.updated.includes(relativePath)) editor.reloadValue(note.content);
   state.noteMissing = false;
   ++selectToken;
   applyRenamedNote(oldPath, note, bookmarks);
@@ -2016,8 +2277,9 @@ async function commitMoveNote({ current, vaultEpoch, rootPath }, folder, name, u
   else setStatus('saved');
   refreshLiveEmbeds();
   schedulePreview();
-  if (!bookmarks) return { notice: linkNotice('moveBookmarkWarning', links, relativePath) };
-  return { notice: linkNotice(name === undefined ? 'moveDone' : 'renameDone', links, relativePath) };
+  rewriteLinksLater([{ from: oldPath, to: relativePath }], { movedPath: relativePath });
+  if (!bookmarks) return { notice: 'moveBookmarkWarning' };
+  return { notice: name === undefined ? 'moveDone' : 'renameDone' };
 }
 
 // Without an explicit folder, a new note goes next to the open note.
@@ -2110,7 +2372,16 @@ async function submitNewFolder(event) {
 // à l'endroit du collage/dépôt en une étape d'annulation : Ctrl+Z retire le lien, pas le fichier.
 function pasteImageFiles(dataTransfer, kind, track) {
   if (!canUseEditor() || state.noteMissing || hasModal()) return false;
-  const picked = pickImageFiles(dataTransfer, { kind });
+  const folder = attachmentFolder(attachmentSettings.get(), state.current.relativePath);
+  const prefix = folder ? `${folder}/` : '';
+  const taken = state.attachments.map((file) => file.relativePath)
+    .filter((path) => path.startsWith(prefix) && !path.slice(prefix.length).includes('/'))
+    .map((path) => path.slice(prefix.length));
+  const pasteStem = kind === 'paste' ? expandPasteName(pasteNameSettings.get(), {
+    fileName: fileName(state.current.relativePath),
+    imageNameKey: frontmatterImageNameKey(editor.getValue()),
+  }) : undefined;
+  const picked = pickImageFiles(dataTransfer, { kind, pasteStem, taken });
   if (!picked) return false;
   if (!picked.files.length) {
     showToast(t('imagePasteUnsupported'));
@@ -2119,7 +2390,6 @@ function pasteImageFiles(dataTransfer, kind, track) {
   const insertion = track();
   const { current, rootPath, vaultEpoch } = state;
   const sameVault = () => rootPath === state.rootPath && vaultEpoch === state.vaultEpoch && !state.vaultTransition;
-  const folder = attachmentFolder(attachmentSettings.get(), current.relativePath);
   void (async () => {
     const saved = [];
     for (const { file, name } of picked.files) {
@@ -2195,6 +2465,7 @@ function showPreferences(tab = 'general') {
     input.checked = enabled.includes(input.dataset.spellcheckLanguage);
   });
   renderAttachmentSettings();
+  fileStyleSettings?.reset();
   settings?.open(tab);
 }
 
@@ -2207,6 +2478,20 @@ function renderAttachmentSettings() {
   $('attachmentSubfolder').disabled = mode !== 'folder';
   $('attachmentSubfolder').removeAttribute('aria-invalid');
   $('attachmentFolderStatus').textContent = '';
+  $('pasteNamePattern').value = pasteNameSettings.get();
+  $('pasteNamePattern').removeAttribute('aria-invalid');
+  $('drawingExportFormat').value = drawingExportSettings.get();
+  renderPasteNamePreview();
+}
+
+function renderPasteNamePreview(result = {}) {
+  const status = $('pasteNameStatus');
+  if (result.invalid) { status.textContent = t('pasteNameInvalid'); return; }
+  const pattern = $('pasteNamePattern').value.trim() || pasteNameSettings.get();
+  const name = `${expandPasteName(pattern, {
+    fileName: state.current ? fileName(state.current.relativePath) : t('pasteNameSampleNote'),
+  })}.png`;
+  status.textContent = `${t('pasteNamePreview')} ${name}${result.persisted === false ? ` — ${t('settingsModulesNotSaved')}` : ''}`;
 }
 
 function changeAttachmentSettings(next) {
@@ -2362,6 +2647,10 @@ const actions = [
   { id: 'table-tools', labelKey: 'tableTools', run: showTableTools, available: () => canUseEditor() && modules.isEnabled('tables') },
   { id: 'table-insert', labelKey: 'tableInsert', run: () => applyTableCommand('insert'), available: canUseEditor },
   { id: 'copy-html', labelKey: 'copyAsHtml', run: copyHtml, available: canCopyHtml },
+  { id: 'copy-relative-path', labelKey: 'copyRelativePath', run: () => copyFilePath(activeFilePath()),
+    available: () => Boolean(activeFilePath()) },
+  { id: 'copy-absolute-path', labelKey: 'copyAbsolutePath', run: () => copyFilePath(activeFilePath(), true),
+    available: () => IS_TAURI && Boolean(activeFilePath()) },
   { id: 'add-property', labelKey: 'propertiesAdd', run: addPropertyCommand,
     available: () => Boolean(state.current) && !state.dashboard && !state.attachment && !isLocked() },
   { id: 'open-vault', labelKey: IS_TAURI ? 'openVault' : 'connectServer', run: openVaultDialog },
@@ -2467,6 +2756,14 @@ async function init() {
     } : undefined,
   });
   $('settingsBtn').addEventListener('click', () => showPreferences('general'));
+  fileStylePicker = createFileStylePicker($('fileStyleDialog'), { t });
+  fileStyleSettings = initFileStyleSettings($('fileStyleSettings'), {
+    t,
+    picker: fileStylePicker,
+    getStyles: () => state.fileStyles,
+    save: persistFileStyles,
+  });
+  fileStyleSettings.render();
   searchController = initSearch({
     searchNotes: searchCurrentVault,
     reindexVault: reindexCurrentVault,
@@ -2478,10 +2775,32 @@ async function init() {
     onOpenNote: openNoteAtLine,
     isEnabled: () => modules.isEnabled('tasks'),
   });
-  const diagramsSaved = () => { dashboard.invalidate(); refreshLiveEmbeds(); schedulePreview(); };
+  const diagramsSaved = () => {
+    diagramPreviewReads = undefined;
+    dashboard.invalidate();
+    refreshLiveEmbeds();
+    schedulePreview();
+  };
   inlineDiagram = initInlineDiagram({
     pane: $('editorPane'), panel: $('drawioInlinePanel'), cmHost: $('cmHost'), editor,
     getRoot: () => state.rootPath, isLocked, canEdit: diagramsEnabled, onSaved: diagramsSaved, notify: showToast,
+  });
+  drawingView = initDrawingView({
+    view: $('editorView'), host: $('drawingHost'), status: $('drawingStatus'), toggle: $('drawingToggleBtn'),
+    getText: () => editor.getValue(),
+    setText: (text) => editor.replaceValue(text),
+    getPath: () => state.current?.relativePath ?? '',
+    readImage: (path) => readAttachment(path, state.rootPath),
+    resolveFile: (target) => resolveLinkTarget(target, state.attachments),
+    openLink: openDrawingLink,
+    exportImage: async (notePath, format, bytes) => {
+      const rootPath = state.rootPath;
+      await exportDrawing(notePath, format, bytes, rootPath);
+      if (rootPath === state.rootPath) diagramsSaved();
+    },
+    getExportFormats: () => drawingExportSettings.formats(),
+    canEdit: () => !isLocked() && Boolean(state.current),
+    notify: showToast,
   });
   diagrams = initDiagrams({
     getRoot: () => state.rootPath,
@@ -2609,6 +2928,7 @@ async function init() {
   document.querySelectorAll('.mode-btn').forEach((btn) => {
     btn.addEventListener('click', () => applyMode(btn.dataset.mode));
   });
+  setupFormatToolbar($('formatBar'));
   document.querySelectorAll('.format-bar button[data-format]').forEach((btn) => {
     btn.addEventListener('mousedown', (e) => e.preventDefault());
     btn.addEventListener('click', () => {
@@ -2622,6 +2942,17 @@ async function init() {
     });
   });
   $('tableToolsBtn').addEventListener('click', showTableTools);
+  $('insertImageBtn').addEventListener('click', () => {
+    if (canUseEditor() && !hasModal()) $('insertImageInput').click();
+  });
+  $('insertImageInput').addEventListener('change', () => {
+    const input = $('insertImageInput');
+    const files = [...input.files];
+    input.value = '';
+    if (!files.length) return;
+    pasteImageFiles({ files, getData: () => '' }, 'drop', () => editor.trackSelection());
+    editor.focus();
+  });
   $('tableCloseBtn').addEventListener('click', () => $('tableDialog').close());
   $('tableForm').addEventListener('submit', (event) => {
     event.preventDefault();
@@ -2653,6 +2984,14 @@ async function init() {
     input.addEventListener('change', () => { if (input.checked) changeAttachmentSettings({ mode: input.value }); });
   });
   $('attachmentSubfolder').addEventListener('change', (event) => changeAttachmentSettings({ folder: event.target.value }));
+  $('pasteNamePattern').addEventListener('change', (event) => {
+    const result = pasteNameSettings.set(event.target.value);
+    event.target.toggleAttribute('aria-invalid', Boolean(result.invalid));
+    if (!result.invalid) event.target.value = pasteNameSettings.get();
+    renderPasteNamePreview(result);
+  });
+  $('pasteNamePattern').addEventListener('input', () => renderPasteNamePreview());
+  $('drawingExportFormat').addEventListener('change', (event) => drawingExportSettings.set(event.target.value));
   drawingButtons.forEach((button) => {
     button.addEventListener('mousedown', (e) => e.preventDefault());
     button.addEventListener('click', () => void createDrawingInNote(button.dataset.createDiagram));
@@ -2661,6 +3000,7 @@ async function init() {
     setLanguage(e.target.value);
     renderMarkdownNoteCount($('markdownNoteCount'), { ...state, notes: listedNotes() });
     settings?.refresh();
+    fileStyleSettings?.render();
     searchController?.refreshStatus();
     tasksController?.refresh();
     updaterController?.refreshLanguage();

@@ -46,13 +46,8 @@ export function normalizeRenameInput(value, currentName) {
   return { name };
 }
 
-/** Distinct notes, other than `path` itself, that link to `path`. */
-export function countLinkSources(backlinks, path) {
-  return new Set((backlinks || []).map((link) => link.source).filter((source) => source !== path)).size;
-}
-
 /** Call under the UI input lock, keeping it until the returned commit is applied. */
-export async function moveNoteSafely({ current, folder, name, updateLinks, isCurrent, isDirty, save, move }) {
+export async function moveNoteSafely({ current, folder, name, isCurrent, isDirty, save, move }) {
   if (!isCurrent()) return { message: 'moveConflict' };
   try {
     if (!await save() || isDirty()) return { message: 'moveSaveRequired' };
@@ -64,7 +59,6 @@ export async function moveNoteSafely({ current, folder, name, updateLinks, isCur
     return { moved: await move({
       relativePath: current.relativePath, folder, expectedRevision: current.revision,
       ...(name === undefined ? {} : { name }),
-      ...(updateLinks ? { updateLinks: true } : {}),
     }) };
   } catch (error) {
     return { message: moveErrorKey(error) };

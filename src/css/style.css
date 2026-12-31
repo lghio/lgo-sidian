@@ -180,15 +180,40 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 @media (pointer: coarse) { .outline-item { min-height: 38px; } }
 
 .format-bar {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
-  padding: 5px 10px; background: var(--bg-alt); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; flex-wrap: nowrap; gap: 2px; min-width: 0; position: relative;
+  padding: 4px 8px; background: var(--bg-alt); border-bottom: 1px solid var(--border);
 }
 .format-bar button {
-  padding: 4px 8px; min-width: 28px; border: 1px solid transparent; border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: none;
+  padding: 4px 6px; min-width: 28px; min-height: 28px; border: 1px solid transparent; border-radius: 4px;
   background: transparent; color: var(--text); cursor: pointer; font-size: 13px;
 }
-.format-bar button:hover { background: var(--hover-bg); border-color: var(--border); }
-.format-sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
+.format-bar button svg { width: 16px; height: 16px; flex: none; }
+.format-bar button:hover:not(:disabled) { background: var(--hover-bg); border-color: var(--border); }
+.format-bar button:disabled { opacity: 0.45; cursor: default; }
+.format-bar button[aria-expanded="true"] { background: var(--pressed-bg); }
+.format-sep { flex: none; width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
+.fmt-menu { position: relative; flex: none; }
+.fmt-menu[hidden] { display: none; }
+.fmt-menu-list {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; min-width: 200px; max-height: 70vh; overflow: auto;
+  display: flex; flex-direction: column; padding: 4px; gap: 1px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+.fmt-menu-list[hidden] { display: none; }
+.format-bar .fmt-menu-list button { justify-content: flex-start; width: 100%; text-align: left; white-space: nowrap; }
+.fmt-overflow > .fmt-menu-list { left: auto; right: 0; }
+.fmt-overflow-list .format-sep { width: auto; height: 1px; margin: 3px 0; }
+.fmt-overflow-list button[aria-label]::after { content: attr(aria-label); }
+.fmt-overflow-list .fmt-menu-list { position: static; box-shadow: none; border: 0; padding: 0 0 0 16px; min-width: 0; }
+.fmt-h1 { font-size: 1.35em; font-weight: 700; }
+.fmt-h2 { font-size: 1.25em; font-weight: 700; }
+.fmt-h3 { font-size: 1.15em; font-weight: 700; }
+.fmt-h4 { font-size: 1.05em; font-weight: 700; }
+.fmt-h5 { font-size: 1em; font-weight: 600; }
+.fmt-h6 { font-size: 0.95em; font-weight: 600; color: var(--text-muted); }
+.format-bar [hidden] { display: none !important; }
+@media (pointer: coarse) { .format-bar button { min-width: 36px; min-height: 36px; } }
 body[data-mode="view"] .format-bar { display: none; }
 .cm-tooltip-autocomplete { font-family: inherit; font-size: 13px; }
 .cm-tooltip-autocomplete ul li[aria-selected] { background: var(--accent); color: var(--accent-text); }
@@ -371,6 +396,7 @@ pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: 
 .mention-item:hover { background: var(--hover-bg); }
 .backlinks-panel .mention-snippet { flex: 1; color: var(--text); text-decoration: none; }
 .mention-snippet mark { background: var(--mark-bg); color: inherit; }
+.markdown-body mark, .cm-highlight-mark { background: var(--mark-bg); color: inherit; }
 .backlinks-panel .mention-link {
   flex-shrink: 0; color: var(--accent); text-decoration: none;
   border: 1px solid var(--control-border); border-radius: var(--radius); padding: 2px 8px;
@@ -527,6 +553,17 @@ pre.lp-codeblock { margin: 0; padding: 10px 12px; white-space: pre; overflow-x: 
 }
 #diagramHost .excalidraw-host { height: 100%; }
 .drawio-inline-host .excalidraw-host { height: 100%; }
+/* Full-tab Excalidraw note: replaces the Markdown toolbar, panes and link panels. */
+.drawing-view { display: none; }
+.editor-view.drawing-active .drawing-view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.editor-view.drawing-active > .format-bar,
+.editor-view.drawing-active > .panes,
+.editor-view.drawing-active > .backlinks-panel { display: none !important; }
+.drawing-status:empty { display: none; }
+.drawing-status { margin: 0.25rem 0.75rem; }
+.drawing-host { flex: 1; min-height: 0; }
+.drawing-host .excalidraw-host { height: 100%; }
+.drawing-toggle { padding: 0.1rem 0.6rem; font-size: 0.85em; }
 .excalidraw-host .default-sidebar-trigger { display: none; }
 .drawio-frame { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); }
 #diagramHost .drawio-frame { height: 100%; }

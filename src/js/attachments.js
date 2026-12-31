@@ -3,6 +3,7 @@ import { t } from './i18n.js';
 const types = new Map([
   ['pdf', 'application/pdf'], ['png', 'image/png'], ['jpg', 'image/jpeg'],
   ['jpeg', 'image/jpeg'], ['webp', 'image/webp'], ['gif', 'image/gif'], ['bmp', 'image/bmp'],
+  ['svg', 'image/svg+xml'],
 ]);
 
 export function attachmentMime(path) {

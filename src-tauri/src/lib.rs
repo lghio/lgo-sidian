@@ -16,12 +16,15 @@ mod desktop {
     use tauri::{AppHandle, Emitter, Manager, State};
 
     use crate::core::attachments::{
-        list_folder_images, read_attachment, save_attachment, GalleryImage, SavedAttachment,
+        list_folder_images, read_attachment, save_attachment, export_drawing, GalleryImage, SavedAttachment,
         MAX_UPLOAD_BYTES,
     };
     use percent_encoding::percent_decode_str;
     use crate::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
     use crate::core::dashboard::{list_dashboard, DashboardCatalog};
+    use crate::core::file_styles::{
+        file_styles_from_value, load_file_styles, save_file_styles, FileStyles,
+    };
     use crate::core::diagrams::{
         create_diagram, list_diagrams, read_diagram, save_diagram, DiagramContent, DiagramEntry,
     };
@@ -32,8 +35,9 @@ mod desktop {
         UnlinkedMentions,
     };
     use crate::core::move_note::{
-        move_note, rename_attachment, rename_folder, MoveRequest, MovedNote,
-        RenameAttachmentRequest, RenameFolderRequest, RenamedAttachment, RenamedFolder,
+        apply_link_updates, move_note, plan_link_updates, rename_attachment, rename_folder,
+        LinkUpdate, LinkUpdateRequest, MoveRequest, MovedNote, RenameAttachmentRequest,
+        RenameFolderRequest, RenamedAttachment, RenamedFolder,
     };
     use crate::core::note::{create_note, read_note, resolve_note_path, save_note_revised};
     use crate::core::preferences::{
@@ -397,6 +401,39 @@ mod desktop {
         .await
     }
 
+    /// Automatic PNG/SVG export of an Excalidraw note (raw body, `x-lgo-*` headers).
+    #[tauri::command]
+    async fn export_drawing_cmd(
+        request: tauri::ipc::Request<'_>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<String, String> {
+        let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+            return Err("invalid_drawing_export".into());
+        };
+        if bytes.len() > MAX_UPLOAD_BYTES {
+            return Err("attachment_too_large".into());
+        }
+        let header = |key: &str| {
+            request
+                .headers()
+                .get(key)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| percent_decode_str(value).decode_utf8().ok())
+                .map(|value| value.into_owned())
+                .ok_or_else(|| "invalid_drawing_export".to_string())
+        };
+        let (note_path, format, expected_root) = (
+            header("x-lgo-note")?,
+            header("x-lgo-format")?,
+            header("x-lgo-expected-root")?,
+        );
+        let bytes = bytes.clone();
+        vault_operation(&state, None, move |root, _| {
+            export_drawing(root, &note_path, &format, &bytes, &expected_root).map_err(str::to_owned)
+        })
+        .await
+    }
+
     #[tauri::command]
     async fn list_dashboard_cmd(
         expected_root: String,
@@ -445,6 +482,23 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn update_links_cmd(
+        request: LinkUpdateRequest,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<LinkUpdate, String> {
+        // Read and compute without the vault lock so saves are not blocked.
+        let plan = vault_read(&state, Some(expected_root.clone()), move |root| {
+            plan_link_updates(root, &request)
+        })
+        .await?;
+        vault_operation(&state, Some(expected_root), move |root, indexes| {
+            Ok(apply_link_updates(root, indexes, plan))
+        })
+        .await
+    }
+
+    #[tauri::command]
     async fn delete_note_cmd(
         relative_path: String,
         expected_root: Option<String>,
@@ -481,6 +535,26 @@ mod desktop {
             Ok(BookmarkList {
                 bookmarks: toggle_bookmark(root, &relative_path)?,
             })
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn get_file_styles_cmd(
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<FileStyles, String> {
+        vault_read(&state, expected_root, |root| load_file_styles(root)).await
+    }
+
+    #[tauri::command]
+    async fn save_file_styles_cmd(
+        styles: serde_json::Value,
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<FileStyles, String> {
+        vault_operation(&state, expected_root, move |root, _| {
+            save_file_styles(root, file_styles_from_value(styles)?)
         })
         .await
     }
@@ -694,10 +768,12 @@ mod desktop {
                 list_folders_cmd,
                 create_folder_cmd,
                 save_attachment_cmd,
+                export_drawing_cmd,
                 list_dashboard_cmd,
                 move_note_cmd,
                 rename_folder_cmd,
                 rename_attachment_cmd,
+                update_links_cmd,
                 delete_note_cmd,
                 reveal_note_cmd,
                 list_diagrams_cmd,
@@ -706,6 +782,8 @@ mod desktop {
                 save_diagram_cmd,
                 list_bookmarks_cmd,
                 toggle_bookmark_cmd,
+                get_file_styles_cmd,
+                save_file_styles_cmd,
                 list_tags_cmd,
                 get_tag_tree_cmd,
                 save_tag_tree_cmd,

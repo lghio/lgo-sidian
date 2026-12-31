@@ -13,14 +13,18 @@ use axum::{
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use lgo_sidian_lib::core::attachments::{
-    list_folder_images, read_attachment, save_attachment, MAX_UPLOAD_BYTES,
+    list_folder_images, read_attachment, save_attachment, export_drawing, MAX_UPLOAD_BYTES,
 };
 use lgo_sidian_lib::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
 use lgo_sidian_lib::core::dashboard::{list_dashboard, DASHBOARD_UNAVAILABLE};
+use lgo_sidian_lib::core::file_styles::{
+    file_styles_from_value, load_file_styles, save_file_styles, FILE_STYLES_CORRUPT,
+    FILE_STYLES_UNAVAILABLE, INVALID_FILE_STYLES,
+};
 use lgo_sidian_lib::core::diagrams::{
     create_diagram, list_diagrams, read_diagram, save_diagram, DiagramError, MAX_DIAGRAM_BYTES,
     MAX_DIAGRAM_PATH_BYTES,
@@ -31,8 +35,8 @@ use lgo_sidian_lib::core::mentions::{
     link_mention, outgoing_links, unlinked_mentions, LinkMentionRequest,
 };
 use lgo_sidian_lib::core::move_note::{
-    move_note, rename_attachment, rename_folder, MoveRequest, RenameAttachmentRequest,
-    RenameFolderRequest,
+    apply_link_updates, move_note, plan_link_updates, rename_attachment, rename_folder,
+    LinkUpdateRequest, MoveRequest, RenameAttachmentRequest, RenameFolderRequest,
 };
 use lgo_sidian_lib::core::note::{create_note, read_note, save_note_revised};
 use lgo_sidian_lib::core::preferences::{
@@ -68,7 +72,7 @@ struct ServerState {
 fn api_error(err: String) -> Response {
     let status = match err.split_once(':').map(|(code, _)| code) {
         Some("CONFLICT" | "MOVE_EXISTS" | "VAULT_CHANGED") => StatusCode::CONFLICT,
-        Some("MOVE_LIMIT") => StatusCode::PAYLOAD_TOO_LARGE,
+        Some("MOVE_LIMIT" | "LINKS_LIMIT") => StatusCode::PAYLOAD_TOO_LARGE,
         Some("MOVE_FAILED" | "MOVE_PARTIAL") => StatusCode::INTERNAL_SERVER_ERROR,
         _ if err.contains("introuvable") => StatusCode::NOT_FOUND,
         _ => StatusCode::BAD_REQUEST,
@@ -603,6 +607,53 @@ async fn post_attachment(
     ([(header::CACHE_CONTROL, "no-store")], response).into_response()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DrawingExportQuery {
+    expected_root: String,
+    note_path: String,
+    format: String,
+}
+
+/// Automatic PNG/SVG export of an Excalidraw note, written next to it.
+async fn put_drawing_export(
+    State(st): State<Arc<ServerState>>,
+    query: Result<Query<DrawingExportQuery>, QueryRejection>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Response {
+    let response = match (query, body) {
+        (Err(_), _) => folder_error(StatusCode::BAD_REQUEST, "invalid_drawing_export"),
+        (_, Err(error)) => {
+            if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                folder_error(StatusCode::PAYLOAD_TOO_LARGE, "attachment_too_large")
+            } else {
+                folder_error(StatusCode::BAD_REQUEST, "invalid_drawing_export")
+            }
+        }
+        (Ok(Query(query)), Ok(bytes)) => {
+            match indexed_mutation(st, move |_, root| {
+                export_drawing(root, &query.note_path, &query.format, &bytes, &query.expected_root)
+                    .map_err(str::to_owned)
+            })
+            .await
+            {
+                Ok(relative_path) => Json(serde_json::json!({ "relativePath": relative_path })).into_response(),
+                Err(code) => {
+                    let (status, code) = match code.as_str() {
+                        code @ "invalid_drawing_export" => (StatusCode::BAD_REQUEST, code),
+                        code @ "invalid_attachment_format" => (StatusCode::UNSUPPORTED_MEDIA_TYPE, code),
+                        code @ "attachment_too_large" => (StatusCode::PAYLOAD_TOO_LARGE, code),
+                        code @ "VAULT_CHANGED" => (StatusCode::CONFLICT, code),
+                        _ => (StatusCode::INTERNAL_SERVER_ERROR, "attachment_unavailable"),
+                    };
+                    folder_error(status, code)
+                }
+            }
+        }
+    };
+    ([(header::CACHE_CONTROL, "no-store")], response).into_response()
+}
+
 async fn get_dashboard(
     State(st): State<Arc<ServerState>>,
     Query(query): Query<ExpectedVault>,
@@ -644,6 +695,30 @@ async fn post_rename_folder(
     .await
     {
         Ok(renamed) => Json(renamed).into_response(),
+        Err(e) => api_error(e),
+    }
+}
+
+async fn post_update_links(
+    State(st): State<Arc<ServerState>>,
+    Query(query): Query<ExpectedVault>,
+    Json(request): Json<LinkUpdateRequest>,
+) -> Response {
+    // Plan without the index lock (reads only), then apply revision-checked writes.
+    let planner = st.clone();
+    let planned = tokio::task::spawn_blocking(move || {
+        check_root(&planner.root, &query.expected_root)?;
+        plan_link_updates(&planner.root, &request)
+    })
+    .await
+    .map_err(|_| "vault_unavailable".to_string())
+    .and_then(|result| result);
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(e) => return api_error(e),
+    };
+    match indexed_mutation(st, move |indexes, root| Ok(apply_link_updates(root, indexes, plan))).await {
+        Ok(links) => Json(links).into_response(),
         Err(e) => api_error(e),
     }
 }
@@ -751,6 +826,8 @@ async fn get_attachment(
                 (header::CONTENT_DISPOSITION, "attachment"),
                 (header::CACHE_CONTROL, "no-store"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                // SVG attachments: never run scripts even if opened directly.
+                (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; sandbox"),
             ],
             bytes,
         )
@@ -1077,6 +1154,48 @@ async fn put_tag_tree(
     }
 }
 
+fn file_styles_error(error: String) -> Response {
+    let (status, code) = match error.as_str() {
+        FILE_STYLES_CORRUPT => (StatusCode::CONFLICT, FILE_STYLES_CORRUPT),
+        INVALID_FILE_STYLES => (StatusCode::BAD_REQUEST, INVALID_FILE_STYLES),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, FILE_STYLES_UNAVAILABLE),
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": code, "code": code })),
+    )
+        .into_response()
+}
+
+/// Apparence des fichiers et dossiers (`.lgo-sidian/file-styles.json`).
+async fn get_file_styles(State(st): State<Arc<ServerState>>) -> Response {
+    match indexed_mutation(st, |_, root| load_file_styles(root)).await {
+        Ok(styles) => Json(styles).into_response(),
+        Err(error) => file_styles_error(error),
+    }
+}
+
+async fn put_file_styles(
+    State(st): State<Arc<ServerState>>,
+    payload: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let value = match payload {
+        Ok(Json(value)) => value,
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return rejection.into_response()
+        }
+        Err(_) => return file_styles_error(INVALID_FILE_STYLES.to_string()),
+    };
+    match indexed_mutation(st, move |_, root| {
+        save_file_styles(root, file_styles_from_value(value)?)
+    })
+    .await
+    {
+        Ok(styles) => Json(styles).into_response(),
+        Err(error) => file_styles_error(error),
+    }
+}
+
 fn build_app(st: Arc<ServerState>) -> Router {
     Router::new()
         .route("/api/health", get(health))
@@ -1111,6 +1230,11 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/bookmarks/toggle", post(post_bookmark_toggle))
         .route("/api/tags", get(get_tags))
         .route("/api/tag-tree", get(get_tag_tree).put(put_tag_tree))
+        .route("/api/file-styles", get(get_file_styles).put(put_file_styles))
+        .route(
+            "/api/drawings/export",
+            put(put_drawing_export).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
         .route("/api/links/backlinks", get(get_backlinks))
         .route("/api/links/outgoing", get(get_outgoing_links))
         .route("/api/links/mentions", get(get_unlinked_mentions))
@@ -1120,6 +1244,7 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/vault/move-note", post(post_move_note))
         .route("/api/vault/rename-folder", post(post_rename_folder))
         .route("/api/vault/rename-attachment", post(post_rename_attachment))
+        .route("/api/links/update", post(post_update_links))
         .route("/api/render", post(render))
         .route("/api/search", post(search))
         .route("/api/tasks/query", post(tasks_query))
@@ -1341,6 +1466,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_links_http_rewrites_in_background_and_guards_root() {
+        const IDENTITY: &str = "test-links-http-identity";
+        let (directory, app) = diagram_fixture(IDENTITY);
+        let root = fs::canonicalize(directory.path()).unwrap();
+        fs::write(root.join("Nouveau.md"), "x").unwrap();
+        fs::write(root.join("Source.md"), "[[Ancien]] et [m](Ancien.md)").unwrap();
+        let expected = urlencoding_component(&display_path(&root));
+        let body = serde_json::json!({"moves": [{"from": "Ancien.md", "to": "Nouveau.md"}]});
+
+        let stale = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/links/update?expectedRoot=old",
+            Some(IDENTITY),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(fs::read_to_string(root.join("Source.md")).unwrap(), "[[Ancien]] et [m](Ancien.md)");
+
+        let uri = format!("/api/links/update?expectedRoot={expected}");
+        let response = send_json(app, Method::POST, &uri, Some(IDENTITY), body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload = json_body(response).await;
+        assert_eq!(payload["updated"], serde_json::json!(["Source.md"]));
+        assert_eq!(payload["failed"], serde_json::json!([]));
+        assert_eq!(
+            fs::read_to_string(root.join("Source.md")).unwrap(),
+            "[[Nouveau]] et [m](Nouveau.md)"
+        );
+    }
+
+    #[tokio::test]
     async fn create_folder_http_contract_guards_auth_and_active_root() {
         const IDENTITY: &str = "test-folder-http-identity";
         const ROUTE: &str = "/api/vault/folders";
@@ -1441,6 +1599,46 @@ mod tests {
         app.oneshot(builder.body(Body::from(bytes)).unwrap())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn drawing_export_http_overwrites_sibling_png_only_with_auth() {
+        const IDENTITY: &str = "test-drawing-export-http-identity";
+        let (directory, app) = diagram_fixture(IDENTITY);
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::new(1, 1)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let expected = urlencoding_component(&display_path(&root));
+        let uri = |note: &str, format: &str| {
+            format!(
+                "/api/drawings/export?expectedRoot={expected}&notePath={}&format={format}",
+                urlencoding_component(note)
+            )
+        };
+        let put = |uri: String, token: Option<&'static str>, bytes: Vec<u8>| {
+            let mut builder = Request::builder()
+                .method(Method::PUT)
+                .uri(uri)
+                .header("content-type", "application/octet-stream");
+            if let Some(token) = token {
+                builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
+            }
+            app.clone().oneshot(builder.body(Body::from(bytes)).unwrap())
+        };
+        let response = put(uri("Map.excalidraw.md", "png"), None, png.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        fs::write(root.join("Map.excalidraw.png"), b"old").unwrap();
+        let response = put(uri("Map.excalidraw.md", "png"), Some(IDENTITY), png.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(fs::read(root.join("Map.excalidraw.png")).unwrap(), png);
+        let response = put(uri("Map.md", "png"), Some(IDENTITY), png.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = put(uri("Map.excalidraw.md", "svg"), Some(IDENTITY), b"<svg><script/></svg>".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
     #[tokio::test]
@@ -2544,6 +2742,44 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert_eq!(fs::read_to_string(tag_tree_path(&state.root)).unwrap(), "{ corrompu");
+
+        drop(app);
+        drop(state);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn file_styles_http_auth_validation_and_round_trip() {
+        use lgo_sidian_lib::core::file_styles::file_styles_path;
+        let token = "test-file-styles-http-token";
+        let (state, app, base) = tasks_fixture(token);
+
+        let response = send(app.clone(), Method::GET, "/api/file-styles", None).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = send(app.clone(), Method::GET, "/api/file-styles", Some(token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await["version"], 1);
+
+        let styles = serde_json::json!({
+            "version": 1,
+            "items": { "Work": { "icon": "lucide:briefcase", "color": "blue" } },
+            "folderLevelColors": true
+        });
+        let response = send_json(app.clone(), Method::PUT, "/api/file-styles", Some(token), styles).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await["items"]["Work"]["color"], "blue");
+        assert!(file_styles_path(&state.root).is_file());
+
+        let response = send_json(
+            app.clone(),
+            Method::PUT,
+            "/api/file-styles",
+            Some(token),
+            serde_json::json!({ "version": 1, "items": { "../x": { "color": "red" } } }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_body(response).await["code"], "invalid_file_styles");
 
         drop(app);
         drop(state);

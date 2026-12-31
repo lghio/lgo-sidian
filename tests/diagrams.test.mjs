@@ -5,7 +5,7 @@ import { diagramFormat, isDiagramPath, decodeDiagramLink, isBlockDiagramEmbed } 
 import { readScene, mergeScene, localRaster, elementRevision } from '../src/js/diagrams/excalidrawModel.js';
 import { extractExcalidrawDrawing } from '../src/js/diagrams/excalidrawMarkdown.js';
 import {
-  createExcalidrawMarkdownPreviewLoader, hydrateExcalidrawMarkdownPreviews,
+  cacheMissingDiagramReads, createExcalidrawMarkdownPreviewLoader, hydrateExcalidrawMarkdownPreviews,
 } from '../src/js/diagrams/previews.js';
 import { MESSAGES } from '../src/js/messages.js';
 
@@ -13,6 +13,41 @@ const rectangleNote = readFileSync(new URL('./fixtures/rectangle.excalidraw.md',
 const frontmatter = '---\nexcalidraw-plugin: parsed\n---\n';
 const jsonFence = '```json\n{"type":"excalidraw","elements":[]}\n```\n';
 const compressed = `${frontmatter}# Drawing\n\`\`\`compressed-json\nNot decoded.\n\`\`\`\n`;
+
+test('native web preview shares a typed miss across renders, but retries after expiry', async () => {
+  const missing = Object.assign(new Error('diagram_not_found'), { status: 404, code: 'diagram_not_found' });
+  let time = 0;
+  let count = 0;
+  const restored = { content: '{}' };
+  const fixture = async () => {
+    count++;
+    if (time === 0) throw missing;
+    return restored;
+  };
+  const read = cacheMissingDiagramReads(fixture, () => time);
+  const path = 'Drawing 2024-01-02_03.04.05-.excalidraw';
+  const first = read(path);
+  assert.equal(read(path), first);
+  await assert.rejects(first, (error) => error === missing);
+  assert.equal(read(path), first);
+  assert.equal(count, 1);
+  // A new vault/session has its own cache, even for the same relative path.
+  await assert.rejects(cacheMissingDiagramReads(fixture)(path), (error) => error === missing);
+  time = 30_000;
+  assert.equal(await read(path), restored);
+  assert.equal(await read(path), restored);
+  assert.equal(count, 4);
+});
+
+test('native web preview does not retain auth errors, generic 404s or I/O errors', async () => {
+  for (const [status, code] of [[401, undefined], [403, undefined], [404, undefined], [500, 'diagram_unavailable']]) {
+    const failure = Object.assign(new Error('fixture'), { status, code });
+    let count = 0;
+    const read = cacheMissingDiagramReads(async () => { count++; throw failure; });
+    for (let i = 0; i < 2; i++) await assert.rejects(read('Drawing.excalidraw'), (error) => error === failure);
+    assert.equal(count, 2);
+  }
+});
 
 test('Obsidian Excalidraw JSON is extracted only from a Drawing section and uses the safe scene model', () => {
   const { json } = extractExcalidrawDrawing(rectangleNote);

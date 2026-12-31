@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { countLinkSources, filterFolders, initMovePicker, isMoveShortcut, moveErrorKey, moveNoteSafely, normalizeRenameInput } from '../src/js/moveNote.js';
+import { filterFolders, initMovePicker, isMoveShortcut, moveErrorKey, moveNoteSafely, normalizeRenameInput } from '../src/js/moveNote.js';
 import { MESSAGES } from '../src/js/messages.js';
 
 test('destination filters handle physical paths, accents, translated root and current folder', () => {
@@ -38,20 +38,14 @@ test('waits for the pre-save and passes its new revision, not the opened revisio
   assert.deepEqual(sent, { relativePath: 'Notes/A.md', folder: '', expectedRevision: 'saved' });
 });
 
-test('link update: counts distinct other sources and only sends updateLinks when chosen', async () => {
-  const links = [{ source: 'B.md' }, { source: 'B.md' }, { source: 'A.md' }, { source: 'C/D.md' }];
-  assert.equal(countLinkSources(links, 'A.md'), 2);
-  assert.equal(countLinkSources(null, 'A.md'), 0);
+test('move request never asks the backend to rewrite links inline', async () => {
   const sent = [];
-  for (const updateLinks of [true, false]) {
-    await moveNoteSafely({
-      current: { relativePath: 'A.md', revision: 'r' }, folder: '', name: 'B.md', updateLinks,
-      isCurrent: () => true, isDirty: () => false, save: async () => true,
-      move: (request) => { sent.push(request); return {}; },
-    });
-  }
-  assert.equal(sent[0].updateLinks, true);
-  assert.equal('updateLinks' in sent[1], false);
+  await moveNoteSafely({
+    current: { relativePath: 'A.md', revision: 'r' }, folder: '', name: 'B.md',
+    isCurrent: () => true, isDirty: () => false, save: async () => true,
+    move: (request) => { sent.push(request); return {}; },
+  });
+  assert.deepEqual(sent, [{ relativePath: 'A.md', folder: '', expectedRevision: 'r', name: 'B.md' }]);
 });
 
 test('does not send a move after save failure, a late dirty edit, or a stale navigation', async () => {

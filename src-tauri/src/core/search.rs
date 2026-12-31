@@ -505,7 +505,7 @@ impl SearchIndex {
             .conn
             .prepare(
                 "SELECT id, relative_path, modified_at, size_bytes FROM notes
-             WHERE extension != 'md' AND attachment_text IS NULL AND (extension = 'pdf' OR NOT ?1)
+             WHERE extension != 'md' AND attachment_text IS NULL AND (extension IN ('pdf', 'svg') OR NOT ?1)
              ORDER BY id LIMIT ?2",
             )
             .map_err(|error| error.to_string())?;

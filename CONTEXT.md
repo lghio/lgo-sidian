@@ -6,13 +6,22 @@ A **local-first** Markdown knowledge base intended to **replace Obsidian**. Note
 
 The UI is available in French (default) and English via the language selector (`src/js/i18n.js` + `messages.js` + `data-i18n*`). Repository: **https://github.com/lghio/lgo-sidian** (public).
 
-**État du code** : **0.7.6** sur `main`, versions npm, Cargo et Tauri synchronisées. Le rebuild concerne Docker local uniquement. Aucun tag ni artefact Windows pour les 0.7.5/0.7.6 ; la dernière release Windows reste [`v0.6.5`](https://github.com/lghio/lgo-sidian/releases/tag/v0.6.5). La validation fonctionnelle dans WebView2 sur un profil isolé reste à faire.
+**État du code** : **0.7.8** en local (V5, non commitée), versions npm, Cargo et Tauri synchronisées ; `main` reste en 0.7.6. Le rebuild concerne Docker local uniquement. Release Windows signée [`v0.7.6`](https://github.com/lghio/lgo-sidian/releases/tag/v0.7.6) (NSIS + `latest.json` pour la mise à jour automatique) ; aucun tag pour la 0.7.5. La validation fonctionnelle dans WebView2 sur un profil isolé reste à faire.
 
 **Périmètre 0.7.0** : tableaux Markdown avancés, onglet **Modules intégrés** et commande **Copier en HTML**. Fonctionnalités frontend validées sur fixture isolée, sans changement fonctionnel Rust, IPC ni HTTP. Voir le [guide d’utilisation](./README.md#modules-intégrés) et le [journal technique](./CHANGELOG.md).
 
 **Patch local 0.7.1** : ouvrir une note ou une pièce jointe listable affiche sa sélection dans la vue Fichiers. L’explorateur déplie les dossiers parents et fait défiler uniquement la liste si nécessaire. Un filtre est effacé uniquement s’il exclut le fichier. En Live Preview, les cellules excédentaires d’une ligne sont ignorées au rendu comme en Lecture, sans changement du Markdown ni des garde-fous d’édition.
 
 **V4 0.7.5** ([plan](./PLAN/v4.md), [guide](./README.md#v4--version-locale-076)) : onglets internes (mode, sélection, défilement, historique d’annulation par note ; garde de sauvegarde), Dashboard Navigator natif (métadonnées des fichiers publics, statistiques, dates, filtres tags/YAML, liens, récents et favoris), rendu direct Excalidraw Markdown en Lecture/Split/Live, création de note ou de sous-dossier physique sans écrasement, lien Markdown externe, correcteur FR/EN hors ligne et optimisation de la vue Tags. La révélation Fichiers de 0.7.1 est conservée.
+
+**V5, prévue en 0.7.8, non publiée** ([plan](./PLAN/V5.md)) :
+- Déplacement/renommage immédiat ; liens réécrits en arrière-plan sans dialogue (`update_links_cmd`).
+- Copie du chemin relatif/absolu.
+- Thèmes Dracula et Alucard.
+- Nommage configurable des images collées.
+- Barre de formatage à icônes Lucide (surlignage `==`, menus, débordement).
+- Apparence des fichiers : icônes, couleurs et règles dans `file-styles.json`.
+- Vue dessin en onglet plein pour les notes `.excalidraw.md` du plugin Obsidian : liens `[[ ]]`, dépôts depuis l’explorateur, bascule Markdown, export PNG/SVG automatique (`export_drawing_cmd`).
 
 - Cœur Rust partagé (`src-tauri/src/core/`, **aucune dépendance Tauri**) : vault local, lecture/écriture atomique, création, suppression vers la Corbeille, rendu Markdown `comrak` + `[[wiki-links]]`, préférences strictes et index de recherche dérivé.
 - Deux enveloppes au-dessus du même cœur : **Tauri v2 desktop** (`src-tauri/src/lib.rs`, feature `desktop` par défaut) et **serveur HTTP `axum`** (`src-tauri/src/bin/server.rs`, feature `server`, `--no-default-features --features server`, utilisé par Docker local et NAS). Les deux binaires sont séparés par des **features Cargo exclusives** (`required-features`) pour que `tauri build` n'embarque que `lgo-sidian.exe`.
@@ -21,7 +30,7 @@ The UI is available in French (default) and English via the language selector (`
 - **Explorateur du vault** dans le panel gauche : toolbar de 4 icônes avec tooltips (type Obsidian `workspace-tab-header-container`) — **Explorateur de fichiers** (arborescence, dossiers pliables, état persisté), **Fichiers récents** (20 dernières notes modifiées, date + heure), **Bookmarks** (favoris du vault) et **Tags** (arbre de tags choisi par l'utilisateur) ; le filtre s'applique aux quatre vues. Sous le filtre, le compteur FR/EN indique le total des notes Markdown du catalogue, indépendamment du filtre ; il n'apparaît que dans **Fichiers** avec un vault ouvert. Favori basculé par une icône marque-page au survol de chaque note ; persistance dans `<vault>/.lgo-sidian/bookmarks.json` (synchronisé avec le vault, dossier ignoré par l'explorateur), cleanup automatique à la suppression d'une note.
 - **Split bar verticale accessible** entre sidebar et vue principale : Pointer Events (dont le toucher), clavier, reset `Entrée`/double-clic. Desktop : 160..480 px (défaut 260 px), préférence par utilisateur/runtime. Mobile (jusqu’à 700 px) : 150 px par défaut, minimum 100 px et maximum adapté à la largeur disponible ; préférence `localStorage.sidebarWidthMobile` indépendante, jamais envoyée au serveur.
 - **Recherche lexicale floue sans IA** dans titres/contenus : panneau `Ctrl/Cmd+Maj+F` (alias `Ctrl/Cmd+K`), normalisation Unicode, distance OSA bornée, multi-mots classés, extraits sûrs et index SQLite FTS5 persistant hors vault. Ce n'est pas un RAG génératif.
-- **PDF et images** : `.pdf 2026` filtre les PDF dont le nom ou le texte contient `2026`. L’aperçu en lecture seule remplace l’éditeur Markdown, depuis les résultats ou l’explorateur. Les PNG, JPG/JPEG, WebP, GIF et BMP restent recherchables par nom et texte OCR. Le compteur, les tags et les favoris restent propres aux notes Markdown. Historique : [CHANGELOG.md](./CHANGELOG.md).
+- **PDF et images** : `.pdf 2026` filtre les PDF dont le nom ou le texte contient `2026`. L’aperçu en lecture seule remplace l’éditeur Markdown, depuis les résultats ou l’explorateur. Les PNG, JPG/JPEG, WebP, GIF et BMP restent recherchables par nom et texte OCR ; les SVG (dont l’export des dessins) sont listés, recherchables par nom et prévisualisés, sans indexation de texte. Le compteur, les tags et les favoris restent propres aux notes Markdown. Historique : [CHANGELOG.md](./CHANGELOG.md).
 - **V2 — liens et navigation** : « Liens entrants » affiche les sources et les lignes cliquables, ou un état vide explicite. `Ctrl/Cmd+P` ouvre le switcher flou FR/EN des notes et commandes. `![[Note|Alias]]` seul sur une ligne affiche un embed en live (hors curseur), split et lecture, sans frontmatter ni HTML brut. Un clic sur le titre ouvre la note embarquée.
 - **V2 — changements externes et menu** : `notify` réconcilie les `.md` visibles et les caches avant d'émettre les changements. L'UI rafraîchit l'explorateur, les récents, la recherche active et les rendus dérivés sans écraser la note modifiée localement. Le menu Windows suit la langue et les modes de l'UI ; son action Quitter n'aboutit qu'après sauvegarde. Le menu DOM web reste inchangé.
 - **V3 (sur `main` depuis 0.5.5, publiée en Windows 0.6.0 ; [plan](./PLAN/V3.md) lots 1–3)** : « Liens entrants » compte aussi les liens Markdown `[t](chemin.md#frag)` et les liens de référence résolus (`core/links.rs`, aucun changement d'API). Vue **Tags** : arbre de nœuds `{ label, tag }` imbriquables, ordonnés par l'utilisateur, listant à plat les notes au tag exact ; configuration `<vault>/.lgo-sidian/tag-tree.json` et index dérivé `core/tags.rs`. `src/js/shortcuts.js` centralise les raccourcis : la palette `Ctrl/Cmd+P` les affiche, `Ctrl/Cmd+Maj+F` ouvre la recherche du vault (`Ctrl/Cmd+K` alias, `Ctrl/Cmd+F` inchangé dans la note).
@@ -34,6 +43,7 @@ The UI is available in French (default) and English via the language selector (`
 - **TNR barre latérale mobile (0.6.6)** : build Vite OK ; `npm test` : **169 JS + 12 HTTP ignorés sans fixture**, **133 Rust lib + 1 test de latence ignoré**. Binaire serveur **13/13** avec les features CI et **13/13** en mode `server` seul. Edge headless sur fixture isolée : glisser tactile, persistance après rechargement, bascule mobile/desktop et reset clavier validés, sans PUT de préférence mobile. Android physique et WebView2 non testés.
 - **TNR du lot 0.7.0** : `npm test` PASS (build Vite, 201 JS et 133 Rust lib réussis, 12 HTTP ignorés sans fixture, 1 test Rust de latence ignoré). Binaire serveur **13/13**, HTTP authentifié **12/12** sur fixture isolée. `python tests/modules-browser.py` : Edge vérifie la persistance des modules, les réponses tardives ignorées, la garde diagrammes, le rendu GFM en Split, le CSV, Tab et l’annulation. Le test lit les deux formats d’un `ClipboardItem` natif en simulant l’écriture ; presse-papiers système, collage tiers et WebView2 non vérifiés.
 - **TNR du patch local 0.7.1** : `npm test` PASS (build Vite, 202 JS et 133 Rust lib réussis ; 12 HTTP et 1 test de latence ignorés). `python tests/sidebar-browser.py` confirme sur fixture isolée la sélection, le défilement et le rendu des tableaux à cellules excédentaires dans Live Preview et Lecture.
+- **TNR V5 (0.7.8, non publiée)** : `npm test` PASS (build Vite, 331 JS dont 318 réussis et 13 HTTP ignorés sans fixture, 178 Rust lib + 1 test de latence ignoré). Écarts 1–4 corrigés : règles `tag`/`property`, SVG en pièce jointe, images embarquées dans l’aperçu des dessins, `![[X.excalidraw]]` vers la note en Édition/Live. Binaire serveur 21/21. `python tests/excalidraw-browser.py` : 5/5 Chromium sur fixture isolée (ouverture plein onglet et lien `[[ ]]`, sauvegarde au format du plugin avec export PNG, dépôts depuis l’explorateur, bascule, création depuis la barre). `--drawio` 4/4 et `--http` 13/13. WebView2 natif non testé.
 - **TNR V4 0.7.5** : 55 JS ciblés ; `npm test` PASS (build Vite, 225 JS et 144 Rust lib réussis, 13 HTTP rejoués à part, 1 mesure de latence ignorée) ; binaire serveur 15/15, HTTP authentifié 13/13 sur fixture loopback. `python tests/v4-browser.py` : 10/10 Edge, y compris conflits 409 et menu tactile émulé. Non-régression `sidebar-browser.py`, modules, Tags (arbre synthétique de 500 nœuds, suggestions retardées), Excalidraw/draw.io et correcteur hors ligne sous CSP locale. WebView2 natif, Cmd sur macOS et Firefox Android physique non testés.
 - **TNR du déplacement (0.5.0)** : `npm test` passe (**124 JS + 10 HTTP ignorés sans fixture**, **115 Rust lib**). Avec les seules features serveur : **114 lib + 11 serveur**. La suite HTTP passe **10/10** sur un serveur Windows et un vault authentifié isolé. Les déplacements clavier et souris dans Edge ont conservé le brouillon et refusé l'écrasement sur un montage Windows Docker Desktop isolé. WebView2 natif et installation NSIS non testés.
 - **TNR des boutons diagrammes** : `npm test` passe (build Vite, 133 JS, 115 Rust lib ; 10 HTTP ignorés sans fixture). Les 10 HTTP passent séparément sur fixture isolée. Chromium valide, pour les deux formats, la création, la sauvegarde et la réouverture après rechargement. Le parcours draw.io préexistant passe aussi. WebView2 natif non testé.
@@ -87,6 +97,7 @@ lgo-sidian/
 │   ├── evol-v2.md                       # Plan V2 ; section 5 adaptée à l'édition locale
 │   ├── V3.md                            # Plan V3 : liens Markdown entrants, vue Tags, raccourcis (lots 1–3 livrés)
 │   ├── v4.md                            # Périmètre V4 (0.7.5 puis suite 0.7.6), rebuild Docker local
+│   ├── V5.md                            # V5 0.7.8 implémentée : liens différés, copie du chemin, thèmes Dracula/Alucard, collage d’images, barre de formatage, apparence des fichiers, Excalidraw
 │   └── search.md                        # Plan de recherche étendue aux fichiers non Markdown
 ├── scripts/
 │   ├── gen-icons.mjs                  # Génère les icônes PNG/ICO placeholder du bundle
@@ -126,11 +137,13 @@ lgo-sidian/
 │   ├── search.test.mjs                # Raccourci, contrat des extraits sûrs et messages FR/EN
 │   ├── tasks.test.mjs                 # Blocs tasks : helpers purs, rendu DOM sûr, états et messages FR/EN
 │   ├── bookmarks.test.mjs             # Normalisation, ajout/retrait et filtrage des favoris
-│   ├── diagrams.test.mjs              # Chemins, embeds et projection des scènes Excalidraw
+│   ├── diagrams.test.mjs              # Chemins, embeds, projection Excalidraw et cache des lectures web
+│   ├── diagram-missing-browser.py     # Edge + HTTP isolés : un seul GET d’aperçu manquant malgré la réconciliation
 │   ├── drawioInline.test.mjs           # Widgets d’édition intégrée et conservation du document draw.io
 │   ├── drawio-browser.py              # TNR optionnelle draw.io dans Edge sur fixture isolée
 │   ├── excalidrawInNote.test.mjs       # Insertion au curseur et gardes de création des deux formats
-│   ├── excalidraw-browser.py           # Chromium isolé : Excalidraw, --drawio ou --http
+│   ├── excalidraw-browser.py           # Chromium isolé : notes `.excalidraw.md` (défaut), --drawio ou --http
+│   ├── excalidrawNote.test.mjs / filePath.test.mjs / fileStyles.test.mjs  # Format `.excalidraw.md`, copie de chemin, résolution des styles
 │   ├── backlinks.test.mjs             # Panneau et navigation note/ligne
 │   ├── vaultWatcher.test.mjs          # Regroupement et réconciliation, garde dirty
 │   ├── quickSwitcher.test.mjs         # Ctrl/Cmd+P, fuzzy notes et commandes, affichage des raccourcis
@@ -142,7 +155,7 @@ lgo-sidian/
 │   └── api.test.mjs                   # TNR HTTP authentifiée et isolée, CRUD et limites de diagrammes inclus
 ├── src/                               # Frontend Vite partagé (desktop + web)
 │   ├── index.html / css/style.css     # Shell, 4 modes, split bar, panneau de recherche, dialogues et tokens
-│   ├── css/themes.css                 # Variables CSS des 8 thèmes (`[data-theme]` sur `<html>`)
+│   ├── css/themes.css                 # Variables CSS des 9 thèmes, dont Dracula et Alucard (`[data-theme]` sur `<html>`)
 │   ├── public/theme-boot.js           # Applique le thème avant le premier rendu (pas de flash clair)
 │   ├── css/{dashboard,fileWorkspace,tagTreeView}.css  # Dashboard, onglets et menus, vue Tags
 │   └── js/
@@ -168,6 +181,9 @@ lgo-sidian/
 │       ├── updater.js                 # Updater Tauri dynamique, dialogue FR/EN et garde dirty
 │       ├── editor.js                  # CodeMirror 6, keymaps, recherche, autocomplétion et compartiment des tableaux
 │       ├── formatting.js              # Helpers purs de formatage (testés en TNR)
+│       ├── formatToolbar.js           # Barre de formatage : icônes Lucide locales, menus groupés, débordement « … »
+│       ├── filePath.js                # Copie du chemin relatif/absolu d’une note, d’un dossier ou d’une pièce jointe
+│       ├── fileStyles.js / fileStyleDialog.js  # Apparence des fichiers : résolution icône/couleur (règles, niveaux, héritage) et dialogue
 │       ├── tableEditing.js             # Analyse GFM, commandes de tableau, navigation, export CSV et aperçu Live
 │       ├── builtinModules.js           # État des cinq modules et persistance locale versionnée
 │       ├── copyAsHtml.js               # Copie asynchrone de la sélection en HTML et Markdown brut
@@ -184,8 +200,11 @@ lgo-sidian/
 │       ├── settings.js / whatsNew.js  # Paramètres (Général, Modules intégrés, Nouveautés, À propos) et notes FR/EN
 │       ├── backlinks.js / embeds.js / vaultWatcher.js / quickSwitcher.js / nativeMenu.js  # Panneau backlinks, embeds, réconciliation UI, palette, menu
 │       ├── diagrams/                  # Dialogues, chemins, aperçus, éditeurs et exports
-│       │   ├── dialog.js / paths.js / previews.js / engines.js
+│       │   ├── dialog.js / paths.js / engines.js
+│       │   ├── previews.js           # Rendu des aperçus et cache borné des diagrammes natifs manquants côté web
 │       │   ├── excalidraw.js / excalidrawModel.js / excalidrawMarkdown.js / excalidrawCompression.js
+│       │   ├── excalidrawNote.js      # Format `.excalidraw.md` du plugin Obsidian : lecture et régénération (en-tête utilisateur conservé)
+│       │   ├── drawingView.js         # Dessin en onglet plein : liens `[[ ]]`, dépôts depuis l’explorateur, bascule Markdown, export PNG/SVG automatique
 │       │   ├── drawioOfficial.js / drawioRoundTrip.js / drawioModel.js / drawioRender.js
 │       │   ├── insertDiagram.js       # Création locale et insertion d’un embed au curseur
 │       │   └── inlineDiagram.js / inlineDiagramField.js  # Contrôleur et widgets CodeMirror des deux éditeurs
@@ -206,6 +225,7 @@ lgo-sidian/
 │       ├── core/dashboard.rs / core/dashboard/properties.rs  # Catalogue du vault et métadonnées YAML bornées
 │       ├── core/move_note.rs          # Déplacement/renommage de note, renommage de dossier et de pièce jointe, sans remplacement ; index, favoris et réécriture des liens
 │       ├── core/diagrams.rs           # Stockage natif borné et contrôle des révisions de diagrammes
+│       ├── core/file_styles.rs        # `file-styles.json` : validation stricte, défaut si absent, jamais d’écrasement d’un fichier corrompu
 │       ├── core/tasks/                # Requêtes `tasks` : extraction, parseur, moteur, index (sans Tauri)
 │       │   ├── mod.rs                 # `query_tasks()` + réexport du module
 │       │   ├── status.rs             # StatusType, Priority, registre de statuts par défaut Tasks
@@ -305,7 +325,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - **Diagrammes en grand** : le panneau inline est en `position: fixed` sur le rectangle de `.editor-view` (ResizeObserver), bouton Plein écran ; `Échap` hors canevas en sort.
 - **Plan et compteur** : vue latérale Plan (arbre syntaxique CM6, titres hors code/frontmatter) ; compteur mots/caractères dans l’en-tête, calculé au repos.
 - **Liens sortants / mentions non liées** : calculés dans le cœur avec le même résolveur que les backlinks ; mentions = titre et `aliases`, mot entier, insensible à la casse, hors code/liens/frontmatter, 200 max ; « Lier » écrit atomiquement avec révision attendue (`mention_conflict`).
-- **Images** : coller/déposer enregistre l’image (PNG/JPEG/GIF/WebP/BMP validés par signature, 20 Mio, `Pasted image AAAAMMJJHHmmss.png`, suffixe ` 1`, ` 2` sans écrasement) dans le dossier choisi (note, racine ou sous-dossier fixe, réglage local). `![[img.png]]`, `|W`, `|WxH` et `![alt](x.png)` sont rendus : Rust émet `<img data-vault-asset>` sans `src`, le frontend charge via `readAttachment` en URL blob (4 en parallèle, révoquées au rerendu). SVG non pris en charge.
+- **Images** : coller/déposer enregistre l’image (PNG/JPEG/GIF/WebP/BMP validés par signature, 20 Mio, `Pasted image AAAAMMJJHHmmss.png`, suffixe ` 1`, ` 2` sans écrasement) dans le dossier choisi (note, racine ou sous-dossier fixe, réglage local). `![[img.png]]`, `|W`, `|WxH` et `![alt](x.png)` sont rendus : Rust émet `<img data-vault-asset>` sans `src`, le frontend charge via `readAttachment` en URL blob (4 en parallèle, révoquées au rerendu). SVG non accepté au collage/dépôt (listé et prévisualisé comme pièce jointe).
 - **Propriétés** : formulaire en Live Preview et Lecture (lecture seule côté aperçu en Split, YAML brut en Édition). Chaque changement est une transaction CodeMirror : sauvegarde, conflits et `Ctrl+Z` inchangés. Seules les lignes de la clé modifiée sont réécrites ; YAML invalide ou complexe affiché en brut, jamais réécrit.
 - **Mermaid et maths** : comrak `math_dollars` → `<span data-math-style>` ; ` ```mermaid ` gardé en `<code class="language-mermaid">`. KaTeX et Mermaid (`securityLevel: 'strict'`) chargés en import dynamique uniquement si la note en contient, cache par source + thème. CSP inchangée ; WebView2 non vérifié.
 
@@ -313,6 +333,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - **Stockage hors index Markdown** : chemins avec extension relatifs à la racine du vault, dossiers visibles existants, liens symboliques et points de reparse exclus. La création ne remplace jamais un fichier. La sauvegarde compare la révision SHA-256 avant remplacement atomique. Rouvrir un diagramme pour voir ses changements externes.
 - **Création depuis la note** : insertion de `![[chemin.extension]]` sur sa propre ligne, sans supprimer le texte sélectionné. Création du fichier et sauvegarde Markdown séparées : si le contexte change pendant la création, aucun embed n’est inséré dans une autre note et le fichier créé reste accessible dans le panneau Diagrammes.
 - **Rendu isolé** : polices Excalidraw locales, XML draw.io sans DTD et décompression bornée. Liens explicites `vault-diagram:` ; les notes affichent un aperçu PNG, pas le SVG ou le HTML du fichier. Pour draw.io, première page en aperçu, page active en export ; les styles et tracés avancés peuvent différer.
+- **Aperçus web et diagrammes natifs manquants** : les rendus partagent les lectures en cours par chemin. Seul `404 diagram_not_found` reste en cache après la réponse (30 s, 64 entrées au total). Changer de vault ou enregistrer un diagramme réinitialise le cache ; changer d’identité recharge la page. Pour un fichier restauré hors de l’application, la lecture reprend au prochain rendu après expiration, sans rafraîchissement automatique.
 
 ### Conventions de développement (calquées sur `lgo-video-shrinker`)
 - Contrat dual **Tauri `invoke`** / **HTTP `/api/*`** via `src/js/transport.js`, arguments `camelCase` côté JS → `snake_case` côté Rust (`serde` `camelCase` sur les structures), réponses typées `Result<T, String>`.
@@ -343,6 +364,9 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | Déplacer / renommer une note | `move_note_cmd({ expectedRoot, request: { relativePath, folder, expectedRevision, name?, updateLinks? } })` → `{ note: NoteContent, bookmarks: string[] \| null, links?: { updated, failed } }` |
 | Renommer un dossier | `rename_folder_cmd({ expectedRoot, request: { folder, name, updateLinks? } })` → `{ folder, notes, links? }` |
 | Renommer une pièce jointe | `rename_attachment_cmd({ expectedRoot, request: { relativePath, name, updateLinks? } })` → `{ relativePath, links? }` |
+| Mise à jour différée des liens (V5) | `update_links_cmd({ expectedRoot, request: { moves: [{ from, to }], attachment? } })` → `{ updated, failed }` ; lancée en arrière-plan après un déplacement/renommage immédiat |
+| Apparence des fichiers (V5) | `get_file_styles_cmd({ expectedRoot? })` / `save_file_styles_cmd({ styles, expectedRoot? })` → `FileStyles { version, items, rules, folderLevelColors, inheritColors }` ; `<vault>/.lgo-sidian/file-styles.json`, `file_styles_corrupt` jamais écrasé |
+| Export automatique d’un dessin (V5) | `export_drawing_cmd` (corps brut, en-têtes `x-lgo-note`, `x-lgo-format` `png`/`svg`, `x-lgo-expected-root`) → chemin relatif `X.excalidraw.png\|svg` à côté de `X.excalidraw.md` |
 | Afficher dans l’Explorateur (desktop seul) | `reveal_note_cmd({ relativePath, expectedRoot })` → `()` (plugin opener, côté Rust) |
 | Enregistrer une image collée | `save_attachment_cmd` (corps brut, en-têtes `x-lgo-folder`, `x-lgo-name`, `x-lgo-expected-root`) → `{ relativePath, name }` |
 | Delete to Recycle Bin | `delete_note_cmd({ relativePath })` |
@@ -387,6 +411,9 @@ Les commandes Tauri dépendant du vault acceptent `expectedRoot` (obligatoire po
 | `POST /api/vault/move-note?expectedRoot=…` | `move_note_cmd` | `{ relativePath, folder, expectedRevision, name?, updateLinks? }` → `{ note, bookmarks, links? }` ; `409` si source obsolète/absente, cible occupée ou vault différent ; `500 MOVE_PARTIAL` si le lien de destination existe mais que la mise à la corbeille de la source a échoué |
 | `POST /api/vault/rename-folder?expectedRoot=…` | `rename_folder_cmd` | `{ folder, name, updateLinks? }` → `{ folder, notes, links? }` ; renommage sans écrasement, index/favoris/liens suivis |
 | `POST /api/vault/rename-attachment?expectedRoot=…` | `rename_attachment_cmd` | `{ relativePath, name, updateLinks? }` → `{ relativePath, links? }` ; même dossier, extension prise en charge, embeds/liens réécrits |
+| `POST /api/links/update?expectedRoot=…` | `update_links_cmd` | `{ moves, attachment? }` → `{ updated, failed }` ; seules les notes candidates sont relues, écritures avec révision attendue |
+| `GET`, `PUT /api/file-styles` | `get_file_styles_cmd`, `save_file_styles_cmd` | `FileStyles` ; `400 invalid_file_styles`, `409 file_styles_corrupt` |
+| `PUT /api/drawings/export?expectedRoot=&notePath=&format=` | `export_drawing_cmd` | Octets bruts (20 Mio) → `{ relativePath }` ; `400`, `409`, `413`, `415` ; SVG actif refusé |
 | `GET`, `POST /api/diagrams` | `list_diagrams_cmd`, `create_diagram_cmd` | Liste ou création sans écrasement (`201`) |
 | `GET`, `PUT /api/diagrams/{*path}` | `read_diagram_cmd`, `save_diagram_cmd` | Contenu natif + révision ; `expectedRevision` obligatoire pour sauvegarder, `409` si changé |
 | `POST /api/render` | `render_markdown_cmd` | `{ content, sourcePath? }` → `{ html }` |
@@ -409,7 +436,7 @@ Les commandes Tauri dépendant du vault acceptent `expectedRoot` (obligatoire po
 
 Les boutons de création de diagrammes dans la note réutilisent les commandes Tauri et routes HTTP existantes ; l’insertion Markdown est gérée côté frontend.
 
-Diagrammes : `413 diagram_too_large` au-delà de 2 Mio UTF-8 décodés et `413 diagram_body_too_large` au-delà de la limite du corps JSON Axum, distincte du plafond de 13 Mio du proxy nginx. La TNR envoie exactement le premier octet hors limite : avec un transfert encore en cours lors du rejet, une connexion HTTP native peut se fermer avant lecture du `413`.
+Diagrammes : `GET /api/diagrams/{path}` conserve `404 diagram_not_found` pour un fichier absent. Seules les relances des aperçus web sont dédupliquées, sans changement HTTP ou IPC. `413 diagram_too_large` au-delà de 2 Mio UTF-8 décodés et `413 diagram_body_too_large` au-delà de la limite du corps JSON Axum, distincte du plafond de 13 Mio du proxy nginx. La TNR envoie exactement le premier octet hors limite : avec un transfert encore en cours lors du rejet, une connexion HTTP native peut se fermer avant lecture du `413`.
 
 Tokens : `Authorization: Bearer <token>` exigé sur `/api/*` hors `/api/health` quand `LGO_SIDIAN_TOKEN` et/ou `LGO_SIDIAN_TOKENS` est défini. La seconde variable est une liste virgule de tokens **distincts à haute entropie** ; les deux variables forment une union. Seul leur SHA-256 est conservé dans `ServerState`, puis transmis aux handlers comme identité dans les extensions de requête. L'ancien token global demeure une identité **PARTAGÉE** et ne doit pas servir à plusieurs personnes. Côté web, le token est saisi dans « Token serveur » (localStorage `serverToken`).
 
@@ -470,6 +497,7 @@ node --test tests/api.test.mjs
 - ✅ V2 : backlinks, embeds de notes, watcher et rafraîchissement des vues, menu Windows natif FR/EN et palette `Ctrl/Cmd+P`.
 - ✅ Diagrammes locaux : création, import, édition et export PNG/SVG des fichiers Excalidraw et draw.io.
 - ✅ Boutons Excalidraw et draw.io : création et édition intégrées à la note en Édition et Live Preview. En Split, la création ou le clic sur le titre de l’aperçu ouvre le panneau Diagrammes ; en Lecture, seul le clic sur le titre permet de rouvrir le dessin.
+- ✅ **Correctif web local, non déployé** : les rafraîchissements d’aperçu ne relancent plus en boucle la lecture d’un diagramme natif manquant. Le lien et le message d’erreur restent visibles. Edge sur fixture isolée : un seul GET en `404`, y compris après un événement watcher simulé. Cause de l’absence dans le vault d’origine non vérifiée.
 - ✅ Déplacement Markdown par `Ctrl+Maj+M` ou **Déplacer vers…** dans le menu contextuel de l’explorateur (le bouton du bas a été retiré) : filtre FR/EN, racine et dossiers vides, sauvegarde préalable, sans écrasement.
 - ✅ Menu contextuel de l’explorateur : **Faire une copie** (note), **Afficher dans l’Explorateur** (desktop seul, `reveal_note_cmd`), **Renommer** un dossier (`rename_folder_cmd`) ou une image/PDF (`rename_attachment_cmd`, extension conservée) avec `F2` ; liens toujours mis à jour (`rewrite_links` / `rewrite_file_links`), onglets, historique, récents, favoris et dossiers ouverts suivis.
 - ✅ Coloration syntaxique Python/PowerShell (`codeHighlight.js` : `codeLanguages` CM6 chargés à la demande, `highlightCodeBlocks` en Lecture/Live Preview, couleurs `--syntax-*` par thème).
@@ -501,3 +529,4 @@ node --test tests/api.test.mjs
 8. Lot des modules intégrés : vérifier les tableaux, les bascules et la copie HTML sous WebView2 sur un profil isolé, puis tester le collage formaté dans une application tierce. Publication séparée après approbation.
 9. [V4](./PLAN/v4.md) : vérifier le menu `⋮` sur Firefox Android réel, les onglets et aperçus sous WebView2, et `Cmd+clic` sur macOS. Vérifier aussi Mermaid/KaTeX, le collage d’images et les thèmes sous WebView2.
 10. Confirmer le cas de tableau signalé à partir d’un extrait Markdown anonymisé ; la validation 0.7.1 couvre les cellules excédentaires sur fixture isolée, pas la note d’origine.
+11. [V5](./PLAN/V5.md) : valider sous WebView2 la vue dessin `.excalidraw.md` (liens, dépôts, export), l’apparence des fichiers et la barre de formatage ; décider d’indexer les SVG exportés comme pièces jointes et d’afficher les images embarquées dans l’aperçu des embeds de dessin.

@@ -1,6 +1,6 @@
 import { Compartment, EditorState, Prec, Transaction } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers, drawSelection, highlightActiveLine } from '@codemirror/view';
-import { defaultKeymap, history, historyField, historyKeymap, isolateHistory, indentWithTab, redo, undo } from '@codemirror/commands';
+import { EditorView, keymap, lineNumbers, drawSelection, highlightActiveLine, Decoration, MatchDecorator, ViewPlugin } from '@codemirror/view';
+import { defaultKeymap, history, historyField, historyKeymap, indentLess, indentMore, isolateHistory, indentWithTab, redo, undo } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxHighlighting, HighlightStyle, indentUnit } from '@codemirror/language';
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, startCompletion } from '@codemirror/autocomplete';
@@ -11,7 +11,10 @@ import { applyPropertyOp, livePropertiesContext, livePropertiesExtensions } from
 import { findFrontmatter } from './properties.js';
 import { inlineDiagramContext, inlineDiagramField, redrawDiagram, setDiagramAnchor } from './diagrams/inlineDiagramField.js';
 import { planDiagramEmbed } from './diagrams/insertDiagram.js';
-import { wrapSelection, toggleLinePrefix, insertSnippet, continueList, wikiLinkContext } from './formatting.js';
+import {
+  wrapSelection, toggleLinePrefix, insertSnippet, continueList, wikiLinkContext, setHeading, wrapBlock, insertRule,
+  clearFormatting, changeCase,
+} from './formatting.js';
 import { getTableContext, runTableAction, tableEditingKeymap } from './tableEditing.js';
 import { normalizeSpellcheckLanguages } from './spellcheckSettings.js';
 import { createSpellcheckClient, openSpellingMenuAtCursor, spellcheckExtension } from './spellcheck/editorExtension.js';
@@ -53,6 +56,16 @@ const themeColors = EditorView.theme({
   '.cm-completionDetail, .cm-completionInfo': { color: 'var(--text-muted)' },
 });
 
+// `==highlight==` (rendered as <mark> by the Rust renderer) shown in every source mode.
+const highlightMarks = ViewPlugin.fromClass(class {
+  constructor(view) { this.decorations = highlightMatcher.createDeco(view); }
+  update(update) { this.decorations = highlightMatcher.updateDeco(update, this.decorations); }
+}, { decorations: (plugin) => plugin.decorations });
+const highlightMatcher = new MatchDecorator({
+  regexp: /(?<!=)==(?=[^\s=])[^\n]*?[^\s=]==(?!=)|(?<!=)==[^\s=]==(?!=)/g,
+  decoration: Decoration.mark({ class: 'cm-highlight-mark' }),
+});
+
 /** Keep stable offsets on both sides of an external edit; leave viewport mapping to CM. */
 export function externalDocumentChange(before, after) {
   let from = 0;
@@ -68,7 +81,7 @@ export function externalDocumentChange(before, after) {
 
 export function createEditor(host, {
   onChange, onSave, onScroll, onSelection, onFiles, diagramContext, getNotes = () => [], getTags = () => [],
-  spellcheckLanguages,
+  getAttachments = () => [], spellcheckLanguages,
 }) {
   let suppressChange = false;
   // Pending pasted/dropped-image insertions, mapped through edits while the file is saved.
@@ -100,13 +113,14 @@ export function createEditor(host, {
   });
 
   function wikiLinkCompletion(context) {
-    return wikiLinkContext(context, getNotes());
+    return wikiLinkContext(context, getNotes(), getAttachments());
   }
 
   const formattingKeys = Prec.high(keymap.of([
     { key: 'Mod-b', run: (v) => !v.state.readOnly && wrapSelection(v, '**') },
     { key: 'Mod-i', run: (v) => !v.state.readOnly && wrapSelection(v, '*') },
     { key: 'Mod-Shift-x', run: (v) => !v.state.readOnly && wrapSelection(v, '~~') },
+    { key: 'Mod-Shift-h', run: (v) => !v.state.readOnly && wrapSelection(v, '==') },
     { key: 'Mod-`', run: (v) => !v.state.readOnly && wrapSelection(v, '`') },
     { key: 'Enter', run: (v) => !v.state.readOnly && continueList(v) },
     { key: 'Mod-f', run: (v) => { openSearchPanel(v); return true; } },
@@ -176,6 +190,7 @@ export function createEditor(host, {
         closeBrackets(),
         autocompletion({ override: [wikiLinkCompletion], activateOnTyping: true }),
         highlightSelectionMatches(),
+        highlightMarks,
         formattingKeys,
         keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
         updateListener,
@@ -198,14 +213,27 @@ export function createEditor(host, {
   scroller?.addEventListener('scroll', () => onScroll?.(), { passive: true });
 
   function applyFormat(action, { headers = ['Colonne 1', 'Colonne 2'] } = {}) {
+    const heading = /^h([0-6])$/.exec(action);
+    if (heading) return setHeading(view, Number(heading[1]));
     switch (action) {
       case 'bold': return wrapSelection(view, '**');
       case 'italic': return wrapSelection(view, '*');
       case 'strike': return wrapSelection(view, '~~');
+      case 'highlight': return wrapSelection(view, '==');
       case 'code': return wrapSelection(view, '`');
-      case 'h1': return toggleLinePrefix(view, '#{1,6}\\s+', '# ');
-      case 'h2': return toggleLinePrefix(view, '#{1,6}\\s+', '## ');
-      case 'h3': return toggleLinePrefix(view, '#{1,6}\\s+', '### ');
+      case 'codeblock': return wrapBlock(view, '```');
+      case 'mathblock': return wrapBlock(view, '$$');
+      case 'hr': return insertRule(view);
+      case 'clear': return clearFormatting(view);
+      case 'case': return changeCase(view);
+      case 'indent': return indentMore(view);
+      case 'outdent': return indentLess(view);
+      case 'undo': return undo(view);
+      case 'redo': return redo(view);
+      case 'embed':
+        insertSnippet(view, '![[', 3);
+        startCompletion(view);
+        return true;
       case 'quote': return toggleLinePrefix(view, '>\\s?', '> ');
       case 'ul': return toggleLinePrefix(view, '[-*+]\\s+', '- ');
       case 'ol': return toggleLinePrefix(view, '\\d+\\.\\s+', '1. ');
@@ -289,6 +317,13 @@ export function createEditor(host, {
         suppressChange = false;
       }
     },
+    /** Replace the document as a user edit (undoable, reported to `onChange`). */
+    replaceValue(text) {
+      const before = view.state.doc.toString();
+      const next = text.replace(/\r\n?/g, '\n');
+      if (before === next) return;
+      view.dispatch({ changes: externalDocumentChange(before, next), userEvent: 'input' });
+    },
     setEmbedContext(context) {
       view.dispatch({ effects: embedCompartment.reconfigure(context ? liveEmbedContext.of(context) : []) });
     },
@@ -347,6 +382,11 @@ export function createEditor(host, {
       };
     },
     applyFormat,
+    /** Reserve the current selection for text inserted after an async save (toolbar image import). */
+    trackSelection() {
+      const { from, to } = view.state.selection.main;
+      return trackInsertion(from, to);
+    },
     insertDiagramLink(path, embed) {
       if (view.state.readOnly) return false;
       const text = embed ? `\n\n![[${path}]]\n\n` : `[[${path}]]`;
