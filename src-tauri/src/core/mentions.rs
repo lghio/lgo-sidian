@@ -572,7 +572,7 @@ mod tests {
     #[test]
     fn outgoing_links_resolve_like_backlinks_dedupe_and_skip_code() {
         let dir = fixture();
-        let root = dir.path();
+        let root = &fs::canonicalize(dir.path()).unwrap();
         fs::write(
             root.join("Sub/Source.md"),
             concat!(
@@ -610,7 +610,7 @@ mod tests {
     #[test]
     fn unlinked_mentions_list_prose_occurrences_with_link_replacements() {
         let dir = fixture();
-        let root = dir.path();
+        let root = &fs::canonicalize(dir.path()).unwrap();
         fs::write(
             root.join("Sub/Source.md"),
             concat!(
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn link_mention_rewrites_one_occurrence_atomically_and_detects_conflicts() {
         let dir = fixture();
-        let root = dir.path();
+        let root = &fs::canonicalize(dir.path()).unwrap();
         let original = "---\nx: 1\n---\r\nL'été projet, puis EP.\r\n| a | EP |\r\n";
         fs::write(root.join("Sub/Source.md"), original).unwrap();
         let mentions = unlinked_mentions(root, "Sub/Été Projet.md").unwrap().mentions;
