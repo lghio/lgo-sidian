@@ -321,7 +321,10 @@ export function subscribeVaultEvents(receive, signal, { interval = 1000 } = {}) 
         signal: requestController.signal,
         cache: 'no-store',
       });
-      if (signal.aborted || requestController.signal.aborted) return;
+      if (signal.aborted) return;
+      // request() can consume a JSON-body abort as a parse failure. Treat
+      // the request deadline as a retryable failure, not a subscription stop.
+      requestController.signal.throwIfAborted();
       if (!Number.isSafeInteger(data?.cursor) || data.cursor < 0 || !Array.isArray(data.events)) {
         throw new Error('Invalid vault event batch');
       }

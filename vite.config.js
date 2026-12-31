@@ -19,6 +19,20 @@ function localFontFallback(source) {
     .replaceAll('./fonts/Liberation/LiberationSans-Regular.woff2', 'local:');
 }
 
+// In 0.18.1 the editor's unload callback only calls onBlur(), which is
+// already registered separately. Drop this redundant SDK registration,
+// not the browser policy or any beforeunload handler.
+const sdkUnloadListener = /\b[$\w]+\(window,\s*"unload"(?:\s*\/\* UNLOAD \*\/)?,\s*this\.onUnload,\s*(?:false|!1)\),/g;
+function patchExcalidraw(source, id) {
+  const localized = localFontFallback(source);
+  if (!/[/\\]index\.js$/.test(id)) return localized;
+  const code = localized ?? source;
+  if (code.match(sdkUnloadListener)?.length !== 1) {
+    throw new Error('Excalidraw unload listener changed; verify the SDK integration.');
+  }
+  return code.replace(sdkUnloadListener, '');
+}
+
 // The SDK generates its font URLs at runtime, so Vite cannot discover them from
 // JS imports. Serve and copy only the exact font files of the locked package.
 function excalidrawFonts() {
@@ -35,9 +49,9 @@ function excalidrawFonts() {
     }
   }
   return {
-    name: 'lgo-local-excalidraw-fonts',
+    name: 'lgo-excalidraw-integration',
     transform(source, id) {
-      return isSdkChunk(id) ? localFontFallback(source) : null;
+      return isSdkChunk(id) ? patchExcalidraw(source, id) : null;
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
@@ -105,10 +119,10 @@ export default defineConfig({
   plugins: [excalidrawFonts(), pdfAssets(), drawioAssets()],
   optimizeDeps: {
     esbuildOptions: { plugins: [{
-      name: 'lgo-local-excalidraw-fonts',
+      name: 'lgo-excalidraw-integration',
       setup(build) {
         build.onLoad({ filter: /[/\\]@excalidraw[/\\]excalidraw[/\\]dist[/\\](dev|prod)[/\\][^/\\]+\.js$/ }, ({ path }) => {
-          const contents = localFontFallback(readFileSync(path, 'utf8'));
+          const contents = patchExcalidraw(readFileSync(path, 'utf8'), path);
           return contents ? { contents, loader: 'js', resolveDir: dirname(path) } : null;
         });
       },

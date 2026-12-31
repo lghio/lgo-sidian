@@ -5,6 +5,13 @@
 
 export const WHATS_NEW = [
   {
+    version: '0.8.0',
+    date: '2026-12-31',
+    items: [
+      { fr: 'Dans la version web, Excalidraw s’ouvre sans avertissement du navigateur lié à la fermeture de page et les mises à jour du vault reprennent après un délai d’attente dépassé.', en: 'In the web app, Excalidraw opens without the browser’s page-unload warning, and vault updates resume after a timeout.' },
+    ],
+  },
+  {
     version: '0.7.8',
     date: '2026-12-31',
     items: [

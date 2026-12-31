@@ -397,6 +397,41 @@ test('watch polling starts without a cursor, backs off on failure, handles resyn
   assert.equal(warn.mock.callCount(), 1);
 });
 
+test('watch polling backs off if the timeout fires while reading the JSON body', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const paths = [];
+  runtime(t, {}, async (path, { signal }) => {
+    paths.push(path);
+    return {
+      status: 200, ok: true,
+      json: async () => paths.length === 2
+        ? new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+        : { cursor: 9, events: [] },
+    };
+  });
+  const { subscribeVaultEvents } = await import('../src/js/transport.js?watch-body-timeout');
+  const received = [];
+  subscribeVaultEvents((batch) => received.push(batch), controller.signal);
+  const settle = () => new Promise(setImmediate);
+  await settle();
+  t.mock.timers.tick(1000);
+  await settle();
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(warn.mock.callCount(), 1);
+  assert.deepEqual(received, [{ events: [], resync: true }]);
+  t.mock.timers.tick(1999);
+  assert.equal(paths.length, 2);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(paths, ['/api/vault/events', '/api/vault/events?since=9', '/api/vault/events?since=9']);
+  assert.deepEqual(received.at(-1), { events: [], resync: false });
+  assert.equal(received.length, 2);
+});
+
 test('Tauri uses the scoped embed/backlink and native menu command contracts', async (t) => {
   const calls = [];
   const handlers = [];

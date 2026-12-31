@@ -46,7 +46,7 @@ def eventually(check, message, pulse=lambda: time.sleep(0.05)):
 
 
 @contextmanager
-def fixture(note=None):
+def fixture(note=None, *, authenticated=True):
     assert SERVER.is_file(), "Build the native HTTP fixture server first"
     with TemporaryDirectory(prefix="lgo-sidian-http-") as directory:
         root = Path(directory).resolve()
@@ -58,11 +58,12 @@ def fixture(note=None):
             sock.bind(("127.0.0.1", 0))
             bind = f"127.0.0.1:{sock.getsockname()[1]}"
         endpoint = f"http://{bind}"
-        token = secrets.token_hex(24)
+        token = secrets.token_hex(24) if authenticated else None
         env = {key: value for key, value in os.environ.items() if not key.upper().startswith("LGO_SIDIAN_")}
         env.update(LGO_SIDIAN_BIND=bind, LGO_SIDIAN_VAULT=str(vault),
-                   LGO_SIDIAN_CONFIG_DIR=str(root / "config"), LGO_SIDIAN_INDEX_DIR=str(root / "index"),
-                   LGO_SIDIAN_TOKEN=token, LGO_SIDIAN_REQUIRE_AUTH="1")
+                   LGO_SIDIAN_CONFIG_DIR=str(root / "config"), LGO_SIDIAN_INDEX_DIR=str(root / "index"))
+        if token:
+            env.update(LGO_SIDIAN_TOKEN=token, LGO_SIDIAN_REQUIRE_AUTH="1")
         with subprocess.Popen([str(SERVER)], env=env, stdout=subprocess.DEVNULL) as process:
             try:
                 def verify_vault():
@@ -71,7 +72,8 @@ def fixture(note=None):
                         unauthenticated = Request(f"{endpoint}/api/health")
                         with urlopen(unauthenticated, timeout=1) as response:
                             assert json.load(response)["status"] == "ok"
-                        req = Request(f"{endpoint}/api/notes", headers={"Authorization": f"Bearer {token}"})
+                        headers = {"Authorization": f"Bearer {token}"} if token else {}
+                        req = Request(f"{endpoint}/api/notes", headers=headers)
                         with urlopen(req, timeout=1) as response:
                             return Path(json.load(response)["rootPath"]).resolve() == vault
                     except OSError:
@@ -86,10 +88,15 @@ def fixture(note=None):
 
 
 @contextmanager
-def browser_site(endpoint):
+def browser_site(endpoint, *, forbid_unload=False):
     creates = []
 
     class Site(STATIC["StaticFixture"]):
+        def end_headers(self):
+            if forbid_unload and not self.path.startswith("/api/"):
+                self.send_header("Permissions-Policy", "unload=()")
+            super().end_headers()
+
         def do_GET(self):
             if self.path.startswith("/api/"):
                 self.proxy()
@@ -102,8 +109,6 @@ def browser_site(endpoint):
         def proxy(self):
             if not self.path.startswith("/api/"):
                 return self.send_error(404)
-            if urlsplit(self.path).path == "/api/vault/events":
-                return self.send_error(503)  # Long-poll behavior is covered by --http.
             headers = {key: self.headers[key] for key in ("Authorization", "Content-Type") if key in self.headers}
             length = int(self.headers.get("Content-Length", 0))
             request = Request(endpoint + self.path, data=self.rfile.read(length) if length else None,
