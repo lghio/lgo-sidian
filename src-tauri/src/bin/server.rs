@@ -16,7 +16,9 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use lgo_sidian_lib::core::attachments::{list_folder_images, read_attachment};
+use lgo_sidian_lib::core::attachments::{
+    list_folder_images, read_attachment, save_attachment, MAX_UPLOAD_BYTES,
+};
 use lgo_sidian_lib::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
 use lgo_sidian_lib::core::dashboard::{list_dashboard, DASHBOARD_UNAVAILABLE};
 use lgo_sidian_lib::core::diagrams::{
@@ -25,7 +27,13 @@ use lgo_sidian_lib::core::diagrams::{
 };
 use lgo_sidian_lib::core::indexes::VaultIndexes;
 use lgo_sidian_lib::core::links::backlinks;
-use lgo_sidian_lib::core::move_note::{move_note, MoveRequest};
+use lgo_sidian_lib::core::mentions::{
+    link_mention, outgoing_links, unlinked_mentions, LinkMentionRequest,
+};
+use lgo_sidian_lib::core::move_note::{
+    move_note, rename_attachment, rename_folder, MoveRequest, RenameAttachmentRequest,
+    RenameFolderRequest,
+};
 use lgo_sidian_lib::core::note::{create_note, read_note, save_note_revised};
 use lgo_sidian_lib::core::preferences::{
     ensure_config_dir, load_preferences, save_preferences, PreferenceIdentity, Preferences,
@@ -46,6 +54,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::time::Duration;
 
 struct ServerState {
     root: PathBuf,
@@ -100,9 +109,9 @@ fn with_indexes<R>(
     operation(&mut guard, &st.root)
 }
 
-fn start_watcher(st: &Arc<ServerState>) -> Result<VaultWatcher, String> {
+fn start_watcher(st: &Arc<ServerState>, poll: Option<Duration>) -> Result<VaultWatcher, String> {
     let active = Arc::downgrade(st);
-    VaultWatcher::start(st.root.clone(), move |cancelled, scan| {
+    VaultWatcher::start_with_poll(st.root.clone(), poll, move |cancelled, scan| {
         let Some(st) = active.upgrade() else {
             return Ok(());
         };
@@ -154,6 +163,84 @@ async fn get_backlinks(
         Ok(Ok(links)) => Json(links).into_response(),
         Ok(Err(code)) => link_error(code),
         Err(_) => link_error("vault_unavailable"),
+    }
+}
+
+#[derive(Deserialize)]
+struct OutgoingQuery {
+    source: String,
+}
+
+async fn get_outgoing_links(
+    State(st): State<Arc<ServerState>>,
+    query: Result<Query<OutgoingQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return link_error("invalid_link_target");
+    };
+    match tokio::task::spawn_blocking(move || outgoing_links(&st.root, &query.source)).await {
+        Ok(Ok(links)) => Json(links).into_response(),
+        Ok(Err(code)) => link_error(code),
+        Err(_) => link_error("vault_unavailable"),
+    }
+}
+
+async fn get_unlinked_mentions(
+    State(st): State<Arc<ServerState>>,
+    query: Result<Query<BacklinkQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return link_error("invalid_link_target");
+    };
+    match tokio::task::spawn_blocking(move || unlinked_mentions(&st.root, &query.target)).await {
+        Ok(Ok(mentions)) => Json(mentions).into_response(),
+        Ok(Err(code)) => link_error(code),
+        Err(_) => link_error("vault_unavailable"),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkMentionBody {
+    #[serde(flatten)]
+    request: LinkMentionRequest,
+    expected_root: Option<String>,
+}
+
+/// Stable codes; core messages (I/O, size) are never echoed as a code.
+fn mention_error(error: String) -> Response {
+    match error.as_str() {
+        "mention_conflict" => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": error, "code": error })),
+        )
+            .into_response(),
+        "note_not_found" => link_error("note_not_found"),
+        "invalid_link_target" => link_error("invalid_link_target"),
+        _ if error.starts_with("VAULT_CHANGED") => api_error(error),
+        _ => link_error("mention_unavailable"),
+    }
+}
+
+async fn post_link_mention(
+    State(st): State<Arc<ServerState>>,
+    body: Result<Json<LinkMentionBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return link_error("invalid_link_target");
+    };
+    match indexed_mutation(st, move |indexes, root| {
+        if let Some(expected_root) = body.expected_root.as_deref() {
+            check_root(root, expected_root)?;
+        }
+        let note = link_mention(root, &body.request)?;
+        indexes.record_write(root, &note);
+        Ok(note)
+    })
+    .await
+    {
+        Ok(note) => Json(note).into_response(),
+        Err(error) => mention_error(error),
     }
 }
 
@@ -225,6 +312,17 @@ fn is_auth_required(value: Option<&str>) -> bool {
     value
         .map(|value| value.trim().eq_ignore_ascii_case("true"))
         .unwrap_or(false)
+}
+
+/// Optional periodic rescan, in whole seconds (1–60).
+fn parse_watch_poll(value: Option<&str>) -> Result<Option<Duration>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    match value.parse::<u64>() {
+        Ok(seconds @ 1..=60) => Ok(Some(Duration::from_secs(seconds))),
+        _ => Err("LGO_SIDIAN_WATCH_POLL_SECONDS doit être un entier entre 1 et 60"),
+    }
 }
 
 fn validate_auth_configuration(
@@ -452,6 +550,59 @@ async fn post_folder(
     ([(header::CACHE_CONTROL, "no-store")], response).into_response()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveAttachmentQuery {
+    expected_root: String,
+    folder: String,
+    name: String,
+}
+
+/// Raw image bytes (`application/octet-stream`), metadata in the query string.
+async fn post_attachment(
+    State(st): State<Arc<ServerState>>,
+    query: Result<Query<SaveAttachmentQuery>, QueryRejection>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Response {
+    let response = match (query, body) {
+        (Err(_), _) => folder_error(StatusCode::BAD_REQUEST, "invalid_attachment_request"),
+        (_, Err(error)) => {
+            if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                folder_error(StatusCode::PAYLOAD_TOO_LARGE, "attachment_too_large")
+            } else {
+                folder_error(StatusCode::BAD_REQUEST, "invalid_attachment_request")
+            }
+        }
+        (Ok(Query(query)), Ok(bytes)) => {
+            match indexed_mutation(st, move |_, root| {
+                save_attachment(root, &query.folder, &query.name, &bytes, &query.expected_root)
+                    .map_err(str::to_owned)
+            })
+            .await
+            {
+                Ok(saved) => (StatusCode::CREATED, Json(saved)).into_response(),
+                Err(code) => {
+                    let (status, code) = match code.as_str() {
+                        code @ ("invalid_attachment_request"
+                        | "invalid_attachment_name"
+                        | "invalid_attachment_folder") => (StatusCode::BAD_REQUEST, code),
+                        code @ ("unsupported_attachment_type" | "invalid_attachment_format") => {
+                            (StatusCode::UNSUPPORTED_MEDIA_TYPE, code)
+                        }
+                        code @ "attachment_too_large" => (StatusCode::PAYLOAD_TOO_LARGE, code),
+                        code @ ("VAULT_CHANGED" | "attachment_name_exhausted") => {
+                            (StatusCode::CONFLICT, code)
+                        }
+                        _ => (StatusCode::INTERNAL_SERVER_ERROR, "attachment_unavailable"),
+                    };
+                    folder_error(status, code)
+                }
+            }
+        }
+    };
+    ([(header::CACHE_CONTROL, "no-store")], response).into_response()
+}
+
 async fn get_dashboard(
     State(st): State<Arc<ServerState>>,
     Query(query): Query<ExpectedVault>,
@@ -477,6 +628,38 @@ async fn post_move_note(
     .await
     {
         Ok(moved) => Json(moved).into_response(),
+        Err(e) => api_error(e),
+    }
+}
+
+async fn post_rename_folder(
+    State(st): State<Arc<ServerState>>,
+    Query(query): Query<ExpectedVault>,
+    Json(request): Json<RenameFolderRequest>,
+) -> Response {
+    match indexed_mutation(st, move |indexes, root| {
+        check_root(root, &query.expected_root)?;
+        rename_folder(root, indexes, request)
+    })
+    .await
+    {
+        Ok(renamed) => Json(renamed).into_response(),
+        Err(e) => api_error(e),
+    }
+}
+
+async fn post_rename_attachment(
+    State(st): State<Arc<ServerState>>,
+    Query(query): Query<ExpectedVault>,
+    Json(request): Json<RenameAttachmentRequest>,
+) -> Response {
+    match indexed_mutation(st, move |indexes, root| {
+        check_root(root, &query.expected_root)?;
+        rename_attachment(root, indexes, request)
+    })
+    .await
+    {
+        Ok(renamed) => Json(renamed).into_response(),
         Err(e) => api_error(e),
     }
 }
@@ -899,7 +1082,12 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/health", get(health))
         .route("/api/info", get(info))
         .route("/api/notes", get(get_notes).post(post_note))
-        .route("/api/attachments", get(get_attachments))
+        .route(
+            "/api/attachments",
+            get(get_attachments)
+                .post(post_attachment)
+                .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
         .route("/api/attachments/{*path}", get(get_attachment))
         .route("/api/dashboard", get(get_dashboard))
         .route("/api/gallery", get(get_gallery))
@@ -924,9 +1112,14 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/tags", get(get_tags))
         .route("/api/tag-tree", get(get_tag_tree).put(put_tag_tree))
         .route("/api/links/backlinks", get(get_backlinks))
+        .route("/api/links/outgoing", get(get_outgoing_links))
+        .route("/api/links/mentions", get(get_unlinked_mentions))
+        .route("/api/links/mentions/link", post(post_link_mention))
         .route("/api/vault/events", get(get_events))
         .route("/api/vault/folders", get(get_folders).post(post_folder))
         .route("/api/vault/move-note", post(post_move_note))
+        .route("/api/vault/rename-folder", post(post_rename_folder))
+        .route("/api/vault/rename-attachment", post(post_rename_attachment))
         .route("/api/render", post(render))
         .route("/api/search", post(search))
         .route("/api/tasks/query", post(tasks_query))
@@ -970,6 +1163,15 @@ async fn main() {
     let index_path =
         prepare_index_path(PathBuf::from(&index_raw).as_path(), &root, &config_dir).ok();
     let bind = std::env::var("LGO_SIDIAN_BIND").unwrap_or_else(|_| "127.0.0.1:8000".to_string());
+    let watch_poll = parse_watch_poll(
+        std::env::var("LGO_SIDIAN_WATCH_POLL_SECONDS")
+            .ok()
+            .as_deref(),
+    )
+    .unwrap_or_else(|error| {
+        eprintln!("Configuration du watcher invalide : {error}");
+        std::process::exit(2);
+    });
 
     let auth_on = !identities.is_empty();
     let st = Arc::new(ServerState {
@@ -979,7 +1181,7 @@ async fn main() {
         events: EventStream::default(),
         identities,
     });
-    let _watcher = start_watcher(&st)
+    let _watcher = start_watcher(&st, watch_poll)
         .map_err(|_| {
             eprintln!("Watcher du vault indisponible ; édition des notes conservée");
         })
@@ -1060,6 +1262,23 @@ mod tests {
         let individual = parse_identities(None, Some("test-individual-only")).unwrap();
         assert_eq!(individual.len(), 1);
         assert!(validate_auth_configuration(&individual, true).is_ok());
+    }
+
+    #[test]
+    fn watch_poll_accepts_only_bounded_whole_seconds() {
+        assert_eq!(parse_watch_poll(None), Ok(None));
+        assert_eq!(parse_watch_poll(Some(" ")), Ok(None));
+        assert_eq!(
+            parse_watch_poll(Some(" 2 ")),
+            Ok(Some(Duration::from_secs(2)))
+        );
+        assert_eq!(
+            parse_watch_poll(Some("60")),
+            Ok(Some(Duration::from_secs(60)))
+        );
+        for invalid in ["0", "61", "-1", "1.5", "deux"] {
+            assert!(parse_watch_poll(Some(invalid)).is_err(), "{invalid}");
+        }
     }
 
     #[tokio::test]
@@ -1209,6 +1428,102 @@ mod tests {
             serde_json::json!(["", "Projet été"])
         );
         assert_eq!(fs::read_dir(root.join("Projet été")).unwrap().count(), 0);
+    }
+
+    async fn send_bytes(app: Router, uri: &str, token: Option<&str>, bytes: Vec<u8>) -> Response {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/octet-stream");
+        if let Some(token) = token {
+            builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        app.oneshot(builder.body(Body::from(bytes)).unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn save_attachment_http_contract_guards_auth_root_type_and_size() {
+        const IDENTITY: &str = "test-attachment-http-identity";
+        let (directory, app) = diagram_fixture(IDENTITY);
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::new(1, 1)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        fs::write(root.join("Pasted image.png"), b"keep").unwrap();
+        let expected = urlencoding_component(&display_path(&root));
+        let uri = |folder: &str, name: &str| {
+            format!(
+                "/api/attachments?expectedRoot={expected}&folder={}&name={}",
+                urlencoding_component(folder),
+                urlencoding_component(name)
+            )
+        };
+
+        for token in [None, Some("wrong-identity")] {
+            let response = send_bytes(app.clone(), &uri("", "a.png"), token, png.clone()).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        let mut large = png.clone();
+        large.resize(MAX_UPLOAD_BYTES + 1, 0);
+        for (uri, bytes, status, code) in [
+            (
+                "/api/attachments?folder=&name=a.png".to_owned(),
+                png.clone(),
+                StatusCode::BAD_REQUEST,
+                "invalid_attachment_request",
+            ),
+            (
+                "/api/attachments?expectedRoot=old&folder=&name=a.png".to_owned(),
+                png.clone(),
+                StatusCode::CONFLICT,
+                "VAULT_CHANGED",
+            ),
+            (uri("../x", "a.png"), png.clone(), StatusCode::BAD_REQUEST, "invalid_attachment_folder"),
+            (uri("", "../a.png"), png.clone(), StatusCode::BAD_REQUEST, "invalid_attachment_name"),
+            (
+                uri("", "a.svg"),
+                png.clone(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_attachment_type",
+            ),
+            (
+                uri("", "a.png"),
+                b"text".to_vec(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "invalid_attachment_format",
+            ),
+            (uri("", "a.png"), large, StatusCode::PAYLOAD_TOO_LARGE, "attachment_too_large"),
+        ] {
+            let response = send_bytes(app.clone(), &uri, Some(IDENTITY), bytes).await;
+            assert_eq!(response.status(), status, "{uri}");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(json_body(response).await["code"], code, "{uri}");
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+
+        let response = send_bytes(
+            app.clone(),
+            &uri("Notes/img", "Pasted image.png"),
+            Some(IDENTITY),
+            png.clone(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!({"relativePath": "Notes/img/Pasted image.png", "name": "Pasted image.png"})
+        );
+        let response =
+            send_bytes(app.clone(), &uri("", "Pasted image.png"), Some(IDENTITY), png.clone()).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(json_body(response).await["relativePath"], "Pasted image 1.png");
+        assert_eq!(fs::read(root.join("Pasted image.png")).unwrap(), b"keep");
+        assert_eq!(fs::read(root.join("Pasted image 1.png")).unwrap(), png);
+        let listed = send(app, Method::GET, "/api/attachments", Some(IDENTITY)).await;
+        assert_eq!(json_body(listed).await.as_array().unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -1559,6 +1874,83 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    #[tokio::test]
+    async fn outgoing_links_and_unlinked_mentions_http_contract() {
+        let token = "test-mentions-http-token";
+        let (state, app, base) = search_fixture(token);
+        fs::write(
+            state.root.join("Source.md"),
+            "[[Alpha]] ![[pic.png]] [[Missing]]\r\nalpha encore, `Alpha` non.\r\n",
+        )
+        .unwrap();
+        let route = "/api/links/outgoing?source=Source.md";
+        assert_eq!(
+            send(app.clone(), Method::GET, route, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = send(app.clone(), Method::GET, route, Some(token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!([
+                {"target": "Alpha", "path": "Alpha.md", "kind": "note", "line": 1, "count": 1},
+                {"target": "pic.png", "kind": "attachment", "line": 1, "count": 1},
+                {"target": "Missing", "kind": "note", "line": 1, "count": 1},
+            ])
+        );
+        let response = send(
+            app.clone(),
+            Method::GET,
+            "/api/links/mentions?target=Alpha.md",
+            Some(token),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let found = json_body(response).await;
+        assert_eq!(found["truncated"], false);
+        let mention = &found["mentions"][0];
+        assert_eq!(found["mentions"].as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(mention["source"], "Source.md");
+        assert_eq!(mention["line"], 2);
+        assert_eq!(mention["column"], 0);
+        assert_eq!(mention["text"], "alpha");
+        assert_eq!(mention["replacement"], "[[Alpha|alpha]]");
+        assert_eq!(mention["snippetStart"], 0);
+        let body = |revision: &serde_json::Value, root: &str| {
+            serde_json::json!({
+                "source": "Source.md", "target": "Alpha.md", "line": 2, "column": 0,
+                "text": "alpha", "expectedRevision": revision, "expectedRoot": root,
+            })
+        };
+        let root = display_path(&state.root);
+        let link = "/api/links/mentions/link";
+        let wrong_root = send_json(app.clone(), Method::POST, link, Some(token), body(&mention["revision"], "elsewhere")).await;
+        assert_eq!(wrong_root.status(), StatusCode::CONFLICT);
+        let stale = send_json(app.clone(), Method::POST, link, Some(token), body(&"0".into(), &root)).await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(stale).await["code"], "mention_conflict");
+        let saved = send_json(app.clone(), Method::POST, link, Some(token), body(&mention["revision"], &root)).await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        let saved = json_body(saved).await;
+        let expected = "[[Alpha]] ![[pic.png]] [[Missing]]\r\n[[Alpha|alpha]] encore, `Alpha` non.\r\n";
+        assert_eq!(saved["content"], expected);
+        assert_eq!(fs::read_to_string(state.root.join("Source.md")).unwrap(), expected);
+        let again = send_json(app.clone(), Method::POST, link, Some(token), body(&saved["revision"], &root)).await;
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        for route in [
+            "/api/links/outgoing?source=..%2FAlpha.md",
+            "/api/links/outgoing",
+            "/api/links/mentions?target=Gone.md",
+        ] {
+            let response = send(app.clone(), Method::GET, route, Some(token)).await;
+            assert_ne!(response.status(), StatusCode::OK, "{route}");
+            assert!(json_body(response).await["code"].is_string(), "{route}");
+        }
+        drop(app);
+        drop(state);
+        let _ = fs::remove_dir_all(base);
+    }
+
     async fn poll_for_event(
         app: &Router,
         token: &str,
@@ -1604,7 +1996,7 @@ mod tests {
         let file = root.join("Old/Tasks.md");
         fs::write(&file, "- [ ] banana").unwrap();
 
-        let watcher = start_watcher(&state).unwrap();
+        let watcher = start_watcher(&state, None).unwrap();
         let anonymous = send(app.clone(), Method::GET, "/api/vault/events?since=0", None).await;
         assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
         let init =

@@ -6,13 +6,13 @@ A **local-first** Markdown knowledge base intended to **replace Obsidian**. Note
 
 The UI is available in French (default) and English via the language selector (`src/js/i18n.js` + `messages.js` + `data-i18n*`). Repository: **https://github.com/lghio/lgo-sidian** (public).
 
-**État du code** : **0.7.5** sur `main`, versions npm, Cargo et Tauri synchronisées. Le rebuild 0.7.5 concerne Docker local uniquement. Aucun tag ni artefact Windows pour la 0.7.5 ; la dernière release Windows reste [`v0.6.5`](https://github.com/lghio/lgo-sidian/releases/tag/v0.6.5). La validation fonctionnelle dans WebView2 sur un profil isolé reste à faire.
+**État du code** : **0.7.6** sur `main`, versions npm, Cargo et Tauri synchronisées. Le rebuild concerne Docker local uniquement. Aucun tag ni artefact Windows pour les 0.7.5/0.7.6 ; la dernière release Windows reste [`v0.6.5`](https://github.com/lghio/lgo-sidian/releases/tag/v0.6.5). La validation fonctionnelle dans WebView2 sur un profil isolé reste à faire.
 
 **Périmètre 0.7.0** : tableaux Markdown avancés, onglet **Modules intégrés** et commande **Copier en HTML**. Fonctionnalités frontend validées sur fixture isolée, sans changement fonctionnel Rust, IPC ni HTTP. Voir le [guide d’utilisation](./README.md#modules-intégrés) et le [journal technique](./CHANGELOG.md).
 
 **Patch local 0.7.1** : ouvrir une note ou une pièce jointe listable affiche sa sélection dans la vue Fichiers. L’explorateur déplie les dossiers parents et fait défiler uniquement la liste si nécessaire. Un filtre est effacé uniquement s’il exclut le fichier. En Live Preview, les cellules excédentaires d’une ligne sont ignorées au rendu comme en Lecture, sans changement du Markdown ni des garde-fous d’édition.
 
-**V4 0.7.5** ([plan](./PLAN/v4.md), [guide](./README.md#v4--version-locale-075)) : onglets internes (mode, sélection, défilement, historique d’annulation par note ; garde de sauvegarde), Dashboard Navigator natif (métadonnées des fichiers publics, statistiques, dates, filtres tags/YAML, liens, récents et favoris), rendu direct Excalidraw Markdown en Lecture/Split/Live, création de note ou de sous-dossier physique sans écrasement, lien Markdown externe, correcteur FR/EN hors ligne et optimisation de la vue Tags. La révélation Fichiers de 0.7.1 est conservée.
+**V4 0.7.5** ([plan](./PLAN/v4.md), [guide](./README.md#v4--version-locale-076)) : onglets internes (mode, sélection, défilement, historique d’annulation par note ; garde de sauvegarde), Dashboard Navigator natif (métadonnées des fichiers publics, statistiques, dates, filtres tags/YAML, liens, récents et favoris), rendu direct Excalidraw Markdown en Lecture/Split/Live, création de note ou de sous-dossier physique sans écrasement, lien Markdown externe, correcteur FR/EN hors ligne et optimisation de la vue Tags. La révélation Fichiers de 0.7.1 est conservée.
 
 - Cœur Rust partagé (`src-tauri/src/core/`, **aucune dépendance Tauri**) : vault local, lecture/écriture atomique, création, suppression vers la Corbeille, rendu Markdown `comrak` + `[[wiki-links]]`, préférences strictes et index de recherche dérivé.
 - Deux enveloppes au-dessus du même cœur : **Tauri v2 desktop** (`src-tauri/src/lib.rs`, feature `desktop` par défaut) et **serveur HTTP `axum`** (`src-tauri/src/bin/server.rs`, feature `server`, `--no-default-features --features server`, utilisé par Docker local et NAS). Les deux binaires sont séparés par des **features Cargo exclusives** (`required-features`) pour que `tauri build` n'embarque que `lgo-sidian.exe`.
@@ -86,7 +86,7 @@ lgo-sidian/
 │   ├── files-view.md                    # Plan vue « Files » façon Obsidian
 │   ├── evol-v2.md                       # Plan V2 ; section 5 adaptée à l'édition locale
 │   ├── V3.md                            # Plan V3 : liens Markdown entrants, vue Tags, raccourcis (lots 1–3 livrés)
-│   ├── v4.md                            # Périmètre V4 en 0.7.5, rebuild Docker local
+│   ├── v4.md                            # Périmètre V4 (0.7.5 puis suite 0.7.6), rebuild Docker local
 │   └── search.md                        # Plan de recherche étendue aux fichiers non Markdown
 ├── scripts/
 │   ├── gen-icons.mjs                  # Génère les icônes PNG/ICO placeholder du bundle
@@ -111,7 +111,14 @@ lgo-sidian/
 │   ├── i18n.test.mjs                  # Traductions FR/EN de la split bar
 │   ├── sidebar.test.mjs               # Bornes et clamp mobile/desktop ; compteur Markdown FR/EN
 │   ├── sidebar-browser.py             # Edge isolé : révélation des fichiers et rendu des tableaux à cellules excédentaires
-│   ├── v4-browser.py                  # Edge isolé : onglets, menus tactiles, création et Dashboard Navigator
+│   ├── v4-browser.py                  # Edge isolé : onglets, historique, renommage + liens, Dashboard, plan, liens sortants/mentions, coller une image, propriétés, Mermaid/maths, orthographe, déplacer/copier, renommer dossier et pièce jointe
+│   ├── codeHighlight.test.mjs         # Alias de langages Python/PowerShell et coloration des blocs de code
+│   ├── outline.test.mjs / wordCount.test.mjs  # Extraction des titres (hors code/frontmatter) et comptage mots/caractères
+│   ├── linkPanes.test.mjs             # Liens sortants et mentions non liées (helpers purs)
+│   ├── attachmentPaste.test.mjs / vaultImages.test.mjs  # Collage d’images (noms, lien, dossier) et rendu des images `![[…]]`
+│   ├── properties.test.mjs            # Éditeur YAML ligne à ligne : préservation, guillemets, listes, CRLF, YAML invalide
+│   ├── richContent.test.mjs           # Délimiteurs `$…$`/`$$…$$`, cache et thème Mermaid
+│   ├── tabHistory.test.mjs / themes.test.mjs  # Historique Précédent/Suivant par onglet ; contrastes AA de tous les thèmes
 │   ├── dashboard.test.mjs / externalLink.test.mjs  # Filtres du catalogue et insertion sûre de liens Markdown
 │   ├── tag-tree-browser.py            # Arbre volumineux, suggestions différées et retrait d'un nœud
 │   ├── spellcheck.test.mjs / spellcheck-browser.py  # Dictionnaires FR/EN, texte mixte et parcours hors ligne
@@ -135,16 +142,28 @@ lgo-sidian/
 │   └── api.test.mjs                   # TNR HTTP authentifiée et isolée, CRUD et limites de diagrammes inclus
 ├── src/                               # Frontend Vite partagé (desktop + web)
 │   ├── index.html / css/style.css     # Shell, 4 modes, split bar, panneau de recherche, dialogues et tokens
+│   ├── css/themes.css                 # Variables CSS des 8 thèmes (`[data-theme]` sur `<html>`)
+│   ├── public/theme-boot.js           # Applique le thème avant le premier rendu (pas de flash clair)
 │   ├── css/{dashboard,fileWorkspace,tagTreeView}.css  # Dashboard, onglets et menus, vue Tags
 │   └── js/
-│       ├── main.js                    # Vault, arborescence/Récents, onglets, autosave, modes, split bar, recherche et liens
+│       ├── main.js                    # Vault, arborescence/Récents, onglets (dont l’onglet Dashboard Navigator), autosave, modes, split bar, recherche et liens
 │       ├── fileContextMenu.js         # Actions contextuelles souris, clavier et tactile
 │       ├── dashboard.js / dashboardCatalog.js / dashboardMessages.js  # Dashboard Navigator, filtres et libellés FR/EN
 │       ├── externalLink.js           # Validation et encodage des liens Markdown HTTP(S)
-│       ├── spellcheck/ / spellcheckSettings.js  # Worker, vérification du Markdown, décorations et préférences FR/EN
+│       ├── spellcheck/ / spellcheckSettings.js  # Worker, vérification du Markdown, décorations, menu de suggestions et préférences FR/EN
 │       ├── transport.js               # Dual transport Tauri invoke / HTTP /api/*
 │       ├── noteSelection.js           # Garde de sauvegarde et de sélection, revérifiée après la lecture Markdown
-│       ├── moveNote.js                # Sélecteur de dossiers et garde dirty avant déplacement
+│       ├── moveNote.js                # Sélecteur de dossiers, garde dirty, nom de renommage et `updateLinks`
+│       ├── tabHistory.js              # Historique Précédent/Suivant par onglet (50 entrées), suit les renommages
+│       ├── theme.js                   # Choix du thème (Paramètres → Général), mémorisé par appareil
+│       ├── outline.js / outlineView.js  # Plan de la note (titres via l’arbre Markdown CM6) et vue latérale
+│       ├── wordCount.js               # Comptage mots/caractères hors frontmatter
+│       ├── linkPanes.js               # Sections Liens sortants et Mentions non liées (action « Lier »)
+│       ├── attachmentPaste.js         # Coller/déposer une image : nom, dossier des pièces jointes, lien inséré
+│       ├── vaultImages.js             # Chargement des images `![[…]]` en URL blob (aperçu + Live Preview)
+│       ├── properties.js / propertiesView.js / liveProperties.js  # Éditeur de propriétés YAML (édition ligne à ligne, formulaire, intégration CM6)
+│       ├── richContent.js / richRender.js  # Maths KaTeX et Mermaid chargés à la demande, cache et erreurs
+│       ├── codeHighlight.js           # Coloration Python/PowerShell : langages CM6 à la demande, blocs de l’aperçu en spans (CSP)
 │       ├── vaultTransition.js         # Verrou de transition et rollback de la racine précédente
 │       ├── updater.js                 # Updater Tauri dynamique, dialogue FR/EN et garde dirty
 │       ├── editor.js                  # CodeMirror 6, keymaps, recherche, autocomplétion et compartiment des tableaux
@@ -180,11 +199,12 @@ lgo-sidian/
 │       ├── main.rs / lib.rs           # Entrée desktop + commandes Tauri (feature desktop) ; lib.rs porte `mod native_menu`
 │       ├── native_menu.rs             # Menu natif Windows, état FR/EN et événements d'action
 │       ├── core.rs / core/{types,vault,note,preferences,search,render,bookmarks}.rs  # Cœur Rust partagé
-│       ├── core/{attachments,attachment_text}.rs # Lecture binaire restreinte, extraction PDF et OCR image en arrière-plan
-│       ├── core/{links,watch,indexes}.rs  # Résolution des liens (wiki + Markdown), watcher et historique borné, index dérivés sérialisés
+│       ├── core/{attachments,attachment_text}.rs # Lecture binaire restreinte, enregistrement d’images collées (20 Mio, sans écrasement), extraction PDF et OCR
+│       ├── core/{links,watch,indexes}.rs  # Résolution et réécriture des liens (wiki + Markdown), liens sortants, watcher (scrutation optionnelle) et index dérivés
+│       ├── core/mentions.rs           # Mentions non liées (titre + `aliases`) et conversion atomique en `[[lien]]`
 │       ├── core/tags.rs               # Index dérivé tag → notes et configuration validée `tag-tree.json`
 │       ├── core/dashboard.rs / core/dashboard/properties.rs  # Catalogue du vault et métadonnées YAML bornées
-│       ├── core/move_note.rs          # Revérification de la source, déplacement sans remplacement, index et favoris
+│       ├── core/move_note.rs          # Déplacement/renommage de note, renommage de dossier et de pièce jointe, sans remplacement ; index, favoris et réécriture des liens
 │       ├── core/diagrams.rs           # Stockage natif borné et contrôle des révisions de diagrammes
 │       ├── core/tasks/                # Requêtes `tasks` : extraction, parseur, moteur, index (sans Tauri)
 │       │   ├── mod.rs                 # `query_tasks()` + réexport du module
@@ -271,6 +291,24 @@ See [CHANGELOG.md](./CHANGELOG.md) for the chronological history of changes.
 - **Vue Tags** (`tagTreeView.js` + helpers purs `tagTree.js`) : notes par nœud triées par nom, chemin en info-bulle, compteur, état vide explicite, pliage persisté (`localStorage.tagTreeOpen`). Gestion entièrement au clavier ; supprimer un nœud promeut ses enfants à sa place et ne touche aucune note. Pas de glisser-déposer.
 - **Raccourcis** (`shortcuts.js`, source unique) : la palette affiche le raccourci (texte pour lecteur d'écran + `aria-keyshortcuts`, `⌘`/`⇧⌘` sur macOS). `Ctrl+1..4` reconnus par touche physique (AZERTY sans `Maj`), `Ctrl+Maj+chiffre` gardé comme alias masqué, `AltGr` exclu. `Ctrl/Cmd+Maj+F` ouvre la recherche du vault avec focus, depuis l'éditeur ou l'explorateur ; `Ctrl/Cmd+K` alias ; `Ctrl+Maj+K` revient à CodeMirror (suppression de ligne).
 
+- **Dashboard Navigator en onglet** : bouton `aria-pressed` dans la barre du haut, juste avant **Rechercher** (désactivé sans vault ou pendant un verrou). Le navigateur est un onglet unique épinglé en tête de `#fileTabs` (`aria-controls="dashboard-panel"`), géré comme les onglets fichiers (clic, flèches/Début/Fin, `Suppr`, `×`). Bouton et palette réactivent l’onglet existant sans le fermer. Fermer l’onglet actif revient au fichier précédent, sinon au premier onglet, sinon à l’état vide. Onglet non persisté, retiré au changement de vault ; changer de vue latérale ne le ferme pas.
+
+### Suite V4 — parité Obsidian (non publiée)
+- **Navigation** : le Dashboard ouvre ses résultats dans un nouvel onglet. Historique Précédent/Suivant par onglet (`tabHistory.js`, 50 entrées, `Ctrl+Alt+←/→`, boutons souris), suivi des renommages. En-tête : flèches, chemin cliquable (dossier → arborescence révélée), nom → champ de renommage.
+- **Renommage** : `F2`, menu contextuel ou en-tête ; `name?` dans la requête de déplacement. Avec `updateLinks`, `rewrite_links` (`core/links.rs`) réécrit wiki-links, embeds et liens Markdown relatifs des notes qui pointent vers la cible, en gardant le style (nom seul, chemin, `./`, `.md`, `#fragment`, `|alias`). Un nom nu devenu ambigu passe au chemin complet. Frontmatter, code et `[[#titre]]` intacts ; chaque note est réécrite atomiquement sous sa révision ; `links.failed` liste les notes modifiées entre-temps. L’UI compte les sources via `getBacklinks` et demande confirmation (`<dialog>`, pas `window.confirm`).
+- **Docker** : `LGO_SIDIAN_WATCH_POLL_SECONDS` active une scrutation périodique, car les événements natifs ne traversent pas toujours un montage Windows → Linux ; corrige le rafraîchissement des liens entrants. Défaut Compose 10 s ; la réconciliation (`watch.rs`) parcourt le vault hors du verrou d’index pour ne pas bloquer un déplacement.
+- **Renommer dossier / pièce jointe** : `rename_folder` et `rename_attachment` (`core/move_note.rs`) renomment sur place sans écrasement (repli Linux `fs::rename` seulement si la cible n’existe pas), mettent à jour index et favoris, puis réécrivent toujours les liens (pas de question, comme Obsidian ; le frontend envoie `updateLinks: true`). Pièces jointes : `rewrite_file_links` (wiki-links, embeds et liens/images Markdown résolus via `resolve_file`), extension conservée. Le frontend applique un mappage de chemins (`applyRenamedPaths`) aux onglets, historiques, récents, dossiers ouverts et dossier révélé.
+- **Menus contextuels** : note → Faire une copie (`createNote` sans écrasement + `saveNote`), Afficher dans l’Explorateur (`reveal_note_cmd`, desktop seul, `tauri_plugin_opener::reveal_item_in_dir` appelé côté Rust, pas de route HTTP) ; dossier → Nouvelle note, Créer un sous-dossier, Renommer. Sans dossier explicite, **Nouvelle note** présélectionne le dossier de la note ouverte.
+- **Coloration du code** : `codeHighlight.js` fournit `codeLanguages` (Python, PowerShell via `StreamLanguage`, variables `$x` en `tags.special(variableName)`) et `tagHighlighter` en classes `hl-*` ; l’aperçu colore `pre > code.language-*` en spans DOM (compatible CSP). Couleurs : variables `--syntax-*` de chaque thème.
+- **Thèmes** : 8 thèmes en variables CSS (`themes.css`, `--hover-bg`…), `theme-boot.js` avant le rendu, contrastes AA testés. Toute nouvelle couleur passe par ces variables.
+- **Orthographe** : suggestions (3 max) au clic droit, `Maj+F10`/touche Menu ou bouton **Orthographe** ; jamais en Lecture ; remplacement annulable.
+- **Diagrammes en grand** : le panneau inline est en `position: fixed` sur le rectangle de `.editor-view` (ResizeObserver), bouton Plein écran ; `Échap` hors canevas en sort.
+- **Plan et compteur** : vue latérale Plan (arbre syntaxique CM6, titres hors code/frontmatter) ; compteur mots/caractères dans l’en-tête, calculé au repos.
+- **Liens sortants / mentions non liées** : calculés dans le cœur avec le même résolveur que les backlinks ; mentions = titre et `aliases`, mot entier, insensible à la casse, hors code/liens/frontmatter, 200 max ; « Lier » écrit atomiquement avec révision attendue (`mention_conflict`).
+- **Images** : coller/déposer enregistre l’image (PNG/JPEG/GIF/WebP/BMP validés par signature, 20 Mio, `Pasted image AAAAMMJJHHmmss.png`, suffixe ` 1`, ` 2` sans écrasement) dans le dossier choisi (note, racine ou sous-dossier fixe, réglage local). `![[img.png]]`, `|W`, `|WxH` et `![alt](x.png)` sont rendus : Rust émet `<img data-vault-asset>` sans `src`, le frontend charge via `readAttachment` en URL blob (4 en parallèle, révoquées au rerendu). SVG non pris en charge.
+- **Propriétés** : formulaire en Live Preview et Lecture (lecture seule côté aperçu en Split, YAML brut en Édition). Chaque changement est une transaction CodeMirror : sauvegarde, conflits et `Ctrl+Z` inchangés. Seules les lignes de la clé modifiée sont réécrites ; YAML invalide ou complexe affiché en brut, jamais réécrit.
+- **Mermaid et maths** : comrak `math_dollars` → `<span data-math-style>` ; ` ```mermaid ` gardé en `<code class="language-mermaid">`. KaTeX et Mermaid (`securityLevel: 'strict'`) chargés en import dynamique uniquement si la note en contient, cache par source + thème. CSP inchangée ; WebView2 non vérifié.
+
 ### Diagrammes locaux
 - **Stockage hors index Markdown** : chemins avec extension relatifs à la racine du vault, dossiers visibles existants, liens symboliques et points de reparse exclus. La création ne remplace jamais un fichier. La sauvegarde compare la révision SHA-256 avant remplacement atomique. Rouvrir un diagramme pour voir ses changements externes.
 - **Création depuis la note** : insertion de `![[chemin.extension]]` sur sa propre ligne, sans supprimer le texte sélectionné. Création du fichier et sauvegarde Markdown séparées : si le contexte change pendant la création, aucun embed n’est inséré dans une autre note et le fichier créé reste accessible dans le panneau Diagrammes.
@@ -302,11 +340,17 @@ Contrat défini dans [STACK.md](./STACK.md) (section 4) et **implémenté** dans
 | Dossiers physiques | `list_folders_cmd({ expectedRoot })` → `string[]` (`""` = racine) |
 | Créer un sous-dossier | `create_folder_cmd({ parent, name, expectedRoot })` → chemin relatif ; un niveau, sans écrasement |
 | Catalogue Dashboard | `list_dashboard_cmd({ expectedRoot })` → `{ folders, files }` ; lecture seule |
-| Déplacer une note | `move_note_cmd({ expectedRoot, request: { relativePath, folder, expectedRevision } })` → `{ note: NoteContent, bookmarks: string[] \| null }` |
+| Déplacer / renommer une note | `move_note_cmd({ expectedRoot, request: { relativePath, folder, expectedRevision, name?, updateLinks? } })` → `{ note: NoteContent, bookmarks: string[] \| null, links?: { updated, failed } }` |
+| Renommer un dossier | `rename_folder_cmd({ expectedRoot, request: { folder, name, updateLinks? } })` → `{ folder, notes, links? }` |
+| Renommer une pièce jointe | `rename_attachment_cmd({ expectedRoot, request: { relativePath, name, updateLinks? } })` → `{ relativePath, links? }` |
+| Afficher dans l’Explorateur (desktop seul) | `reveal_note_cmd({ relativePath, expectedRoot })` → `()` (plugin opener, côté Rust) |
+| Enregistrer une image collée | `save_attachment_cmd` (corps brut, en-têtes `x-lgo-folder`, `x-lgo-name`, `x-lgo-expected-root`) → `{ relativePath, name }` |
 | Delete to Recycle Bin | `delete_note_cmd({ relativePath })` |
 | Render Markdown (GFM + wiki-links + embeds) | `render_markdown_cmd({ content, sourcePath?, expectedRoot? })` → `String` (HTML) ; expansion seulement avec `sourcePath` |
 | Diagrammes natifs | `list_diagrams_cmd({ expectedRoot })`, `read_diagram_cmd({ relativePath, expectedRoot })`, `create_diagram_cmd({ relativePath, content, expectedRoot })`, `save_diagram_cmd({ relativePath, content, expectedRevision, expectedRoot })` ; liste `[{ relativePath }]`, lecture/écritures `{ relativePath, content, revision }` |
 | Liens entrants | `get_backlinks_cmd({ target, expectedRoot? })` → `[{ source, line, alias? }]` ; wiki-links, embeds et liens Markdown/de référence (sans alias) ; `target` relatif au vault, `line` à partir de 1 |
+| Liens sortants | `get_outgoing_links_cmd({ source, expectedRoot? })` → `[{ target, path?, kind, line, count }]` |
+| Mentions non liées | `get_unlinked_mentions_cmd({ target, expectedRoot? })` → `{ mentions, truncated }` ; `link_mention_cmd({ request, expectedRoot? })` → `NoteContent` |
 | Load global preferences | `load_preferences_cmd` → `Preferences` ; défaut si absent/corrompu dans `app_config_dir()/preferences.json` |
 | Save global preferences | `save_preferences_cmd({ preferences: { sidebarWidth } })` → `Preferences` ; entier 160..480, champs inconnus refusés, écriture atomique |
 | Recherche lexicale floue | `search_notes_cmd({ query, limit? })` → `SearchResponse` ; FTS5 + distance OSA, extraits structurés, `kind` par résultat, état OCR et compteurs `pdfPending` / `pdfFailed` |
@@ -340,11 +384,17 @@ Les commandes Tauri dépendant du vault acceptent `expectedRoot` (obligatoire po
 | `GET /api/vault/folders?expectedRoot=…` | `list_folders_cmd` | Dossiers physiques relatifs `string[]` (`""` = racine) |
 | `POST /api/vault/folders?expectedRoot=…` | `create_folder_cmd` | `{ parent, name }` → `201` et chemin relatif ; pas de remplacement |
 | `GET /api/dashboard?expectedRoot=…` | `list_dashboard_cmd` | Catalogue `DashboardCatalog`, authentification existante et `no-store` |
-| `POST /api/vault/move-note?expectedRoot=…` | `move_note_cmd` | `{ relativePath, folder, expectedRevision }` → `{ note, bookmarks }` ; `409` si source obsolète/absente, cible occupée ou vault différent ; `500 MOVE_PARTIAL` si le lien de destination existe mais que la mise à la corbeille de la source a échoué |
+| `POST /api/vault/move-note?expectedRoot=…` | `move_note_cmd` | `{ relativePath, folder, expectedRevision, name?, updateLinks? }` → `{ note, bookmarks, links? }` ; `409` si source obsolète/absente, cible occupée ou vault différent ; `500 MOVE_PARTIAL` si le lien de destination existe mais que la mise à la corbeille de la source a échoué |
+| `POST /api/vault/rename-folder?expectedRoot=…` | `rename_folder_cmd` | `{ folder, name, updateLinks? }` → `{ folder, notes, links? }` ; renommage sans écrasement, index/favoris/liens suivis |
+| `POST /api/vault/rename-attachment?expectedRoot=…` | `rename_attachment_cmd` | `{ relativePath, name, updateLinks? }` → `{ relativePath, links? }` ; même dossier, extension prise en charge, embeds/liens réécrits |
 | `GET`, `POST /api/diagrams` | `list_diagrams_cmd`, `create_diagram_cmd` | Liste ou création sans écrasement (`201`) |
 | `GET`, `PUT /api/diagrams/{*path}` | `read_diagram_cmd`, `save_diagram_cmd` | Contenu natif + révision ; `expectedRevision` obligatoire pour sauvegarder, `409` si changé |
 | `POST /api/render` | `render_markdown_cmd` | `{ content, sourcePath? }` → `{ html }` |
 | `GET /api/links/backlinks?target=…` | `get_backlinks_cmd` | `[{ source, line, alias? }]` ou `[]` ; `404 note_not_found` ou `400 invalid_link_target` |
+| `GET /api/links/outgoing?source=…` | `get_outgoing_links_cmd` | `[{ target, path?, kind, line, count }]` |
+| `GET /api/links/mentions?target=…` | `get_unlinked_mentions_cmd` | `{ mentions, truncated }` |
+| `POST /api/links/mentions/link` | `link_mention_cmd` | `{ source, target, line, column, text, expectedRevision }` → `NoteContent` ; `409 mention_conflict` |
+| `POST /api/attachments?expectedRoot=&folder=&name=` | `save_attachment_cmd` | Octets bruts (20 Mio) → `201 { relativePath, name }` ; `400`, `409`, `413`, `415` |
 | `GET /api/vault/events?since=N` | `vault://event` | Long-poll (~1 s max) → `{ cursor, events, resync }`, derrière le middleware d'authentification |
 | `GET /api/preferences` | `load_preferences_cmd` | `{ sidebarWidth }` de l'identité authentifiée ; défaut si absent/corrompu |
 | `PUT /api/preferences` | `save_preferences_cmd` | `{ sidebarWidth }` strict (160..480) → Preferences ; écriture atomique `<64hex>.json` |
@@ -420,7 +470,11 @@ node --test tests/api.test.mjs
 - ✅ V2 : backlinks, embeds de notes, watcher et rafraîchissement des vues, menu Windows natif FR/EN et palette `Ctrl/Cmd+P`.
 - ✅ Diagrammes locaux : création, import, édition et export PNG/SVG des fichiers Excalidraw et draw.io.
 - ✅ Boutons Excalidraw et draw.io : création et édition intégrées à la note en Édition et Live Preview. En Split, la création ou le clic sur le titre de l’aperçu ouvre le panneau Diagrammes ; en Lecture, seul le clic sur le titre permet de rouvrir le dessin.
-- ✅ Déplacement Markdown par `Ctrl+Maj+M` ou bouton en bas de l’explorateur : filtre FR/EN, racine et dossiers vides, sauvegarde préalable, sans écrasement.
+- ✅ Déplacement Markdown par `Ctrl+Maj+M` ou **Déplacer vers…** dans le menu contextuel de l’explorateur (le bouton du bas a été retiré) : filtre FR/EN, racine et dossiers vides, sauvegarde préalable, sans écrasement.
+- ✅ Menu contextuel de l’explorateur : **Faire une copie** (note), **Afficher dans l’Explorateur** (desktop seul, `reveal_note_cmd`), **Renommer** un dossier (`rename_folder_cmd`) ou une image/PDF (`rename_attachment_cmd`, extension conservée) avec `F2` ; liens toujours mis à jour (`rewrite_links` / `rewrite_file_links`), onglets, historique, récents, favoris et dossiers ouverts suivis.
+- ✅ Coloration syntaxique Python/PowerShell (`codeHighlight.js` : `codeLanguages` CM6 chargés à la demande, `highlightCodeBlocks` en Lecture/Live Preview, couleurs `--syntax-*` par thème).
+- ✅ Nouvelle note : dossier présélectionné = dossier de la note ouverte (racine depuis le Navigator ou sans note) ; **Nouvelle note** dans le menu contextuel d’un dossier physique présélectionne ce dossier.
+- ✅ Watcher : le parcours du vault (rescan périodique) se fait hors du verrou d’index ; un fichier absent du parcours mais présent sur disque au moment d’appliquer n’est pas retiré. Poll Docker par défaut : 10 s.
 - ✅ V3 dans la release Windows 0.6.0 (TNR PASS 2026-12-28) : backlinks des liens Markdown et de référence ; 4ᵉ vue **Tags** (arbre persistant `tag-tree.json`, `GET /api/tags`, `GET`/`PUT /api/tag-tree`) ; raccourcis affichés dans la palette et recherche du vault `Ctrl/Cmd+Maj+F`. WebView2 natif non vérifié.
 - ✅ Desktop **v0.6.5 publié** : setup NSIS x64, `.sig` et `latest.json` disponibles. Installation WebView2 et cycle de mise à jour réel à tester.
 - ✅ CSP configurée desktop (`tauri.conf.json`, `script-src 'self' 'unsafe-inline'` pour l'IPC Tauri) et web (`nginx.conf`, `script-src 'self'` strict) : `default-src 'self'`, `style-src 'self' 'unsafe-inline'` (CodeMirror), headers `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` ; vérifiée sur Docker (`/`, `/assets/*`, `/api/*`)
@@ -432,6 +486,8 @@ node --test tests/api.test.mjs
 - ✅ **Depuis la 0.7.0** : tableaux avancés en Édition, Live Preview et Split, via barre d’outils et palette : insertion, navigation au clavier ou au toucher, formatage, opérations de lignes/colonnes, alignement, tri et CSV ; pas de grille ni de formules. **Copier en HTML** dans la palette `Ctrl/Cmd+P` copie la sélection mise en forme. **Paramètres → Modules intégrés** active ou désactive ces deux fonctions, les galeries, les requêtes Tasks et l’édition de diagrammes.
 - ✅ **0.7.1 locale** : fichier sélectionné révélé dans l’explorateur ; les cellules excédentaires sont ignorées au rendu Live Preview comme en Lecture, sans autoriser la réécriture de ces lignes.
 - ✅ **0.7.5 sur `main`, rebuild Docker local** : [V4](./PLAN/v4.md) livrée avec onglets et menus `⋮`, Dashboard Navigator, rendu des notes Excalidraw, création de notes et sous-dossiers, liens externes, correcteur bilingue et vue Tags optimisée.
+- ✅ **Non publié (local)** : bouton Dashboard Navigator dans la barre du haut avant **Rechercher** ; le navigateur s’ouvre dans un onglet unique. Frontend seul, sans changement IPC/HTTP ni Rust. TNR PASS (`npm test` : 226 JS, 144 Rust lib) ; WebView2 et Docker non vérifiés.
+- ✅ **Suite V4 non publiée (local, Docker reconstruit 2026-12-31)** : Dashboard dans son propre onglet, historique Précédent/Suivant par onglet, en-tête avec chemin cliquable et renommage, renommage dans l’arborescence (`F2`) avec mise à jour des liens, 8 thèmes dont sombre et GitHub, suggestions d’orthographe, diagrammes en grand/plein écran, Plan, compteur de mots, liens sortants et mentions non liées, coller/déposer une image, rendu des images `![[…]]`, éditeur de propriétés, Mermaid et maths ; liens entrants rafraîchis sous Docker ; menus contextuels (déplacer, copier, afficher dans l’Explorateur, nouvelle note dans un dossier, renommer dossier/pièce jointe) et coloration Python/PowerShell. TNR PASS : 304 JS (291 pass, 13 ignorés), 166 Rust lib (1 ignoré), 18 serveur, `v4-browser.py` 20/20. WebView2 non vérifié.
 
 ## Next steps
 
@@ -439,9 +495,9 @@ node --test tests/api.test.mjs
 2. Valider dans le navigateur et WebView2 : recherche `Ctrl/Cmd+Maj+F` (alias `Ctrl/Cmd+K`), pertinence/surlignage, ouverture des notes et persistance de la largeur desktop au changement de token.
 3. Tester l'UI depuis Android (`http://192.168.1.14:3038` en Wi-Fi ou `http://100.94.5.19:3038` via Tailscale) et ajuster l'ergonomie tactile.
 4. `tasks` V1.1 (cf. `PLAN/tasks.md`) : widget Live Preview pour les blocs `tasks` hors curseur, cocher/décocher depuis les résultats avec gestion de conflit, plages de dates et dates naturelles, statuts personnalisés, `status.name`, placeholders `{{query.file.*}}`.
-5. Valider le déplacement, les diagrammes et l'aperçu PDF/images dans WebView2 sur un profil Windows isolé. Thème sombre et extension à d'autres formats (`PLAN/search.md`) restent hors périmètre.
+5. Valider le déplacement, les diagrammes et l'aperçu PDF/images dans WebView2 sur un profil Windows isolé. Extension de la recherche à d'autres formats (`PLAN/search.md`) hors périmètre.
 6. Installer le [setup signé v0.6.5](https://github.com/lghio/lgo-sidian/releases/tag/v0.6.5), valider WebView2 (galerie, lien GitHub via opener, Paramètres) et tester la mise à jour 0.6.4 → 0.6.5 (URL `api.github.com` dans `latest.json`) sur un profil Windows isolé.
 7. V3 : valider sous WebView2 (vue Tags, raccourcis, `AltGr` sur clavier physique), vérifier `Cmd` sur macOS et la conservation du brouillon pendant le rafraîchissement de la vue Tags, puis rejouer `drawio-browser.py` / `excalidraw-browser.py`. Évaluer un index des backlinks pour les grands vaults.
 8. Lot des modules intégrés : vérifier les tableaux, les bascules et la copie HTML sous WebView2 sur un profil isolé, puis tester le collage formaté dans une application tierce. Publication séparée après approbation.
-9. [V4](./PLAN/v4.md) : vérifier le menu `⋮` sur Firefox Android réel, les onglets et aperçus sous WebView2, et `Cmd+clic` sur macOS.
+9. [V4](./PLAN/v4.md) : vérifier le menu `⋮` sur Firefox Android réel, les onglets et aperçus sous WebView2, et `Cmd+clic` sur macOS. Vérifier aussi Mermaid/KaTeX, le collage d’images et les thèmes sous WebView2.
 10. Confirmer le cas de tableau signalé à partir d’un extrait Markdown anonymisé ; la validation 0.7.1 couvre les cellules excédentaires sur fixture isolée, pas la note d’origine.

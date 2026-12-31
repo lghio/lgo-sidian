@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { EditorState, EditorSelection } from '@codemirror/state';
 import { markdown } from '@codemirror/lang-markdown';
 import { livePreviewPlugin, livePreviewBlockField, liveEmbedContext } from '../src/js/livePreview.js';
+import { livePropertiesExtensions } from '../src/js/liveProperties.js';
 import { memoizeEmbedRenderer, translateEmbedErrors } from '../src/js/embeds.js';
 import { externalDocumentChange } from '../src/js/editor.js';
 
@@ -45,7 +46,7 @@ test('sample file renders all heading levels, table, code blocks, hr, tasks and 
     assert.ok(classes.has(cls), `missing ${cls}`);
   }
   const widgets = decos.filter((d) => d.widget);
-  assert.ok(widgets.some((w) => w.widget === 'FrontmatterWidget'));
+  assert.ok(widgets.some((w) => w.widget === 'PropertiesWidget'));
   assert.ok(widgets.some((w) => w.widget === 'TableWidget'));
   assert.equal(widgets.filter((w) => w.widget === 'CodeBlockWidget').length, 2);
   assert.equal(widgets.filter((w) => w.widget === 'CheckboxWidget').length, 2);
@@ -80,12 +81,46 @@ test('Live table matches GFM column count without hiding surplus cells on an act
   assert.equal(active.doc.toString(), doc);
 });
 
-test('frontmatter shows raw YAML when cursor is inside it, and is hidden when cursor moves below', () => {
+test('editable frontmatter is always the Properties form (like Obsidian), even with the cursor inside', () => {
   const inside = decorationsAt(10);
-  assert.ok(!inside.some((d) => d.widget === 'FrontmatterWidget'));
+  const form = inside.find((d) => d.widget === 'PropertiesWidget');
+  assert.ok(form);
+  assert.equal(form.from, 0);
+  assert.equal(form.to, sample.indexOf('\n---\n') + 4);
 
   const below = decorationsAt(sample.indexOf('# Titre niveau 1'));
-  assert.ok(below.some((d) => d.widget === 'FrontmatterWidget'));
+  assert.ok(below.some((d) => d.widget === 'PropertiesWidget'));
+});
+
+test('unsupported frontmatter stays as raw source with a notice above it', () => {
+  const doc = '---\nmap:\n  nested: 1\n---\n# Titre\n';
+  const state = EditorState.create({ doc, extensions: [livePreviewBlockField] });
+  const found = [];
+  state.field(livePreviewBlockField).between(0, doc.length, (from, to, deco) => found.push([from, to, deco.widget?.constructor.name]));
+  assert.deepEqual(found, [[0, 0, 'PropertiesNoticeWidget']]);
+});
+
+test('Live guard redirects typing behind the form to the body and refuses deletions into the YAML', () => {
+  const doc = '---\na: 1\n---\nBody';
+  const fmEnd = doc.indexOf('Body') - 1;
+  const create = (anchor) => EditorState.create({
+    doc, selection: { anchor }, extensions: [livePreviewBlockField, livePropertiesExtensions],
+  });
+  const typed = create(0).update({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' }).state;
+  assert.equal(typed.doc.toString(), '---\na: 1\n---\nxBody');
+  assert.equal(typed.selection.main.head, fmEnd + 2);
+  const backspace = create(fmEnd + 1).update({ changes: { from: fmEnd, to: fmEnd + 1 }, userEvent: 'delete.backward' }).state;
+  assert.equal(backspace.doc.toString(), doc);
+  const all = create(0).update({ changes: { from: 0, to: doc.length }, userEvent: 'delete' }).state;
+  assert.equal(all.doc.toString(), '');
+  const moved = create(fmEnd + 1).update({ selection: { anchor: 2 }, userEvent: 'select' }).state;
+  assert.equal(moved.selection.main.head, fmEnd + 1);
+  // Programmatic edits (undo, reload, form) pass through untouched.
+  const reload = create(0).update({ changes: { from: 4, to: 8, insert: 'b: 2' } }).state;
+  assert.equal(reload.doc.toString(), '---\nb: 2\n---\nBody');
+  // No trailing newline after the closing ---: typed text starts a new line.
+  const bare = EditorState.create({ doc: '---\na: 1\n---', extensions: [livePropertiesExtensions] });
+  assert.equal(bare.update({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' }).state.doc.toString(), '---\na: 1\n---\nx');
 });
 
 test('plugin decorations never cross line breaks (regression: multi-line replaces must come from the field)', () => {
@@ -300,4 +335,33 @@ test('img-gallery fences become gallery widgets outside the cursor, code blocks 
   });
   assert.deepEqual(hydrated.map(([, source]) => source), ['path: 2_images\ntype: vertical']);
   assert.equal(released.length, 1);
+});
+
+test('Live Preview renders math and mermaid outside the active block, source inside', () => {
+  const doc = 'Intro $e=mc^2$ et `$code$` et $5 ou $6\n\n- puce $a_1$ _b_\n\n$$\n\\frac{a}{b}\n$$\n\n```mermaid\ngraph TD\nA-->B\n```\n\n    $indent$\n\nFin';
+  const widgetsAt = (pos) => {
+    const state = EditorState.create({
+      doc, selection: EditorSelection.cursor(pos), extensions: [markdown(), livePreviewBlockField],
+    });
+    const plugin = livePreviewPlugin.create({ state, visibleRanges: [{ from: 0, to: doc.length }] });
+    const found = [];
+    const collect = (from, to, deco) => {
+      if (deco.widget) found.push({ name: deco.widget.constructor.name, text: doc.slice(from, to), tex: deco.widget.tex });
+    };
+    plugin.decorations.between(0, doc.length, collect);
+    state.field(livePreviewBlockField).between(0, doc.length, collect);
+    return found;
+  };
+  const outside = widgetsAt(doc.length);
+  const math = outside.filter((w) => w.name === 'MathWidget').map((w) => w.text);
+  assert.deepEqual(math.sort(), ['$$\n\\frac{a}{b}\n$$', '$a_1$', '$e=mc^2$'].sort());
+  assert.equal(outside.filter((w) => w.name === 'MermaidWidget').length, 1);
+  assert.ok(!outside.some((w) => w.name === 'CodeBlockWidget' && w.text.includes('mermaid')));
+
+  const inLine = widgetsAt(doc.indexOf('mc^2'));
+  assert.ok(!inLine.some((w) => w.text === '$e=mc^2$'), 'cursor in the paragraph shows the source');
+  const inBlock = widgetsAt(doc.indexOf('frac'));
+  assert.ok(!inBlock.some((w) => w.text.startsWith('$$')), 'cursor in $$ block shows the source');
+  const inMermaid = widgetsAt(doc.indexOf('A-->B'));
+  assert.ok(!inMermaid.some((w) => w.name === 'MermaidWidget'));
 });

@@ -2,14 +2,19 @@ use std::{collections::BTreeMap, fmt::Write as _, io::Write as _, path::Path};
 
 use comrak::{
     html::{format_node_default, ChildRendering},
-    nodes::NodeValue,
+    nodes::{AstNode, NodeValue},
     parse_document, Arena, Options,
 };
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
-use super::links::{extract_links, normalize_newlines, split_fragment, Link, NoteCatalog};
+use super::attachments::attachment_mime;
+use super::links::{
+    extract_links, markdown_relative, normalize_newlines, split_fragment, Link, NoteCatalog,
+};
 use super::note::read_public_note;
-use super::vault::{normalize_public_note, public_note_path};
+use super::vault::{
+    is_public_note_name, list_searchable_files, normalize_public_note, public_note_path,
+};
 
 /// Encode les liens internes tout en gardant `.`, `-`, `_`, `/` lisibles.
 const VAULT_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
@@ -44,6 +49,9 @@ pub(crate) fn markdown_options() -> Options<'static> {
     options.extension.tasklist = true;
     options.extension.strikethrough = true;
     options.extension.autolink = true;
+    // Obsidian/MathJax `$…$` and `$$…$$`: escaped `<span data-math-style="…">`
+    // rendered client-side by KaTeX (never inside code; `\$` stays literal).
+    options.extension.math_dollars = true;
     options.parse.smart = false;
     options.render.unsafe_ = false;
     options
@@ -53,6 +61,11 @@ const EMBED_MARKER: &str = "<!--lgo-note-embed-->";
 const MAX_EMBED_DEPTH: usize = 4;
 const MAX_EMBEDS: usize = 24;
 const MAX_EMBED_BYTES: usize = 1024 * 1024;
+/// Internal image destinations produced by `render` (never fetched by the
+/// browser: the frontend loads `data-vault-asset` through the attachment API).
+const ASSET_SCHEME: &str = "vault-asset:";
+const MISSING_SCHEME: &str = "vault-missing:";
+const MAX_IMAGE_SIZE: u32 = 10_000;
 
 comrak::create_formatter!(EmbedFormatter<BTreeMap<usize, String>>, {
     NodeValue::HtmlBlock(ref block) => |context, node, entering| {
@@ -66,7 +79,148 @@ comrak::create_formatter!(EmbedFormatter<BTreeMap<usize, String>>, {
         // Only generated blocks at recorded positions bypass raw HTML filtering.
         return format_node_default(context, node, entering);
     },
+    NodeValue::Image(ref image) => |context, node, entering| {
+        if let Some(rest) = image.url.strip_prefix(ASSET_SCHEME) {
+            if !entering {
+                context.write_all(b"\" />")?;
+                return Ok(ChildRendering::HTML);
+            }
+            let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+            context.write_all(b"<img class=\"vault-image\" data-vault-asset=\"")?;
+            context.escape(percent_decode_str(path).decode_utf8_lossy().as_bytes())?;
+            context.write_all(b"\"")?;
+            if let Some((width, height)) = size_from_query(query) {
+                write!(context, " width=\"{width}\"")?;
+                if let Some(height) = height {
+                    write!(context, " height=\"{height}\"")?;
+                }
+            }
+            // Alt text: the children rendered as escaped plain text.
+            context.write_all(b" loading=\"lazy\" decoding=\"async\" alt=\"")?;
+            return Ok(ChildRendering::Plain);
+        }
+        if let Some(rest) = image.url.strip_prefix(MISSING_SCHEME) {
+            if entering {
+                let target = percent_decode_str(rest).decode_utf8_lossy().into_owned();
+                context.write_all(b"<span class=\"vault-image-missing\" data-embed-error=\"missing-file\" data-embed-target=\"")?;
+                context.escape(target.as_bytes())?;
+                context.write_all(b"\">")?;
+                context.escape(target.as_bytes())?;
+                context.write_all(b"</span>")?;
+            }
+            return Ok(ChildRendering::Skip);
+        }
+        return format_node_default(context, node, entering);
+    },
 });
+
+/// Obsidian image size syntax: `300` (width) or `300x200` (width × height).
+pub(crate) fn parse_image_size(text: &str) -> Option<(u32, Option<u32>)> {
+    let number = |value: &str| {
+        let value = value.trim();
+        (!value.is_empty() && value.len() <= 5 && value.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| value.parse::<u32>().ok())
+            .flatten()
+            .filter(|n| (1..=MAX_IMAGE_SIZE).contains(n))
+    };
+    match text.trim().split_once(['x', 'X']) {
+        Some((width, height)) => Some((number(width)?, Some(number(height)?))),
+        None => Some((number(text)?, None)),
+    }
+}
+
+/// `alt`, `300`, `300x200` or `alt|300` → (alt text, size).
+fn image_alias(alias: Option<&str>) -> (Option<&str>, Option<(u32, Option<u32>)>) {
+    let Some(alias) = alias else {
+        return (None, None);
+    };
+    if let Some(size) = parse_image_size(alias) {
+        return (None, Some(size));
+    }
+    if let Some((alt, last)) = alias.rsplit_once('|') {
+        if let Some(size) = parse_image_size(last) {
+            let alt = alt.trim();
+            return ((!alt.is_empty()).then_some(alt), Some(size));
+        }
+    }
+    (Some(alias), None)
+}
+
+fn size_query(size: Option<(u32, Option<u32>)>) -> String {
+    match size {
+        None => String::new(),
+        Some((width, None)) => format!("?w={width}"),
+        Some((width, Some(height))) => format!("?w={width}&h={height}"),
+    }
+}
+
+fn size_from_query(query: &str) -> Option<(u32, Option<u32>)> {
+    let value = |key: &str| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+    };
+    let width = parse_image_size(value("w")?)?.0;
+    let height = value("h").and_then(|h| parse_image_size(h)).map(|(h, _)| h);
+    Some((width, height))
+}
+
+fn is_image_file(path: &str) -> bool {
+    attachment_mime(path).is_some_and(|mime| mime.starts_with("image/"))
+}
+
+fn asset_url(path: &str, size: Option<(u32, Option<u32>)>) -> String {
+    format!(
+        "{ASSET_SCHEME}{}{}",
+        utf8_percent_encode(path, VAULT_ENCODE),
+        size_query(size)
+    )
+}
+
+fn missing_url(target: &str) -> String {
+    format!("{MISSING_SCHEME}{}", utf8_percent_encode(target, VAULT_ENCODE))
+}
+
+/// Markdown images `![alt](relative.png)` (and `![alt|300](…)`) use the same
+/// attachment pipeline as `![[…]]`; external URLs are left to the CSP.
+fn rewrite_markdown_images<'a>(doc: &'a AstNode<'a>, scope: &EmbedScope<'_>) {
+    let source = scope.stack.last().unwrap();
+    let images: Vec<_> = doc
+        .descendants()
+        .filter(|node| matches!(node.data.borrow().value, NodeValue::Image(_)))
+        .collect();
+    for node in images {
+        let url = match &node.data.borrow().value {
+            NodeValue::Image(image) => image.url.clone(),
+            _ => continue,
+        };
+        let Some(path) = markdown_relative(source, &url) else {
+            continue;
+        };
+        let lower = path.to_ascii_lowercase();
+        if !is_image_file(&path) && !lower.ends_with(".svg") {
+            continue;
+        }
+        let mut size = None;
+        if let Some(last) = node.last_child() {
+            if let NodeValue::Text(ref mut text) = last.data.borrow_mut().value {
+                if let Some((alt, suffix)) = text.rsplit_once('|') {
+                    if let Some(parsed) = parse_image_size(suffix) {
+                        size = Some(parsed);
+                        *text = alt.trim_end().to_owned();
+                    }
+                }
+            }
+        }
+        let new_url = match scope.files.path(&path) {
+            Some(found) => asset_url(found, size),
+            None => missing_url(&path),
+        };
+        if let NodeValue::Image(ref mut image) = node.data.borrow_mut().value {
+            image.url = new_url;
+        }
+    }
+}
 
 fn markdown_literal(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
@@ -87,7 +241,6 @@ fn html_text(text: &str) -> String {
 
 fn append_link(out: &mut String, link: &Link, resolved: Option<&str>) {
     let label = markdown_literal(link.alias.unwrap_or(link.target));
-    let image = link.is_image();
     let target = if let Some(path) = resolved {
         match split_fragment(link.target).1 {
             Some(fragment) => format!("{path}#{fragment}"),
@@ -96,16 +249,11 @@ fn append_link(out: &mut String, link: &Link, resolved: Option<&str>) {
     } else {
         link.target.to_owned()
     };
-    let scheme = if image {
-        "vault-asset"
-    } else if link.is_diagram() {
+    let scheme = if link.is_diagram() {
         "vault-diagram"
     } else {
         "vault-note"
     };
-    if image {
-        out.push('!');
-    }
     let _ = write!(
         out,
         "[{label}]({scheme}:{})",
@@ -113,9 +261,24 @@ fn append_link(out: &mut String, link: &Link, resolved: Option<&str>) {
     );
 }
 
+/// `resolved`: `None` when unscoped (no vault), `Some(None)` when not found.
+fn append_image(out: &mut String, link: &Link, resolved: Option<Option<&str>>) {
+    let (name, _) = split_fragment(link.target);
+    let (alt, size) = image_alias(link.alias);
+    let alt = alt.unwrap_or_else(|| name.rsplit(['/', '\\']).next().unwrap_or(name));
+    let url = match resolved {
+        Some(Some(path)) => asset_url(path, size),
+        Some(None) => missing_url(name),
+        None => asset_url(name, size),
+    };
+    let _ = write!(out, "![{}]({url})", markdown_literal(alt));
+}
+
 struct EmbedScope<'a> {
     root: &'a Path,
     catalog: NoteCatalog,
+    /// Image attachments only, resolved with the same rules as note links.
+    files: NoteCatalog,
     stack: Vec<String>,
     remaining: usize,
     bytes: usize,
@@ -126,6 +289,11 @@ impl EmbedScope<'_> {
         self.catalog
             .resolve(self.stack.last().unwrap(), link.target)
             .map_err(|_| "invalid")
+    }
+
+    fn resolve_image(&self, link: &Link) -> Option<&str> {
+        let (name, _) = split_fragment(link.target);
+        self.files.resolve_file(self.stack.last().unwrap(), name)
     }
 
     fn embed(&mut self, link: &Link) -> Result<String, &'static str> {
@@ -206,14 +374,13 @@ fn render(content: &str, mut scope: Option<&mut EmbedScope<'_>>) -> String {
                 } else {
                     append_link(&mut processed, &link, None);
                 }
+            } else if link.is_image() {
+                let resolved = scope.as_ref().map(|scope| scope.resolve_image(&link));
+                append_image(&mut processed, &link, resolved);
             } else {
-                let resolved = if link.is_image() {
-                    None
-                } else {
-                    scope
-                        .as_ref()
-                        .and_then(|scope| scope.resolve(&link).ok().flatten())
-                };
+                let resolved = scope
+                    .as_ref()
+                    .and_then(|scope| scope.resolve(&link).ok().flatten());
                 append_link(&mut processed, &link, resolved);
             }
             end = link.end;
@@ -223,6 +390,9 @@ fn render(content: &str, mut scope: Option<&mut EmbedScope<'_>>) -> String {
     let input = if end == 0 { body } else { &processed };
     let arena = Arena::new();
     let doc = parse_document(&arena, input, &options);
+    if let Some(scope) = scope.as_deref() {
+        rewrite_markdown_images(doc, scope);
+    }
     let mut output = Vec::new();
     EmbedFormatter::format_document(doc, &options, &mut output, embeds)
         .expect("formatting Markdown into a Vec cannot fail");
@@ -243,16 +413,26 @@ pub fn render_note_markdown(
 ) -> Result<String, &'static str> {
     let source = normalize_public_note(source_path)?;
     public_note_path(root, &source)?;
-    if !content.contains("[[") {
+    if !content.contains("[[") && !content.contains("![") {
         return Ok(render_markdown(content));
     }
-    let catalog = NoteCatalog::build(root)?;
+    // One vault walk for both catalogs (same sorted order as `list_notes`).
+    let (notes, files): (Vec<String>, Vec<String>) = list_searchable_files(root)
+        .map_err(|_| "vault_unavailable")?
+        .into_iter()
+        .map(|meta| meta.relative_path)
+        .partition(|path| is_public_note_name(path));
+    let catalog = NoteCatalog::from_sorted_paths(notes);
+    let files = NoteCatalog::from_sorted_paths(
+        files.into_iter().filter(|path| is_image_file(path)).collect(),
+    );
     let source = catalog.path(&source).unwrap_or(&source).to_owned();
     Ok(render(
         content,
         Some(&mut EmbedScope {
             root,
             catalog,
+            files,
             stack: vec![source],
             remaining: MAX_EMBEDS,
             bytes: MAX_EMBED_BYTES,
@@ -286,7 +466,7 @@ mod tests {
         );
         assert!(rendered.contains("![[Other.drawio]]"), "{rendered}");
         assert!(
-            rendered.contains("src=\"vault-asset:Photo.png\""),
+            rendered.contains("data-vault-asset=\"Photo.png\""),
             "{rendered}"
         );
     }
@@ -346,7 +526,7 @@ mod tests {
     fn image_embed_becomes_image() {
         let html = render_markdown("![[Photo.png]]");
         assert!(
-            html.contains("src=\"vault-asset:Photo.png\""),
+            html.contains("data-vault-asset=\"Photo.png\""),
             "got: {}",
             html
         );
@@ -367,6 +547,54 @@ mod tests {
             html.contains("<pre><code class=\"language-tasks\">"),
             "got: {}",
             html
+        );
+    }
+
+    #[test]
+    fn math_dollars_render_as_escaped_spans_for_katex() {
+        let html = render_markdown("Euler $e^{i\\pi} < 0$ fin.");
+        assert!(
+            html.contains("<span data-math-style=\"inline\">e^{i\\pi} &lt; 0</span>"),
+            "{html}"
+        );
+        let html = render_markdown("$$\n\\frac{a}{b}\n$$");
+        assert!(
+            html.contains("<span data-math-style=\"display\">\n\\frac{a}{b}\n</span>"),
+            "{html}"
+        );
+        let html = render_markdown("Inline $$x^2$$ display.");
+        assert!(html.contains("<span data-math-style=\"display\">x^2</span>"), "{html}");
+        // Raw HTML inside math stays text.
+        let html = render_markdown("$<img src=x onerror=alert(1)>$");
+        assert!(!html.contains("<img"), "{html}");
+        assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"), "{html}");
+    }
+
+    #[test]
+    fn dollars_that_are_not_math_stay_literal() {
+        for source in [
+            "Prix $5 and $6 ici.",
+            "Coût \\$x\\$ échappé.",
+            "Espace $ a$ et $a $ refusés.",
+            "Montant $a$5 suivi d'un chiffre.",
+        ] {
+            let html = render_markdown(source);
+            assert!(!html.contains("data-math-style"), "{source} → {html}");
+        }
+        let html = render_markdown("Coût \\$x\\$ échappé.");
+        assert!(html.contains("$x$"), "{html}");
+        let html = render_markdown("Code `$x$` et\n\n```\n$$y$$\n```\n\n    $z$");
+        assert!(!html.contains("data-math-style"), "{html}");
+        assert!(html.contains("<code>$x$</code>"), "{html}");
+        assert!(html.contains("$$y$$"), "{html}");
+    }
+
+    #[test]
+    fn mermaid_code_blocks_keep_a_language_class_and_escape_source() {
+        let html = render_markdown("```mermaid\ngraph TD\nA-->B<script>\n```");
+        assert!(
+            html.contains("<pre><code class=\"language-mermaid\">graph TD\nA--&gt;B&lt;script&gt;\n</code></pre>"),
+            "{html}"
         );
     }
 
@@ -411,7 +639,7 @@ mod tests {
         assert!(html.contains("class=\"language-tasks\""), "{html}");
         assert!(html.contains("inline ![[Target]]"), "{html}");
         assert!(html.contains("<code>![[Target]]</code>"), "{html}");
-        assert!(html.contains("src=\"vault-asset:photo.png\""), "{html}");
+        assert!(html.contains("data-embed-error=\"missing-file\" data-embed-target=\"photo.png\""), "{html}");
         assert!(html.contains("data-embed-error=\"missing\""), "{html}");
         assert!(html.contains("data-embed-error=\"invalid\""), "{html}");
         for forbidden in [
@@ -464,5 +692,90 @@ mod tests {
             render_note_markdown(root, "text", ".obsidian/A.md"),
             Err("invalid_link_target")
         );
+    }
+
+    #[test]
+    fn image_size_syntax() {
+        assert_eq!(parse_image_size("300"), Some((300, None)));
+        assert_eq!(parse_image_size(" 300x200 "), Some((300, Some(200))));
+        assert_eq!(parse_image_size("300X200"), Some((300, Some(200))));
+        for invalid in ["", "0", "abc", "+5", "300x", "x200", "12px", "99999999", "300x200x1"] {
+            assert_eq!(parse_image_size(invalid), None, "{invalid}");
+        }
+        assert_eq!(image_alias(Some("Logo|300")), (Some("Logo"), Some((300, None))));
+        assert_eq!(image_alias(Some("Just alt")), (Some("Just alt"), None));
+        assert_eq!(image_alias(Some("640x480")), (None, Some((640, Some(480)))));
+    }
+
+    #[test]
+    fn image_embeds_resolve_like_links_with_size_alt_and_missing_placeholder() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir_all(root.join("Notes/media")).unwrap();
+        fs::create_dir(root.join("Other")).unwrap();
+        fs::write(root.join("Notes/pic.png"), b"png").unwrap();
+        fs::write(root.join("Other/pic.png"), b"wrong").unwrap();
+        fs::write(root.join("Other/deep.JPG"), b"jpg").unwrap();
+        fs::write(root.join("Notes/media/rel 1.webp"), b"webp").unwrap();
+        fs::write(root.join("Notes/doc.pdf"), b"pdf").unwrap();
+        let text = concat!(
+            "![[pic.png]]\n\n",
+            "![[deep.jpg|300]]\n\n",
+            "![[Other/pic.png|640x480]]\n\n",
+            "Inline ![[pic.png|<b>Alt</b> \"q\"|120]] text\n\n",
+            "![[absent.png|<script>]]\n\n",
+            "![md|50](media/rel%201.webp) ![ext](https://example.com/x.png) ![gone](nope.png)\n\n",
+            "`![[pic.png]]`\n"
+        );
+        let html = render_note_markdown(root, text, "Notes/Img.md").unwrap();
+        // Sibling wins over another folder; basename fallback finds Other/deep.JPG.
+        assert!(
+            html.contains("<img class=\"vault-image\" data-vault-asset=\"Notes/pic.png\" loading=\"lazy\" decoding=\"async\" alt=\"pic.png\" />"),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-vault-asset=\"Other/deep.JPG\" width=\"300\" loading=\"lazy\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-vault-asset=\"Other/pic.png\" width=\"640\" height=\"480\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("width=\"120\" loading=\"lazy\" decoding=\"async\" alt=\"&lt;b&gt;Alt&lt;/b&gt; &quot;q&quot;\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-embed-error=\"missing-file\" data-embed-target=\"absent.png\">absent.png</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-vault-asset=\"Notes/media/rel 1.webp\" width=\"50\" loading=\"lazy\" decoding=\"async\" alt=\"md\""),
+            "{html}"
+        );
+        assert!(html.contains("src=\"https://example.com/x.png\""), "{html}");
+        assert!(
+            html.contains("data-embed-target=\"Notes/nope.png\""),
+            "{html}"
+        );
+        assert!(html.contains("<code>![[pic.png]]</code>"), "{html}");
+        assert!(!html.contains("vault-asset:"), "{html}");
+        assert!(!html.contains("<script>") && !html.contains("<b>"), "{html}");
+        // Only image attachments are images; Markdown-only content still resolves.
+        let html = render_note_markdown(root, "![[doc.pdf]]\n\n![x](pic.png)", "Notes/Img.md").unwrap();
+        assert!(!html.contains("data-vault-asset=\"Notes/doc.pdf\""), "{html}");
+        assert!(html.contains("data-vault-asset=\"Notes/pic.png\""), "{html}");
+        // Embedded notes resolve their images relative to themselves.
+        fs::write(root.join("Other/Embedded.md"), "![[pic.png]]").unwrap();
+        let html = render_note_markdown(root, "![[Other/Embedded]]", "Notes/Img.md").unwrap();
+        assert!(html.contains("data-vault-asset=\"Other/pic.png\""), "{html}");
+    }
+
+    #[test]
+    fn user_written_image_urls_cannot_inject_attributes() {
+        let html = render_markdown("![a](vault-asset:x.png?w=1\"onerror=\"x) ![b](vault-missing:%22%3Cb%3E)");
+        assert!(html.contains("data-vault-asset=\"x.png\" loading=\"lazy\""), "{html}");
+        assert!(html.contains("data-embed-target=\"&quot;&lt;b&gt;\""), "{html}");
+        assert!(!html.contains("onerror=\"") && !html.contains("<b>"), "{html}");
     }
 }

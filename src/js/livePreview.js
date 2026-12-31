@@ -8,6 +8,10 @@ import { findExcalidrawDrawing } from './diagrams/excalidrawMarkdown.js';
 import { renderExcalidrawDrawingPreview } from './diagrams/previews.js';
 import { inlineDiagramField, setDiagramAnchor } from './diagrams/inlineDiagramField.js';
 import { tablePreviewAt } from './tableEditing.js';
+import { isBlockImageEmbed, parseImageEmbed } from './vaultImages.js';
+import { docFrontmatter, propertiesDecoration } from './liveProperties.js';
+import { findInlineMath, isMermaidFence, mathBlockAt } from './richContent.js';
+import { hydrateRich, releaseRich, scheduleRich } from './richRender.js';
 
 // Rendu « Live Preview » façon VS Code / Obsidian :
 // - le document reste du Markdown brut ;
@@ -57,10 +61,22 @@ class EmbedWidget extends WidgetType {
   }
   toDOM(view) {
     const el = view.dom.ownerDocument.createElement('div');
-    el.className = 'lp-embed markdown-body';
-    el.textContent = t('embedLoading');
-    const { render, isCurrent, openLink, hydrateDiagrams } = this.context;
+    const image = parseImageEmbed(this.line);
+    el.className = image ? 'lp-embed lp-image-embed markdown-body' : 'lp-embed markdown-body';
+    if (image) {
+      // Réserve la hauteur connue (`|WxH`) pour limiter les sauts pendant le chargement.
+      if (image.height) el.style.minHeight = `${image.height}px`;
+    } else {
+      el.textContent = t('embedLoading');
+    }
+    const { render, isCurrent, openLink, hydrateDiagrams, hydrateImages, openImage } = this.context;
     el.addEventListener('click', (event) => {
+      const img = event.target.closest('img[data-vault-asset]');
+      if (img && openImage && !img.classList.contains('is-broken')) {
+        event.preventDefault();
+        if (isCurrent()) openImage(img.dataset.vaultAsset);
+        return;
+      }
       const link = event.target.closest('a[href^="vault-note:"], a[href^="vault-diagram:"]');
       if (!link) return;
       event.preventDefault();
@@ -72,8 +88,11 @@ class EmbedWidget extends WidgetType {
         if (!el.isConnected || !isCurrent()) return;
         // Only HTML from the same safe Rust renderer as the full preview.
         el.innerHTML = html;
+        if (image) el.style.minHeight = '';
         translateEmbedErrors(el);
         hydrateDiagrams?.(el, () => view.requestMeasure());
+        hydrateImages?.(el, () => view.requestMeasure());
+        hydrateRich(el, () => view.requestMeasure());
       } catch {
         if (!el.isConnected || !isCurrent()) return;
         el.textContent = t('embedUnavailable');
@@ -82,6 +101,52 @@ class EmbedWidget extends WidgetType {
     })();
     return el;
   }
+  destroy(dom) {
+    this.context.releaseImages?.(dom);
+    releaseRich(dom);
+  }
+}
+
+// Formule KaTeX (`$…$`, `$$…$$` ou bloc `$$` multi-lignes) hors du bloc actif.
+class MathWidget extends WidgetType {
+  constructor(tex, display, block) {
+    super();
+    this.tex = tex;
+    this.display = display;
+    this.block = block;
+  }
+  eq(other) {
+    return other.tex === this.tex && other.display === this.display && other.block === this.block;
+  }
+  toDOM(view) {
+    const el = view.dom.ownerDocument.createElement(this.block ? 'div' : 'span');
+    el.className = this.block ? 'lp-math lp-math-block' : `lp-math ${this.display ? 'math-display' : 'math-inline'}`;
+    el.textContent = this.tex;
+    scheduleRich(el, {
+      kind: 'math', source: this.tex.trim(), display: this.display, onResize: () => view.requestMeasure(),
+    });
+    return el;
+  }
+  destroy(dom) { releaseRich(dom); }
+  // Un clic place le curseur dans la formule : la source réapparaît.
+  ignoreEvent() { return false; }
+}
+
+class MermaidWidget extends WidgetType {
+  constructor(lines) {
+    super();
+    this.source = lines.join('\n');
+  }
+  eq(other) { return other.source === this.source; }
+  toDOM(view) {
+    const el = view.dom.ownerDocument.createElement('div');
+    el.className = 'lp-mermaid mermaid-block';
+    el.textContent = t('mermaidLoading');
+    scheduleRich(el, { kind: 'mermaid', source: this.source, onResize: () => view.requestMeasure() });
+    return el;
+  }
+  destroy(dom) { releaseRich(dom); }
+  ignoreEvent() { return false; }
 }
 
 class HtmlWidget extends WidgetType {
@@ -205,39 +270,6 @@ export function isGalleryFence(lang) {
   return lang.split(/\s+/)[0].toLowerCase() === 'img-gallery';
 }
 
-class FrontmatterWidget extends WidgetType {
-  constructor(fields) {
-    super();
-    this.fields = fields;
-  }
-  eq(other) {
-    return other.fields.map((f) => f.join('=')).join('|') === this.fields.map((f) => f.join('=')).join('|');
-  }
-  toDOM() {
-    const wrap = document.createElement('div');
-    wrap.className = 'lp-frontmatter';
-    const title = this.fields.find(([k]) => k === 'title');
-    const tags = this.fields.find(([k]) => k === 'tags');
-    const label = document.createElement('span');
-    label.className = 'lp-frontmatter-label';
-    label.textContent = 'Métadonnées';
-    wrap.appendChild(label);
-    if (title) {
-      const strong = document.createElement('strong');
-      strong.textContent = title[1];
-      wrap.appendChild(strong);
-    }
-    if (tags) {
-      const tagList = document.createElement('span');
-      tagList.className = 'lp-frontmatter-tags';
-      tagList.textContent = tags[1].replace(/^\[|\]$/g, '');
-      wrap.appendChild(tagList);
-    }
-    return wrap;
-  }
-  ignoreEvent() { return true; }
-}
-
 class CheckboxWidget extends WidgetType {
   constructor(checked, from, to) {
     super();
@@ -268,11 +300,22 @@ function addDeco(list, from, to, deco) {
   if (to > from) list.push(deco.range(from, to));
 }
 
-function inlineDecorations(line, out) {
+function inlineDecorations(line, out, excluded) {
   const text = line.text;
+  const math = text.includes('$')
+    ? findInlineMath(text).filter((m) => !excluded?.(line.from + m.from))
+    : [];
+  for (const m of math) {
+    out.push(Decoration.replace({ widget: new MathWidget(m.tex, m.display, false), lpMath: true })
+      .range(line.from + m.from, line.from + m.to));
+  }
   INLINE.lastIndex = 0;
   let m;
   while ((m = INLINE.exec(text)) !== null) {
+    if (math.length) {
+      const from = m.index, to = m.index + m[0].length;
+      if (math.some((range) => from < range.to && to > range.from)) continue;
+    }
     const start = line.from + m.index;
     const end = line.from + m.index + m[0].length;
     if (m[1] || m[3]) {
@@ -313,7 +356,7 @@ function inlineDecorations(line, out) {
   }
 }
 
-function lineDecorations(line, out) {
+function lineDecorations(line, out, excluded) {
   const text = line.text;
   const heading = /^(#{1,6})(\s+)(.*)$/.exec(text);
   if (heading) {
@@ -345,7 +388,7 @@ function lineDecorations(line, out) {
       out.push(Decoration.replace({
         widget: new CheckboxWidget(list[5].toLowerCase() === 'x', cbStart, cbEnd),
       }).range(cbStart, cbEnd));
-      inlineDecorations({ from: cbEnd, text: list[6] }, out);
+      inlineDecorations({ from: cbEnd, text: list[6] }, out, excluded);
       return;
     }
     if (/^\d/.test(list[2])) {
@@ -359,7 +402,7 @@ function lineDecorations(line, out) {
     }
     addDeco(out, markerEnd, line.from + text.length, mark('lp-list'));
   }
-  inlineDecorations({ from: bodyFrom, text: bodyText }, out);
+  inlineDecorations({ from: bodyFrom, text: bodyText }, out, excluded);
 }
 
 function isTableSeparator(line) {
@@ -372,7 +415,7 @@ function liveTableAt(doc, lines, i) {
 }
 
 function isBlockStart(text) {
-  return isBlockNoteEmbed(text) || /^\s*(#{1,6}\s|```|~~~|\||>|[-*+]\s|\d+\.\s|---\s*$)/.test(text);
+  return isBlockNoteEmbed(text) || isBlockImageEmbed(text) || /^\s*(#{1,6}\s|```|~~~|\||>|[-*+]\s|\d+\.\s|---\s*$)/.test(text);
 }
 
 function findFenceEnd(lines, from, token) {
@@ -425,13 +468,26 @@ function sortedCleanSet(ranges) {
   ranges.sort((a, b) => a.from - b.from || a.to - b.to);
   const clean = [];
   let end = -1;
+  const math = [];
   for (const r of ranges) {
-    if (r.from >= end) {
+    // Les formules inline ne chevauchent aucun masquage (filtré à la source) :
+    // elles restent rendues même sous la marque d'une liste ou d'une citation.
+    if (r.value.spec.lpMath) math.push(r);
+    else if (r.from >= end) {
       clean.push(r);
       end = r.to;
     }
   }
-  return Decoration.set(clean);
+  return Decoration.set(math.length ? [...clean, ...math] : clean, math.length > 0);
+}
+
+/** Bloc `$$` multi-lignes (ou `$$x$$` seul sur sa ligne), hors code indenté/HTML. */
+function liveMathBlockAt(state, lines, i) {
+  const text = lines[i].text;
+  if (!text.includes('$$')) return null;
+  const math = mathBlockAt(lines, i);
+  if (!math || isInExcludedMarkdown(state, lines[i].from + text.indexOf('$'))) return null;
+  return math;
 }
 
 // Widgets multi-lignes (frontmatter, blocs de code, tableaux) : obligatoirement
@@ -445,26 +501,13 @@ function blockRanges(state) {
   const anchor = state.field(inlineDiagramField, false)?.anchor;
   const anchorLine = anchor ? state.doc.lineAt(anchor.position).number : 0;
 
-  // Frontmatter YAML : résumé hors curseur.
+  // Frontmatter YAML : formulaire « Propriétés » (toujours affiché, comme Obsidian), ou
+  // avertissement au-dessus de la source brute si le YAML n'est pas éditable.
   let startIndex = 0;
-  if (lines[0]?.text.trim() === '---') {
-    let fmEnd = -1;
-    for (let k = 1; k < lines.length; k++) {
-      if (lines[k].text.trim() === '---') { fmEnd = k; break; }
-    }
-    if (fmEnd > 0) {
-      const inFrontmatter = Array.from({ length: fmEnd + 1 }, (_, k) => k + 1).some((n) => active.has(n));
-      if (!inFrontmatter) {
-        const fields = lines.slice(1, fmEnd)
-          .map((l) => /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(l.text.trim()))
-          .filter(Boolean)
-          .map((m) => [m[1], m[2].trim()]);
-        ranges.push(Decoration.replace({
-          widget: new FrontmatterWidget(fields),
-        }).range(lines[0].from, lines[fmEnd].to));
-      }
-      startIndex = fmEnd + 1;
-    }
+  const properties = propertiesDecoration(state);
+  if (properties) {
+    ranges.push(properties.range);
+    startIndex = state.doc.lineAt(docFrontmatter(state.doc).to).number;
   }
 
   let i = startIndex;
@@ -486,11 +529,11 @@ function blockRanges(state) {
       const end = Math.min(j, lines.length - 1);
       if (!lines.slice(i, end + 1).some((l) => active.has(l.number))) {
         const inner = lines.slice(i + 1, j).map((l) => l.text);
-        ranges.push(Decoration.replace({
-          widget: context?.hydrateGallery && isGalleryFence(lang)
-            ? new GalleryWidget(inner, context)
-            : new CodeBlockWidget(inner, lang),
-        }).range(line.from, lines[end].to));
+        let widget;
+        if (context?.hydrateGallery && isGalleryFence(lang)) widget = new GalleryWidget(inner, context);
+        else if (isMermaidFence(lang)) widget = new MermaidWidget(inner);
+        else widget = new CodeBlockWidget(inner, lang);
+        ranges.push(Decoration.replace({ widget }).range(line.from, lines[end].to));
       }
       i = end + 1;
       continue;
@@ -504,8 +547,18 @@ function blockRanges(state) {
       i = table.end;
       continue;
     }
+    const math = liveMathBlockAt(state, lines, i);
+    if (math) {
+      if (!lines.slice(i, math.end + 1).some((entry) => active.has(entry.number))) {
+        ranges.push(Decoration.replace({ widget: new MathWidget(math.tex, true, true) })
+          .range(line.from, lines[math.end].to));
+      }
+      i = math.end + 1;
+      continue;
+    }
     if (context && !active.has(line.number) && !(anchorLine === line.number && blockDiagramPath(line.text) === anchor.path) &&
-        (isBlockDiagramEmbed(line.text) || isBlockNoteEmbed(line.text)) &&
+        (isBlockDiagramEmbed(line.text) || isBlockNoteEmbed(line.text) ||
+          (context.hydrateImages && isBlockImageEmbed(line.text))) &&
         !isInExcludedMarkdown(state, line.from + line.text.indexOf('!'))) {
       ranges.push(Decoration.replace({
         block: true,
@@ -523,6 +576,7 @@ export const livePreviewBlockField = StateField.define({
   update(value, tr) {
     if (!tr.docChanged && !tr.selection && !tr.effects.some((effect) => effect.is(setDiagramAnchor)) &&
         tr.startState.facet(liveEmbedContext) === tr.state.facet(liveEmbedContext) &&
+        tr.startState.readOnly === tr.state.readOnly &&
         syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
     return blockRanges(tr.state);
   },
@@ -548,6 +602,8 @@ export const livePreviewPlugin = ViewPlugin.fromClass(class {
     const visible = view.visibleRanges;
     const isVisible = (line) => visible.some((r) => line.to >= r.from && line.from <= r.to);
     const ranges = [];
+    const tree = syntaxTree(view.state);
+    const excluded = (pos) => isInExcludedMarkdown(view.state, pos, tree);
 
     let startIndex = 0;
     if (lines[0]?.text.trim() === '---') {
@@ -579,8 +635,14 @@ export const livePreviewPlugin = ViewPlugin.fromClass(class {
         i = table.end;
         continue;
       }
+      const math = liveMathBlockAt(view.state, lines, i);
+      if (math) {
+        // Bloc `$$` : rendu par livePreviewBlockField.
+        i = math.end + 1;
+        continue;
+      }
       if (!active.has(i + 1) && isVisible(line)) {
-        lineDecorations(line, ranges);
+        lineDecorations(line, ranges, excluded);
       }
       i++;
     }

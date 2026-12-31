@@ -2,6 +2,7 @@ import { syntaxTree } from '@codemirror/language';
 import { Facet, StateEffect } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view';
 import { visibleSpellcheckParagraphs } from './markdown.js';
+import { openSpellingMenu } from './menu.js';
 
 const activeLanguages = Facet.define({ combine: (values) => values[0] ?? [] });
 const spellcheckClient = Facet.define({ combine: (values) => values[0] });
@@ -24,11 +25,15 @@ export function createSpellcheckClient() {
   let active;
   let queued;
   let serial = 0;
+  let suggestSerial = 0;
+  const suggestions = new Map();
   let failed = false;
 
   function destroy() {
     worker?.terminate();
     worker = active = queued = undefined;
+    for (const resolve of suggestions.values()) resolve(null);
+    suggestions.clear();
   }
 
   function fail() {
@@ -38,28 +43,48 @@ export function createSpellcheckClient() {
     for (const request of callbacks) if (request && !request.cancelled) request.fail();
   }
 
+  function ensureWorker() {
+    if (worker) return worker;
+    worker = new Worker(new URL('./check.worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      if ('suggestId' in data) {
+        const resolve = suggestions.get(data.suggestId);
+        suggestions.delete(data.suggestId);
+        resolve?.(data.suggestions);
+        return;
+      }
+      const current = active;
+      if (!current || data.id !== current.serial) return;
+      active = undefined;
+      if (!current.cancelled) current.receive({ ...data, id: current.payload.id });
+      start();
+    };
+    worker.onerror = worker.onmessageerror = fail;
+    return worker;
+  }
+
   function start() {
     if (active || !queued) return;
     active = queued;
     queued = undefined;
     try {
-      if (!worker) {
-        worker = new Worker(new URL('./check.worker.js', import.meta.url), { type: 'module' });
-        worker.onmessage = ({ data }) => {
-          const current = active;
-          if (!current || data.id !== current.serial) return;
-          active = undefined;
-          if (!current.cancelled) current.receive({ ...data, id: current.payload.id });
-          start();
-        };
-        worker.onerror = worker.onmessageerror = fail;
-      }
-      worker.postMessage({ ...active.payload, id: active.serial });
+      ensureWorker().postMessage({ ...active.payload, id: active.serial });
     } catch { fail(); }
   }
 
   return {
     requestsAvailable: () => !failed,
+    /** Resolves to up to three suggestions, or null if the dictionaries are unavailable. */
+    suggest(word, languages) {
+      if (failed) return Promise.resolve(null);
+      const suggestId = ++suggestSerial;
+      return new Promise((resolve) => {
+        suggestions.set(suggestId, resolve);
+        try {
+          ensureWorker().postMessage({ type: 'suggest', suggestId, word, languages });
+        } catch { fail(); }
+      });
+    },
     request(payload, receive, onError) {
       const request = { serial: ++serial, payload, receive, fail: onError, cancelled: false };
       queued = request;
@@ -151,5 +176,52 @@ const checker = ViewPlugin.fromClass(class {
 }, { decorations: (instance) => instance.decorations });
 
 export function spellcheckExtension(languages, client) {
-  return languages.length ? [activeLanguages.of(languages), spellcheckClient.of(client), checker, theme] : [];
+  return languages.length ? [activeLanguages.of(languages), spellcheckClient.of(client), checker, theme, menuHandlers] : [];
 }
+
+/** The flagged word range touching `pos`, if the checker marked one. */
+export function misspellingAt(view, pos) {
+  const plugin = view.plugin(checker);
+  let found = null;
+  plugin?.decorations.between(pos, pos, (from, to) => {
+    found = { from, to };
+    return false;
+  });
+  return found;
+}
+
+/** Opens the spelling menu for the flagged word at the cursor; false when there is none. */
+export function openSpellingMenuAtCursor(view) {
+  const plugin = view.plugin(checker);
+  if (!plugin || view.state.readOnly) return false;
+  const range = misspellingAt(view, view.state.selection.main.head);
+  if (!range) return false;
+  const coords = view.coordsAtPos(range.from);
+  if (!coords) return false;
+  const client = view.state.facet(spellcheckClient);
+  const languages = view.state.facet(activeLanguages);
+  openSpellingMenu(view, range, { left: coords.left, top: coords.bottom + 2 },
+    (word) => client.suggest(word, languages));
+  return true;
+}
+
+const menuHandlers = EditorView.domEventHandlers({
+  contextmenu(event, view) {
+    if (view.state.readOnly) return false;
+    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+    const range = pos === null ? null : misspellingAt(view, pos);
+    if (!range) return false;
+    event.preventDefault();
+    const client = view.state.facet(spellcheckClient);
+    const languages = view.state.facet(activeLanguages);
+    openSpellingMenu(view, range, { left: event.clientX, top: event.clientY },
+      (word) => client.suggest(word, languages));
+    return true;
+  },
+  keydown(event, view) {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return false;
+    if (!openSpellingMenuAtCursor(view)) return false;
+    event.preventDefault();
+    return true;
+  },
+});

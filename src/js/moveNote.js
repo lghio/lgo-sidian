@@ -21,6 +21,8 @@ export function moveErrorKey(error) {
     case 'MOVE_EXISTS': return 'moveExists';
     case 'MOVE_FOLDER': return 'moveFolderMissing';
     case 'MOVE_SAME_FOLDER': return 'moveSameFolder';
+    case 'MOVE_SAME_NAME': return 'renameSameName';
+    case 'MOVE_NAME': return 'renameInvalid';
     case 'MOVE_LIMIT': return 'moveLimit';
     case 'MOVE_PARTIAL': return 'movePartial';
     case 'CONFLICT':
@@ -29,8 +31,28 @@ export function moveErrorKey(error) {
   }
 }
 
+/** Validates a user-typed note name; returns `name.md` or an i18n error key. */
+export function normalizeRenameInput(value, currentName) {
+  let name = String(value ?? '').trim();
+  if (!name) return { error: 'renameInvalid' };
+  if (!/\.md$/i.test(name)) name += currentName.match(/\.md$/i)?.[0] ?? '.md';
+  const stem = name.slice(0, -3);
+  if (!stem.trim() || name.length > 255 || /^[. ]/.test(name)
+    || /[\u0000-\u001f\u007f/\\:*?"<>|]/.test(name) || /\.tmp\.md$/i.test(name)
+    || /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(stem)) {
+    return { error: 'renameInvalid' };
+  }
+  if (name === currentName) return { unchanged: true };
+  return { name };
+}
+
+/** Distinct notes, other than `path` itself, that link to `path`. */
+export function countLinkSources(backlinks, path) {
+  return new Set((backlinks || []).map((link) => link.source).filter((source) => source !== path)).size;
+}
+
 /** Call under the UI input lock, keeping it until the returned commit is applied. */
-export async function moveNoteSafely({ current, folder, isCurrent, isDirty, save, move }) {
+export async function moveNoteSafely({ current, folder, name, updateLinks, isCurrent, isDirty, save, move }) {
   if (!isCurrent()) return { message: 'moveConflict' };
   try {
     if (!await save() || isDirty()) return { message: 'moveSaveRequired' };
@@ -41,6 +63,8 @@ export async function moveNoteSafely({ current, folder, isCurrent, isDirty, save
   try {
     return { moved: await move({
       relativePath: current.relativePath, folder, expectedRevision: current.revision,
+      ...(name === undefined ? {} : { name }),
+      ...(updateLinks ? { updateLinks: true } : {}),
     }) };
   } catch (error) {
     return { message: moveErrorKey(error) };

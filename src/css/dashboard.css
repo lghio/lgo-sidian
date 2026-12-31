@@ -38,6 +38,7 @@
   color: var(--text);
   font: inherit;
 }
+.dashboard-field :is(input, select) { border-color: var(--control-border); }
 .dashboard-button { cursor: pointer; justify-self: start; }
 .dashboard-button:hover { background: var(--bg-alt); }
 .dashboard-button[aria-pressed="true"] {

@@ -91,3 +91,18 @@ export function checkVisibleParagraphs(paragraphs, dictionaries) {
     return { dominant, marks };
   });
 }
+
+export const SUGGESTION_LIMIT = 3;
+
+/** Up to three replacements, taken round-robin so each active language gets a chance. */
+export function suggestionsFor(word, dictionaries) {
+  const lists = dictionaries.map((dictionary) => dictionary.suggest(word));
+  const out = [];
+  for (let i = 0; out.length < SUGGESTION_LIMIT && lists.some((list) => i < list.length); i++) {
+    for (const list of lists) {
+      const candidate = list[i];
+      if (candidate && candidate !== word && !out.includes(candidate) && out.length < SUGGESTION_LIMIT) out.push(candidate);
+    }
+  }
+  return out;
+}

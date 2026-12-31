@@ -1,6 +1,7 @@
 import { EMPTY, read } from './drawioModel.js';
 import { imageBlob, project } from './drawioRender.js';
 import { mergeDrawioSnapshot, readSnapshot } from './drawioRoundTrip.js';
+import { isDarkTheme } from '../theme.js';
 
 export const empty = () => EMPTY;
 export async function validate(content) { await prepare(content); }
@@ -68,7 +69,7 @@ export function isEditorPort(event, source, id) {
     event.data?.type === 'lgo-drawio-port' && event.data.id === id && event.ports.length === 1;
 }
 
-export async function mount(host, { content, lang, onChange, onSave, signal }) {
+export async function mount(host, { content, lang, dark = isDarkTheme(), onChange, onSave, signal }) {
   const prepared = await prepare(content);
   signal?.throwIfAborted();
   const frame = host.ownerDocument.createElement('iframe');
@@ -77,7 +78,8 @@ export async function mount(host, { content, lang, onChange, onSave, signal }) {
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.referrerPolicy = 'no-referrer';
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
-  frame.src = `${ENTRY}?id=${id}&lang=${lang === 'fr' ? 'fr' : 'en'}`;
+  // Display-only dark mode (urlParams.dark); the diagram XML is not modified.
+  frame.src = `${ENTRY}?id=${id}&lang=${lang === 'fr' ? 'fr' : 'en'}&dark=${dark ? 1 : 0}`;
   const win = frame.ownerDocument.defaultView;
   let port, started = false, loaded = false, pending, sequence = 0, destroyed = false;
   let baseline;

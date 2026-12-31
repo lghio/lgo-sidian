@@ -1,6 +1,6 @@
 import { t } from './i18n.js';
 
-export function initBacklinks({ panel, status, list, getBacklinks, onOpen }) {
+export function initBacklinks({ panel, status, list, count, getBacklinks, onOpen }) {
   let generation = 0;
   let statusKey = '';
 
@@ -13,6 +13,7 @@ export function initBacklinks({ panel, status, list, getBacklinks, onOpen }) {
     const token = ++generation;
     panel.hidden = !target;
     list.replaceChildren();
+    if (count) count.textContent = '';
     if (!target) {
       setStatus('');
       return;
@@ -22,6 +23,7 @@ export function initBacklinks({ panel, status, list, getBacklinks, onOpen }) {
     try {
       const links = await getBacklinks(target, rootPath);
       if (!accepts()) return;
+      if (count) count.textContent = `(${links.length})`;
       setStatus(links.length ? '' : 'backlinksEmpty');
       const doc = list.ownerDocument;
       for (const { source, line, alias } of links) {

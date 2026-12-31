@@ -1,6 +1,4 @@
-.dashboard-launch { padding: 4px 8px; }
-.dashboard-launch button { width: 100%; overflow-wrap: anywhere; }
-.dashboard-launch button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#dashboardBtn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 #dashboard-panel { flex: 1; min-height: 0; overflow: auto; }
 .file-tabs {
   display: flex; flex: none; overflow-x: auto; min-width: 0; padding: 3px 4px 0; gap: 3px;
@@ -29,13 +27,44 @@
 .file-context-menu {
   position: fixed; z-index: 20; max-width: calc(100vw - 8px); padding: 4px;
   background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);
-  box-shadow: 0 4px 16px #0003;
+  box-shadow: 0 4px 16px var(--shadow);
 }
 .file-context-menu button { text-align: left; min-height: 36px; white-space: normal; }
 .spellcheck-settings { margin-top: 12px; border: 1px solid var(--border); }
+.attachment-settings #attachmentSubfolder { width: 100%; margin-top: 4px; }
+.attachment-settings #attachmentSubfolder:disabled { opacity: .6; }
+.attachment-settings .hint:empty { display: none; }
 #newNoteFolder { width: 100%; }
 @media (pointer: coarse) {
   .file-context-trigger { min-width: 36px; min-height: 36px; }
   .has-file-context > .tree-folder, .has-file-context > .note-item { min-height: 38px; }
   .has-file-context > .note-bookmark { right: 38px; }
 }
+
+/* Header path: folders reveal the tree, the file name renames in place. */
+.note-title { display: flex; align-items: center; min-width: 0; overflow: hidden; }
+.note-crumb {
+  min-width: 0; padding: 2px 4px; border: 0; border-radius: var(--radius); background: transparent;
+  color: var(--text-muted); font: inherit; font-weight: 400; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.note-crumb-name { color: var(--text); font-weight: 600; cursor: text; }
+.note-crumb:hover:not(:disabled), .note-crumb:focus-visible { background: var(--hover-bg); color: var(--text); }
+.note-crumb:disabled { cursor: default; }
+.note-crumb-separator { flex: none; color: var(--text-muted); padding: 0 1px; }
+.rename-input { min-width: 8em; width: 100%; font: inherit; padding: 4px 8px; margin-bottom: 2px; }
+.note-title .rename-input { width: auto; flex: 1; margin: 0; padding: 2px 6px; }
+
+/* Back/Forward arrows of the active tab, before the file path (Obsidian layout). */
+.note-bar-start { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.nav-history { display: inline-flex; flex: none; gap: 2px; }
+.nav-history-btn {
+  display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0;
+  border-radius: var(--radius); background: transparent; color: var(--text-muted); font-size: 16px; cursor: pointer;
+}
+.nav-history-btn:hover:not(:disabled), .nav-history-btn:focus-visible { background: var(--hover-bg); color: var(--text); }
+.nav-history-btn:disabled { opacity: 0.35; cursor: default; }
+
+/* Multi-entry menus (file actions, spelling suggestions). */
+.file-context-menu:not([hidden]) { display: grid; gap: 2px; min-width: 180px; }
+.file-context-menu button[aria-disabled="true"] { color: var(--text-muted); cursor: default; }

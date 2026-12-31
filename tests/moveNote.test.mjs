@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterFolders, initMovePicker, isMoveShortcut, moveNoteSafely } from '../src/js/moveNote.js';
+import { countLinkSources, filterFolders, initMovePicker, isMoveShortcut, moveErrorKey, moveNoteSafely, normalizeRenameInput } from '../src/js/moveNote.js';
 import { MESSAGES } from '../src/js/messages.js';
 
 test('destination filters handle physical paths, accents, translated root and current folder', () => {
@@ -36,6 +36,22 @@ test('waits for the pre-save and passes its new revision, not the opened revisio
   resolve(true);
   assert.deepEqual(await activity, { moved: { note: { relativePath: 'A.md' } } });
   assert.deepEqual(sent, { relativePath: 'Notes/A.md', folder: '', expectedRevision: 'saved' });
+});
+
+test('link update: counts distinct other sources and only sends updateLinks when chosen', async () => {
+  const links = [{ source: 'B.md' }, { source: 'B.md' }, { source: 'A.md' }, { source: 'C/D.md' }];
+  assert.equal(countLinkSources(links, 'A.md'), 2);
+  assert.equal(countLinkSources(null, 'A.md'), 0);
+  const sent = [];
+  for (const updateLinks of [true, false]) {
+    await moveNoteSafely({
+      current: { relativePath: 'A.md', revision: 'r' }, folder: '', name: 'B.md', updateLinks,
+      isCurrent: () => true, isDirty: () => false, save: async () => true,
+      move: (request) => { sent.push(request); return {}; },
+    });
+  }
+  assert.equal(sent[0].updateLinks, true);
+  assert.equal('updateLinks' in sent[1], false);
 });
 
 test('does not send a move after save failure, a late dirty edit, or a stale navigation', async () => {
@@ -117,4 +133,23 @@ test('modal keyboard navigation, cancellation while loading, and focus restorati
   assert.equal(unlocked, 2);
   assert.equal(doc.activeElement, trigger);
   assert.equal(input.attrs.get('aria-expanded'), 'false');
+});
+
+test('rename input keeps .md implicit and rejects names the core would refuse', async () => {
+  assert.deepEqual(normalizeRenameInput('  Nouveau  ', 'A.md'), { name: 'Nouveau.md' });
+  assert.deepEqual(normalizeRenameInput('B.md', 'A.md'), { name: 'B.md' });
+  assert.deepEqual(normalizeRenameInput('A', 'A.md'), { unchanged: true });
+  assert.deepEqual(normalizeRenameInput('a', 'A.md'), { name: 'a.md' });
+  for (const bad of ['', '  ', 'x/y', 'x\\y', '.cache', 'CON', 'com1.md', 'a:b', 'x.tmp', 'a'.repeat(253)]) {
+    assert.deepEqual(normalizeRenameInput(bad, 'A.md'), { error: 'renameInvalid' }, bad);
+  }
+  assert.equal(moveErrorKey(new Error('MOVE_NAME: bad')), 'renameInvalid');
+  assert.equal(moveErrorKey('MOVE_SAME_NAME: same'), 'renameSameName');
+  let sent;
+  await moveNoteSafely({
+    current: { relativePath: 'Notes/A.md', revision: 'r1' }, folder: 'Notes', name: 'B.md',
+    isCurrent: () => true, isDirty: () => false, save: async () => true,
+    move: (request) => { sent = request; return {}; },
+  });
+  assert.deepEqual(sent, { relativePath: 'Notes/A.md', folder: 'Notes', expectedRevision: 'r1', name: 'B.md' });
 });

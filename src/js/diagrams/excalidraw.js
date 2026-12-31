@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import '@excalidraw/excalidraw/index.css';
 import { readScene, mergeScene, safeAppState, localRaster, elementRevision } from './excalidrawModel.js';
 import { t } from '../i18n.js';
+import { isDarkTheme, THEME_CHANGE_EVENT } from '../theme.js';
 
 function sdk() {
   window.EXCALIDRAW_ASSET_PATH = new URL('/excalidraw-assets/', window.location.href).href;
@@ -112,7 +113,7 @@ class EditorBoundary extends React.Component {
   render() { return this.state.failed ? el('p', { role: 'alert' }, t('diagramUnavailable')) : this.props.children; }
 }
 
-export async function mount(host, { content, lang = 'fr', onChange, signal }) {
+export async function mount(host, { content, lang = 'fr', dark = isDarkTheme(), onChange, signal }) {
   const scene = readScene(content);
   const { Excalidraw, MainMenu, serializeAsJSON } = await sdk();
   signal?.throwIfAborted();
@@ -152,9 +153,11 @@ export async function mount(host, { content, lang = 'fr', onChange, signal }) {
   };
   signal?.addEventListener('abort', cancel, { once: true });
 
-  root.render(el(EditorBoundary, { onFailure: () => fail(new Error('invalid')) },
+  // The UI theme is a display prop only: safeAppState never persists it.
+  const render = (isDark) => root.render(el(EditorBoundary, { onFailure: () => fail(new Error('invalid')) },
     el(Excalidraw, {
       langCode: lang === 'en' ? 'en' : 'fr-FR',
+      theme: isDark ? 'dark' : 'light',
       initialData: { elements: scene.elements, appState: scene.appState, files: scene.files, scrollToContent: true },
       detectScroll: true,
       handleKeyboardGlobally: false,
@@ -178,6 +181,8 @@ export async function mount(host, { content, lang = 'fr', onChange, signal }) {
         ready();
       },
     }, el(MainMenu, null, el(MainMenu.DefaultItems.ClearCanvas)))));
+  render(dark);
+  host.ownerDocument.addEventListener(THEME_CHANGE_EVENT, (e) => render(Boolean(e.detail?.dark)), { signal: abort.signal });
   try { await initialized; signal?.throwIfAborted(); }
   catch (error) { destroy(); throw error; }
   finally { clearTimeout(timer); }

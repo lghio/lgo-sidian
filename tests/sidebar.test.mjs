@@ -140,7 +140,7 @@ test('Markdown note count uses the loaded catalogue only in the tree and follows
       assert.deepEqual(element, { hidden: false, textContent: en });
     }
 
-    for (const view of ['recent', 'bookmarks', 'tags']) {
+    for (const view of ['recent', 'bookmarks', 'tags', 'outline']) {
       state.view = view;
       renderMarkdownNoteCount(element, state);
       assert.equal(element.hidden, true, view);

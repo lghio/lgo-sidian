@@ -35,6 +35,7 @@ export function isInExcludedMarkdown(state, pos, tree = syntaxTree(state)) {
 
 const ERROR_LABELS = new Map([
   ['missing', 'embedMissing'],
+  ['missing-file', 'embedFileMissing'],
   ['cycle', 'embedCycle'],
   ['depth', 'embedDepth'],
   ['invalid', 'embedInvalid'],
@@ -43,7 +44,9 @@ const ERROR_LABELS = new Map([
 export function translateEmbedErrors(root, translate = t) {
   for (const el of root.querySelectorAll('[data-embed-error]')) {
     const key = ERROR_LABELS.get(el.dataset.embedError);
-    if (key) el.textContent = translate(key);
+    if (!key) continue;
+    const target = el.dataset.embedTarget;
+    el.textContent = target ? `${translate(key)} ${target}` : translate(key);
   }
 }
 

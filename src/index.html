@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>LGO Sidian</title>
+    <script src="/theme-boot.js"></script>
     <link rel="stylesheet" href="/css/style.css" />
   </head>
   <body data-mode="split">
@@ -17,6 +18,7 @@
         </div>
         <div class="toolbar">
           <button id="openVaultBtn" class="btn" type="button" data-i18n="openVault">Ouvrir un dossier</button>
+          <button id="dashboardBtn" class="btn" type="button" aria-pressed="false" aria-controls="dashboard-panel" data-i18n="dashboardNavigator" disabled>Dashboard Navigator</button>
           <button id="searchBtn" class="btn" type="button" data-i18n="search" data-i18n-title="searchShortcut">Rechercher</button>
           <button id="diagramsBtn" class="btn" type="button" data-i18n="diagrams" disabled>Diagrammes</button>
           <button id="checkUpdatesBtn" class="btn" type="button" data-i18n="checkUpdates" hidden>Rechercher des mises à jour</button>
@@ -59,16 +61,14 @@
               <button id="viewTagsBtn" class="view-tool" type="button" data-i18n-title="viewTagsTooltip" data-i18n-aria-label="viewTagsTooltip" title="Tags" aria-label="Tags" aria-pressed="false">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>
               </button>
+              <button id="viewOutlineBtn" class="view-tool" type="button" data-i18n-title="viewOutlineTooltip" data-i18n-aria-label="viewOutlineTooltip" title="Plan de la note" aria-label="Plan de la note" aria-pressed="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18"/><path d="M7 10h14"/><path d="M11 15h10"/><path d="M11 20h10"/></svg>
+              </button>
             </div>
-          </div>
-          <div class="dashboard-launch">
-            <button id="dashboardBtn" type="button" class="btn" aria-pressed="false" aria-controls="dashboard-panel" data-i18n="dashboardNavigator">Dashboard Navigator</button>
           </div>
           <p id="markdownNoteCount" class="markdown-note-count" hidden></p>
           <ul id="noteList" class="note-list"></ul>
           <div class="sidebar-foot">
-            <button id="moveNoteBtn" class="btn" type="button" disabled aria-keyshortcuts="Control+Shift+M"
-              data-i18n-title="moveShortcut" title="Ctrl+Maj+M" data-i18n="moveTitle">Déplacer la note</button>
             <button id="deleteNoteBtn" class="btn btn-danger" type="button" data-i18n="deleteNote">Supprimer (Corbeille)</button>
           </div>
         </aside>
@@ -98,11 +98,17 @@
           </section>
 
           <div id="fileTabs" class="file-tabs" role="tablist" aria-label="Onglets de fichiers" data-i18n-aria-label="fileTabs" hidden></div>
-          <section id="dashboard-panel" hidden></section>
+          <section id="dashboard-panel" role="tabpanel" hidden></section>
           <section id="editorView" class="editor-view" role="tabpanel" hidden>
             <div class="note-bar">
-              <span id="noteTitle" class="note-title"></span>
-              <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
+              <div class="note-bar-start">
+                <span class="nav-history" role="group" aria-label="Historique de l’onglet" data-i18n-aria-label="tabHistory"><button class="nav-history-btn" type="button" data-nav="back" aria-label="Précédent" title="Précédent (Ctrl+Alt+←)" data-i18n-aria-label="navBack" data-i18n-title="navBackTitle" disabled>←</button><button class="nav-history-btn" type="button" data-nav="forward" aria-label="Suivant" title="Suivant (Ctrl+Alt+→)" data-i18n-aria-label="navForward" data-i18n-title="navForwardTitle" disabled>→</button></span>
+                <span id="noteTitle" class="note-title"></span>
+              </div>
+              <div class="note-bar-end">
+                <span id="wordCount" class="word-count" hidden></span>
+                <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
+              </div>
             </div>
             <div class="format-bar" role="toolbar" aria-label="Formatage Markdown">
               <button type="button" data-format="h1" title="Titre 1">H1</button>
@@ -121,6 +127,7 @@
               <button type="button" data-format="task" title="Liste de tâches">☑ Tâche</button>
               <span class="format-sep" aria-hidden="true"></span>
               <button type="button" data-format="wikilink" title="Lien interne ([[)">[[ Lien ]]</button>
+              <button id="spellingBtn" type="button" aria-haspopup="menu" data-i18n="spellingMenu">Orthographe</button>
               <button id="simpleTableBtn" type="button" data-format="table" data-i18n="tableInsert" hidden>Insérer un tableau</button>
               <button id="tableToolsBtn" type="button" data-i18n="tableTools" aria-haspopup="dialog">Tableaux</button>
               <button id="newExcalidrawBtn" type="button" data-create-diagram="excalidraw" data-i18n="newExcalidraw" disabled>Nouveau dessin Excalidraw</button>
@@ -135,6 +142,7 @@
                     <button data-drawio-reveal type="button" class="btn" data-i18n="drawioShowEditor" hidden>Revenir au canevas</button>
                     <button data-drawio-save type="button" class="btn btn-primary" data-i18n="diagramSave">Enregistrer</button>
                     <button data-drawio-copy type="button" class="btn" data-i18n="drawioSaveCopy">Copie .drawio</button>
+                    <button data-drawio-fullscreen type="button" class="btn" aria-pressed="false" data-i18n="diagramFullscreen">Plein écran</button>
                     <button data-drawio-close type="button" class="btn" data-i18n="diagramClose">Fermer</button>
                     <button data-drawio-discard type="button" class="btn btn-danger" data-i18n="diagramDiscard" hidden>Fermer sans enregistrer</button>
                   </div>
@@ -143,18 +151,34 @@
                 </section>
               </div>
               <div id="previewPane" class="pane pane-preview" tabindex="-1">
+                <section id="previewProperties" hidden></section>
                 <article id="preview" class="markdown-body"></article>
               </div>
             </div>
-            <details id="backlinksPanel" class="backlinks-panel" hidden open>
-              <summary data-i18n="backlinksTitle">Liens entrants</summary>
-              <p id="backlinksStatus" class="hint" role="status"></p>
-              <ul id="backlinksList"></ul>
-            </details>
+            <section id="backlinksPanel" class="backlinks-panel links-panel" hidden>
+              <details class="links-section" open>
+                <summary><span data-i18n="backlinksTitle">Liens entrants</span> <span id="backlinksCount" class="links-count"></span></summary>
+                <p id="backlinksStatus" class="hint" role="status"></p>
+                <ul id="backlinksList"></ul>
+              </details>
+              <details id="outgoingSection" class="links-section" open>
+                <summary><span data-i18n="outgoingTitle">Liens sortants</span> <span id="outgoingCount" class="links-count"></span></summary>
+                <p id="outgoingStatus" class="hint" role="status"></p>
+                <ul id="outgoingList"></ul>
+              </details>
+              <details id="mentionsSection" class="links-section">
+                <summary><span data-i18n="mentionsTitle">Mentions non liées</span> <span id="mentionsCount" class="links-count"></span></summary>
+                <p id="mentionsStatus" class="hint" role="status"></p>
+                <ul id="mentionsList" class="mentions-list"></ul>
+              </details>
+            </section>
           </section>
           <section id="attachmentView" class="attachment-view" role="tabpanel" aria-labelledby="attachmentTitle" hidden>
             <div class="note-bar">
-              <h2 id="attachmentTitle" class="note-title" tabindex="-1"></h2>
+              <div class="note-bar-start">
+                <span class="nav-history" role="group" aria-label="Historique de l’onglet" data-i18n-aria-label="tabHistory"><button class="nav-history-btn" type="button" data-nav="back" aria-label="Précédent" title="Précédent (Ctrl+Alt+←)" data-i18n-aria-label="navBack" data-i18n-title="navBackTitle" disabled>←</button><button class="nav-history-btn" type="button" data-nav="forward" aria-label="Suivant" title="Suivant (Ctrl+Alt+→)" data-i18n-aria-label="navForward" data-i18n-title="navForwardTitle" disabled>→</button></span>
+                <h2 id="attachmentTitle" class="note-title" tabindex="-1"></h2>
+              </div>
               <button id="attachmentCloseBtn" class="btn btn-icon" type="button" aria-label="Fermer l’aperçu" data-i18n-aria-label="attachmentClose">×</button>
             </div>
             <div id="attachmentPages" class="attachment-pages" hidden>
@@ -293,6 +317,18 @@
       </form>
     </dialog>
 
+    <dialog id="linkUpdateDialog" class="dialog" aria-labelledby="linkUpdateTitle" aria-describedby="linkUpdateText">
+      <form method="dialog">
+        <h2 id="linkUpdateTitle" data-i18n="linkUpdateTitle">Mettre à jour les liens ?</h2>
+        <p id="linkUpdateText"></p>
+        <div class="dialog-actions">
+          <button class="btn" value="cancel" data-i18n="cancel">Annuler</button>
+          <button class="btn" value="skip" data-i18n="linkUpdateSkip">Ne pas mettre à jour</button>
+          <button class="btn btn-primary" value="update" data-i18n="linkUpdateConfirm">Mettre à jour</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="deleteDialog" class="dialog">
       <form method="dialog" id="deleteForm">
         <h2 data-i18n="deleteNoteTitle">Supprimer la note ?</h2>
@@ -375,6 +411,21 @@
         <button id="settingsTabAbout" class="settings-tab" type="button" role="tab" data-settings-tab="about" aria-controls="settingsPanelAbout" data-i18n="settingsAbout">À propos</button>
       </div>
       <section id="settingsPanelGeneral" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabGeneral" data-settings-panel="general">
+        <div class="settings-theme">
+          <label for="themeSelect" data-i18n="theme">Thème</label>
+          <select id="themeSelect" aria-describedby="themeHint">
+            <option value="system" data-i18n="themeSystem">Système</option>
+            <option value="light" data-i18n="themeLight">Clair</option>
+            <option value="dark" data-i18n="themeDark">Sombre</option>
+            <option value="github-light" data-i18n="themeGithubLight">GitHub clair</option>
+            <option value="github-dark" data-i18n="themeGithubDark">GitHub sombre</option>
+            <option value="nord" data-i18n="themeNord">Nord</option>
+            <option value="solarized-light" data-i18n="themeSolarizedLight">Solarized clair</option>
+            <option value="solarized-dark" data-i18n="themeSolarizedDark">Solarized sombre</option>
+          </select>
+          <p id="themeHint" class="hint" data-i18n="themeHint">Mémorisé sur cet appareil uniquement, jamais dans le vault.</p>
+          <p id="themeStatus" class="hint" role="status"></p>
+        </div>
         <label class="settings-check">
           <input id="showSidecarToggle" type="checkbox" aria-describedby="showSidecarHint" />
           <span data-i18n="showSidecarFiles">Afficher les fichiers sidecar</span>
@@ -386,6 +437,15 @@
           <label class="settings-check"><input type="checkbox" data-spellcheck-language="fr" /><span data-i18n="spellcheckFrench">Français</span></label>
           <label class="settings-check"><input type="checkbox" data-spellcheck-language="en" /><span data-i18n="spellcheckEnglish">Anglais</span></label>
           <p id="spellcheckStatus" class="hint" role="status"></p>
+        </fieldset>
+        <fieldset class="spellcheck-settings attachment-settings" aria-describedby="attachmentFolderHint">
+          <legend data-i18n="attachmentFolderTitle">Dossier des pièces jointes</legend>
+          <p id="attachmentFolderHint" class="hint" data-i18n="attachmentFolderHint">Où enregistrer les images collées ou déposées dans une note. Mémorisé sur cet appareil.</p>
+          <label class="settings-check"><input type="radio" name="attachmentFolderMode" value="note" /><span data-i18n="attachmentFolderNote">Dossier de la note</span></label>
+          <label class="settings-check"><input type="radio" name="attachmentFolderMode" value="root" /><span data-i18n="attachmentFolderRoot">Racine du vault</span></label>
+          <label class="settings-check"><input type="radio" name="attachmentFolderMode" value="folder" /><span data-i18n="attachmentFolderFixed">Sous-dossier fixe (créé si besoin)</span></label>
+          <input id="attachmentSubfolder" type="text" autocomplete="off" spellcheck="false" data-i18n-aria-label="attachmentFolderFixedName" aria-label="Nom du sous-dossier" data-i18n-placeholder="attachmentFolderPlaceholder" placeholder="attachments" />
+          <p id="attachmentFolderStatus" class="hint" role="status"></p>
         </fieldset>
       </section>
       <section id="settingsPanelModules" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabModules" data-settings-panel="modules" hidden>

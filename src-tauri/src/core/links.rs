@@ -49,6 +49,8 @@ impl Link<'_> {
 pub(crate) struct MarkdownLink {
     pub url: String,
     pub line: usize,
+    /// `![alt](url)`: only collected for outgoing links, never a backlink.
+    pub image: bool,
 }
 
 /// Use the Markdown parser for code/HTML boundaries (including nested fences and
@@ -57,82 +59,36 @@ pub(crate) fn extract_links(body: &str) -> Vec<Link<'_>> {
     scan_links(body, false).0
 }
 
-/// Wiki links plus CommonMark link nodes, from a single parse of the body.
-fn scan_links(body: &str, markdown: bool) -> (Vec<Link<'_>>, Vec<MarkdownLink>) {
+fn wiki_candidates(body: &str) -> Vec<regex::Captures<'_>> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re =
         RE.get_or_init(|| Regex::new(r"(!?)\[\[([^\[\]|\r\n]+)(?:\|([^\[\]\r\n]*))?\]\]").unwrap());
-    let candidates: Vec<_> = re.captures_iter(body).collect();
+    re.captures_iter(body).collect()
+}
+
+/// Byte ranges of `body` that are not prose: code, raw HTML, Markdown links and
+/// images, autolinks and every `[[…]]` candidate (sorted, possibly overlapping).
+pub(crate) fn non_prose_ranges(body: &str) -> Vec<(usize, usize)> {
+    let candidates = wiki_candidates(body);
+    let (_, mut excluded) = boundaries(body, &candidates, false);
+    excluded.extend(candidates.iter().map(|caps| {
+        let raw = caps.get(0).unwrap();
+        (raw.start(), raw.end())
+    }));
+    excluded.sort_unstable();
+    excluded
+}
+
+/// Wiki links plus CommonMark link nodes, from a single parse of the body.
+pub(crate) fn scan_links(body: &str, markdown: bool) -> (Vec<Link<'_>>, Vec<MarkdownLink>) {
+    let candidates = wiki_candidates(body);
     // Every CommonMark link (inline or reference usage) needs a `[`.
     if candidates.is_empty() && !(markdown && body.contains('[')) {
         return (Vec::new(), Vec::new());
     }
-    let mut markdown_links = Vec::new();
-
-    // The contents of a wiki link are literal, not inline HTML/Markdown. Mask
-    // them in the boundary pass, preserving byte offsets and backtick runs.
-    let mut masked = body.as_bytes().to_vec();
-    for caps in &candidates {
-        let raw = caps.get(0).unwrap();
-        for byte in &mut masked[raw.range()] {
-            if *byte != b'`' {
-                *byte = b'x';
-            }
-        }
-    }
+    let (markdown_links, excluded) = boundaries(body, &candidates, markdown);
     let mut starts = vec![0];
     starts.extend(body.match_indices('\n').map(|(offset, _)| offset + 1));
-    let arena = Arena::new();
-    let doc = parse_document(
-        &arena,
-        std::str::from_utf8(&masked).unwrap(),
-        &markdown_options(),
-    );
-    let mut excluded = Vec::new();
-    for node in doc.descendants() {
-        let data = node.data.borrow();
-        if markdown {
-            if let NodeValue::Link(link) = &data.value {
-                markdown_links.push(MarkdownLink {
-                    url: link.url.clone(),
-                    line: data.sourcepos.start.line,
-                });
-            }
-        }
-        let block = matches!(
-            data.value,
-            NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_)
-        );
-        if block
-            || matches!(
-                data.value,
-                NodeValue::Code(_)
-                    | NodeValue::HtmlInline(_)
-                    | NodeValue::Link(_)
-                    | NodeValue::Image(_)
-            )
-        {
-            let pos = data.sourcepos;
-            if let (Some(&first), Some(&last)) = (
-                starts.get(pos.start.line.saturating_sub(1)),
-                starts.get(pos.end.line.saturating_sub(1)),
-            ) {
-                if block {
-                    excluded.push((
-                        first,
-                        starts.get(pos.end.line).copied().unwrap_or(body.len()),
-                    ));
-                } else if pos.start.column != 0 {
-                    let start = first + pos.start.column - 1;
-                    let end = last + pos.end.column;
-                    if start < end {
-                        excluded.push((start, end));
-                    }
-                }
-            }
-        }
-    }
-    excluded.sort_unstable();
     let mut excluded = excluded.into_iter().peekable();
     let links = candidates
         .into_iter()
@@ -174,6 +130,83 @@ fn scan_links(body: &str, markdown: bool) -> (Vec<Link<'_>>, Vec<MarkdownLink>) 
     (links, markdown_links)
 }
 
+/// One Markdown parse with wiki candidates masked: CommonMark links (when
+/// `markdown`) and the sorted code/HTML/link byte ranges of `body`.
+fn boundaries(
+    body: &str,
+    candidates: &[regex::Captures<'_>],
+    markdown: bool,
+) -> (Vec<MarkdownLink>, Vec<(usize, usize)>) {
+    let mut markdown_links = Vec::new();
+
+    // The contents of a wiki link are literal, not inline HTML/Markdown. Mask
+    // them in the boundary pass, preserving byte offsets and backtick runs.
+    let mut masked = body.as_bytes().to_vec();
+    for caps in candidates {
+        let raw = caps.get(0).unwrap();
+        for byte in &mut masked[raw.range()] {
+            if *byte != b'`' {
+                *byte = b'x';
+            }
+        }
+    }
+    let mut starts = vec![0];
+    starts.extend(body.match_indices('\n').map(|(offset, _)| offset + 1));
+    let arena = Arena::new();
+    let doc = parse_document(
+        &arena,
+        std::str::from_utf8(&masked).unwrap(),
+        &markdown_options(),
+    );
+    let mut excluded = Vec::new();
+    for node in doc.descendants() {
+        let data = node.data.borrow();
+        if markdown {
+            if let NodeValue::Link(link) | NodeValue::Image(link) = &data.value {
+                markdown_links.push(MarkdownLink {
+                    url: link.url.clone(),
+                    line: data.sourcepos.start.line,
+                    image: matches!(data.value, NodeValue::Image(_)),
+                });
+            }
+        }
+        let block = matches!(
+            data.value,
+            NodeValue::CodeBlock(_) | NodeValue::HtmlBlock(_)
+        );
+        if block
+            || matches!(
+                data.value,
+                NodeValue::Code(_)
+                    | NodeValue::HtmlInline(_)
+                    | NodeValue::Link(_)
+                    | NodeValue::Image(_)
+            )
+        {
+            let pos = data.sourcepos;
+            if let (Some(&first), Some(&last)) = (
+                starts.get(pos.start.line.saturating_sub(1)),
+                starts.get(pos.end.line.saturating_sub(1)),
+            ) {
+                if block {
+                    excluded.push((
+                        first,
+                        starts.get(pos.end.line).copied().unwrap_or(body.len()),
+                    ));
+                } else if pos.start.column != 0 {
+                    let start = first + pos.start.column - 1;
+                    let end = last + pos.end.column;
+                    if start < end {
+                        excluded.push((start, end));
+                    }
+                }
+            }
+        }
+    }
+    excluded.sort_unstable();
+    (markdown_links, excluded)
+}
+
 pub(crate) fn normalize_newlines(input: &str) -> Cow<'_, str> {
     if input.contains('\r') {
         input.replace("\r\n", "\n").replace('\r', "\n").into()
@@ -189,7 +222,7 @@ pub(crate) struct NoteCatalog {
     names: HashMap<String, usize>,
 }
 
-fn markdown_path(target: &str) -> Result<String, &'static str> {
+pub(crate) fn markdown_path(target: &str) -> Result<String, &'static str> {
     if target.to_ascii_lowercase().ends_with(".md") {
         normalize_public_note(target)
     } else {
@@ -235,6 +268,10 @@ impl NoteCatalog {
             .map(|&i| self.paths[i].as_str())
     }
 
+    pub(crate) fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
     /// Explicit paths are vault-relative, except `./` which is source-relative.
     /// Bare names prefer a sibling, then the root, then the first sorted basename.
     /// Fragments resolve to their note (including the current note for `[[#…]]`).
@@ -244,8 +281,22 @@ impl NoteCatalog {
             return Ok(self.path(source));
         }
         let normalized = name.replace('\\', "/");
-        let source_dir = source.rsplit_once('/').map_or("", |(dir, _)| dir);
         let path = markdown_path(&normalized)?;
+        Ok(self.lookup(source, &normalized, &path))
+    }
+
+    /// Same rules as [`Self::resolve`] for a non-note file (attachment) name.
+    pub(crate) fn resolve_file(&self, source: &str, name: &str) -> Option<&str> {
+        let normalized = name.replace('\\', "/");
+        let path = normalized.strip_prefix("./").unwrap_or(&normalized);
+        if path.is_empty() {
+            return None;
+        }
+        self.lookup(source, &normalized, path)
+    }
+
+    fn lookup(&self, source: &str, normalized: &str, path: &str) -> Option<&str> {
+        let source_dir = source.rsplit_once('/').map_or("", |(dir, _)| dir);
         let sibling = |path: &str| {
             if source_dir.is_empty() {
                 self.path(path)
@@ -254,16 +305,16 @@ impl NoteCatalog {
             }
         };
         if normalized.starts_with("./") {
-            return Ok(sibling(&path));
+            return sibling(path);
         }
         if path.contains('/') {
-            return Ok(self.path(&path));
+            return self.path(path);
         }
-        Ok(sibling(&path).or_else(|| self.path(&path)).or_else(|| {
+        sibling(path).or_else(|| self.path(path)).or_else(|| {
             self.names
                 .get(&path.to_lowercase())
                 .map(|&i| self.paths[i].as_str())
-        }))
+        })
     }
 
     /// A Markdown link destination is a percent-encoded path relative to the
@@ -271,33 +322,11 @@ impl NoteCatalog {
     /// Schemes (`http:`, `file:`, `C:`…), absolute paths, anchors only,
     /// non-`.md` attachments and paths escaping the vault resolve to `None`.
     pub fn resolve_markdown(&self, source: &str, url: &str) -> Option<&str> {
-        static SCHEME: OnceLock<Regex> = OnceLock::new();
-        let scheme = SCHEME.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.\-]*:").unwrap());
-        // Split the fragment before decoding so `%23` stays part of the name.
-        let raw = url.split_once('#').map_or(url, |(path, _)| path);
-        if raw.is_empty() || scheme.is_match(raw) {
+        let path = markdown_relative(source, url)?;
+        if !is_public_note_name(&path) {
             return None;
         }
-        let decoded = percent_encoding::percent_decode_str(raw)
-            .decode_utf8()
-            .ok()?
-            .replace('\\', "/");
-        if decoded.starts_with('/') || !is_public_note_name(&decoded) {
-            return None;
-        }
-        let mut parts: Vec<&str> = source.split('/').collect();
-        parts.pop();
-        for part in decoded.split('/') {
-            match part {
-                "." => {}
-                ".." => {
-                    parts.pop()?;
-                }
-                _ => parts.push(part),
-            }
-        }
-        let path = normalize_public_note(&parts.join("/")).ok()?;
-        self.path(&path)
+        self.path(&normalize_public_note(&path).ok()?)
     }
 
     /// One edge per resolved occurrence, including repeated links and self-links.
@@ -319,6 +348,9 @@ impl NoteCatalog {
                 })
             })
             .chain(markdown.into_iter().filter_map(move |link| {
+                if link.image {
+                    return None;
+                }
                 Some(ResolvedNoteLink {
                     target: self.resolve_markdown(source, &link.url)?,
                     line: link.line,
@@ -332,6 +364,38 @@ pub(crate) struct ResolvedNoteLink<'catalog, 'body> {
     pub target: &'catalog str,
     line: usize,
     alias: Option<&'body str>,
+}
+
+/// Vault path of a source-relative, percent-encoded Markdown destination,
+/// without checking that it exists. External URLs, schemes, absolute paths,
+/// anchors only, `.`/`..` leaves and paths escaping the vault give `None`.
+pub(crate) fn markdown_relative(source: &str, url: &str) -> Option<String> {
+    static SCHEME: OnceLock<Regex> = OnceLock::new();
+    let scheme = SCHEME.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.\-]*:").unwrap());
+    // Split the fragment before decoding so `%23` stays part of the name.
+    let raw = url.split_once('#').map_or(url, |(path, _)| path);
+    if raw.is_empty() || scheme.is_match(raw) {
+        return None;
+    }
+    let decoded = percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .ok()?
+        .replace('\\', "/");
+    if decoded.starts_with('/') || matches!(decoded.rsplit('/').next(), Some("" | "." | "..")) {
+        return None;
+    }
+    let mut parts: Vec<&str> = source.split('/').collect();
+    parts.pop();
+    for part in decoded.split('/') {
+        match part {
+            "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
 }
 
 pub(crate) fn split_fragment(target: &str) -> (&str, Option<&str>) {
@@ -377,6 +441,213 @@ pub fn backlinks(root: &Path, target: &str) -> Result<Vec<Backlink>, &'static st
         results[start..].sort_by_key(|backlink| backlink.line);
     }
     Ok(results)
+}
+
+/// Path segments of a rewritten Markdown link destination.
+const URL_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'(')
+    .add(b')')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'[')
+    .add(b']')
+    .add(b'`');
+
+/// Percent-encoded path from the folder of `source` to `target`.
+fn relative_url(source: &str, target: &str) -> String {
+    let from: Vec<&str> = source.split('/').collect();
+    let from = &from[..from.len() - 1];
+    let to: Vec<&str> = target.split('/').collect();
+    let common = from
+        .iter()
+        .zip(&to[..to.len() - 1])
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut parts = vec!["..".to_owned(); from.len() - common];
+    parts.extend(
+        to[common..]
+            .iter()
+            .map(|part| percent_encoding::utf8_percent_encode(part, URL_SEGMENT).to_string()),
+    );
+    parts.join("/")
+}
+
+/// The shortest wiki target in the original style (bare name, `./` or vault
+/// path; with or without `.md`) that resolves to `new` from `source`.
+pub(crate) fn wiki_target(after: &NoteCatalog, source: &str, original: &str, new: &str) -> Option<String> {
+    target_candidates(source, original, new, original.to_ascii_lowercase().ends_with(".md"))
+        .into_iter()
+        .find(|candidate| after.resolve(source, candidate).ok().flatten() == Some(new))
+}
+
+/// Same as [`wiki_target`] for an attachment (the extension is always kept).
+fn file_target(after: &NoteCatalog, source: &str, original: &str, new: &str) -> Option<String> {
+    target_candidates(source, original, new, true)
+        .into_iter()
+        .find(|candidate| after.resolve_file(source, candidate) == Some(new))
+}
+
+fn target_candidates(source: &str, original: &str, new: &str, keep_md: bool) -> Vec<String> {
+    let original = original.replace('\\', "/");
+    let style = |path: &str| {
+        if keep_md {
+            path.to_owned()
+        } else {
+            path.strip_suffix(".md").unwrap_or(path).to_owned()
+        }
+    };
+    let mut candidates = Vec::new();
+    if original.starts_with("./") {
+        let dir = source.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let relative = if dir.is_empty() {
+            Some(new)
+        } else {
+            new.strip_prefix(dir).and_then(|rest| rest.strip_prefix('/'))
+        };
+        if let Some(relative) = relative {
+            candidates.push(format!("./{}", style(relative)));
+        }
+    } else if !original.contains('/') {
+        candidates.push(style(new.rsplit('/').next().unwrap_or(new)));
+    }
+    candidates.push(style(new));
+    candidates
+}
+
+/// Rewrites the links of a note (`source_old` before the move, `source_new`
+/// after) that pointed to `old` so they point to `new`, like Obsidian: wiki
+/// links and embeds keep their `#fragment`, alias and naming style; relative
+/// Markdown links get a new source-relative destination. Code, frontmatter,
+/// escaped links and same-note `[[#heading]]` links are left untouched.
+/// Returns `None` when nothing changes.
+pub(crate) fn rewrite_links(
+    before: &NoteCatalog,
+    after: &NoteCatalog,
+    (source_old, source_new): (&str, &str),
+    (old, new): (&str, &str),
+    content: &str,
+) -> Option<String> {
+    rewrite_targets(before, after, (source_old, source_new), (old, new), content, false)
+}
+
+/// [`rewrite_links`] for an attachment renamed from `old` to `new`: wiki links,
+/// embeds (`![[image.png]]`) and Markdown links or images pointing to that file.
+/// `before`/`after` list attachment paths; `source` is the unchanged note.
+pub(crate) fn rewrite_file_links(
+    before: &NoteCatalog,
+    after: &NoteCatalog,
+    source: &str,
+    (old, new): (&str, &str),
+    content: &str,
+) -> Option<String> {
+    rewrite_targets(before, after, (source, source), (old, new), content, true)
+}
+
+fn rewrite_targets(
+    before: &NoteCatalog,
+    after: &NoteCatalog,
+    (source_old, source_new): (&str, &str),
+    (old, new): (&str, &str),
+    content: &str,
+    file: bool,
+) -> Option<String> {
+    let body = strip_frontmatter(content);
+    let offset = content.len() - body.len();
+    let (wiki, markdown) = scan_links(body, true);
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for link in wiki {
+        let name = split_fragment(link.target).0;
+        if name.is_empty() || (!file && (link.is_image() || link.is_diagram())) {
+            continue;
+        }
+        let resolved = if file {
+            before.resolve_file(source_old, name)
+        } else {
+            before.resolve(source_old, link.target).ok().flatten()
+        };
+        if resolved != Some(old) {
+            continue;
+        }
+        let raw = &body[link.start..link.end];
+        let inner = &raw[if link.embed { 3 } else { 2 }..raw.len() - 2];
+        let (target, rest) = inner.split_at(inner.find('|').unwrap_or(inner.len()));
+        let (name, fragment) = target.split_at(target.find('#').unwrap_or(target.len()));
+        let replacement = if file {
+            file_target(after, source_new, name.trim(), new)
+        } else {
+            wiki_target(after, source_new, name.trim(), new)
+        };
+        let Some(replacement) = replacement else {
+            continue;
+        };
+        let bang = if link.embed { "!" } else { "" };
+        edits.push((
+            offset + link.start,
+            offset + link.end,
+            format!("{bang}[[{replacement}{fragment}{rest}]]"),
+        ));
+    }
+    let mut starts = vec![0];
+    starts.extend(body.match_indices('\n').map(|(offset, _)| offset + 1));
+    let mut used = std::collections::HashSet::new();
+    for link in markdown {
+        let resolved = if file {
+            markdown_relative(source_old, &link.url).and_then(|path| before.path(&path))
+        } else if link.image {
+            None
+        } else {
+            before.resolve_markdown(source_old, &link.url)
+        };
+        if resolved != Some(old) {
+            continue;
+        }
+        let (path, fragment) = link
+            .url
+            .split_once('#')
+            .map_or((link.url.as_str(), None), |(path, fragment)| (path, Some(fragment)));
+        let mut url = relative_url(source_new, new);
+        if path.starts_with("./") && !url.starts_with("../") {
+            url = format!("./{url}");
+        }
+        if let Some(fragment) = fragment {
+            url = format!("{url}#{fragment}");
+        }
+        let line_start = starts.get(link.line - 1).copied().unwrap_or(body.len());
+        let line_end = starts.get(link.line).copied().unwrap_or(body.len());
+        let line = &body[line_start..line_end];
+        // The parser gives only the line: find the matching unused `](url`.
+        let found = [format!("](<{}>", link.url), format!("]({}", link.url)]
+            .into_iter()
+            .enumerate()
+            .find_map(|(bracketed, needle)| {
+                line.match_indices(&needle).find_map(|(at, _)| {
+                    let start = line_start + at + 2;
+                    let end = start + needle.len() - 2;
+                    let next = body[end..].chars().next();
+                    let closed = bracketed == 0 || matches!(next, Some(')' | ' ' | '\t'));
+                    (closed && !used.contains(&start)).then_some((start, end, bracketed == 0))
+                })
+            });
+        if let Some((start, end, bracketed)) = found {
+            used.insert(start);
+            let text = if bracketed { format!("<{url}>") } else { url };
+            edits.push((offset + start, offset + end, text));
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_unstable_by_key(|edit| std::cmp::Reverse(edit.0));
+    let mut output = content.to_owned();
+    for (start, end, text) in edits {
+        output.replace_range(start..end, &text);
+    }
+    (output != content).then_some(output)
 }
 
 #[cfg(test)]

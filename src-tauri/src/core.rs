@@ -6,6 +6,7 @@ pub mod dashboard;
 pub mod diagrams;
 pub mod indexes;
 pub mod links;
+pub mod mentions;
 pub mod move_note;
 pub mod note;
 pub mod preferences;

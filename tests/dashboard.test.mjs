@@ -246,3 +246,13 @@ test('loading is visibility-driven, coalesces invalidations and rejects old-vaul
   assert.doesNotMatch(panel.textContent, /New-B\.md/);
   assert.equal(requests.length, 4);
 });
+
+test('dashboard button sits in the header toolbar before search and opens a tab panel', async () => {
+  const { readFileSync } = await import('node:fs');
+  const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const toolbar = html.slice(html.indexOf('<div class="toolbar">'), html.indexOf('</header>'));
+  assert.equal((html.match(/id="dashboardBtn"/g) || []).length, 1);
+  assert.match(toolbar, /<button id="dashboardBtn" class="btn"[^>]*aria-controls="dashboard-panel"[^>]*>[^<]*<\/button>\s*<button id="searchBtn"/);
+  assert.doesNotMatch(html, /dashboard-launch/);
+  assert.match(html, /<section id="dashboard-panel" role="tabpanel" hidden><\/section>/);
+});

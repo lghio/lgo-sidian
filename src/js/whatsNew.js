@@ -5,6 +5,29 @@
 
 export const WHATS_NEW = [
   {
+    version: '0.7.6',
+    date: '2026-12-31',
+    items: [
+      { fr: 'Dashboard Navigator : bouton dans la barre du haut, avant Rechercher ; il s’ouvre dans un onglet à côté des fichiers.', en: 'Dashboard Navigator: button in the top bar, before Search; it opens in a tab next to your files.' },
+      { fr: 'Thèmes dans Paramètres → Général : Système, Clair, Sombre, GitHub, Nord et Solarized, appliqués aussitôt.', en: 'Themes in Settings → General: System, Light, Dark, GitHub, Nord and Solarized, applied instantly.' },
+      { fr: 'Renommer une note : F2 ou clic droit dans l’arborescence, ou clic sur son nom dans l’en-tête ; les dossiers du chemin révèlent l’arborescence. Les liens vers la note peuvent être mis à jour, comme dans Obsidian.', en: 'Rename a note: F2 or right-click in the file tree, or click its name in the header; path folders reveal the tree. Links to the note can be updated, as in Obsidian.' },
+      { fr: 'Déplacer une note : « Déplacer vers… » dans le clic droit de l’arborescence (ou Ctrl+Maj+M) remplace le bouton du bas.', en: 'Move a note: “Move file to…” in the file tree right-click menu (or Ctrl+Shift+M) replaces the bottom button.' },
+      { fr: 'Nouvelle note : créée par défaut dans le dossier de la note ouverte, ou via « Nouvelle note » dans le clic droit d’un dossier.', en: 'New note: created by default in the open note’s folder, or via “New note” in a folder’s right-click menu.' },
+      { fr: 'Clic droit sur une note : « Faire une copie » dans le même dossier et, dans l’application Windows, « Afficher dans l’Explorateur ».', en: 'Right-click a note: “Make a copy” in the same folder and, in the Windows app, “Show in system explorer”.' },
+      { fr: 'Renommer un dossier ou une image/PDF : clic droit → Renommer (ou F2) ; les liens et images qui y pointent suivent.', en: 'Rename a folder or an image/PDF: right-click → Rename (or F2); links and images pointing to it follow.' },
+      { fr: 'Coloration syntaxique des blocs de code Python et PowerShell, dans l’éditeur et en Lecture.', en: 'Syntax highlighting for Python and PowerShell code blocks, in the editor and in Reading.' },
+      { fr: 'Flèches ← → dans l’en-tête (Ctrl+Alt+←/→, boutons de souris) pour revenir aux fichiers précédents de l’onglet ; le Dashboard ouvre toujours un nouvel onglet.', en: 'Back/forward arrows in the header (Ctrl+Alt+Left/Right, mouse buttons) walk the tab’s history; the Dashboard always opens a new tab.' },
+      { fr: 'Clic droit (ou Maj+F10, bouton Orthographe) sur un mot souligné : jusqu’à 3 suggestions, annulables avec Ctrl+Z.', en: 'Right-click (or Shift+F10, Spelling button) on an underlined word: up to 3 suggestions, undoable with Ctrl+Z.' },
+      { fr: 'Excalidraw et draw.io s’ouvrent en grand dans toute la zone de la note, avec un bouton Plein écran.', en: 'Excalidraw and draw.io open large over the whole note area, with a Full screen button.' },
+      { fr: 'Plan de la note dans la barre latérale (titres H1 à H6, clic ou Entrée pour s’y rendre) et compteur de mots et de caractères de la note ou de la sélection dans l’en-tête.', en: 'Note outline in the sidebar (H1 to H6 headings, click or Enter to jump) and a word and character count of the note or selection in the header.' },
+      { fr: 'Sous la note, à côté des liens entrants : les liens sortants (liens cassés en grisé) et les mentions non liées, à transformer en lien d’un clic sur « Lier ».', en: 'Below the note, next to backlinks: outgoing links (broken ones greyed out) and unlinked mentions, which one click on “Link” turns into a link.' },
+      { fr: 'Collez ou déposez une image dans une note : elle est enregistrée dans le vault (dossier au choix dans Paramètres → Général) et `![[image.png]]` est inséré ; Ctrl+Z retire le lien, pas le fichier.', en: 'Paste or drop an image into a note: it is saved in the vault (folder of your choice in Settings → General) and `![[image.png]]` is inserted; Ctrl+Z removes the link, not the file.' },
+      { fr: 'Les images `![[image.png]]` (taille avec `|300` ou `|300x200`) et `![](image.png)` s’affichent en Lecture, Split et Live Preview ; un clic ouvre l’image.', en: 'Images `![[image.png]]` (size with `|300` or `|300x200`) and `![](image.png)` show in Reading, Split and Live Preview; click one to open it.' },
+      { fr: 'Propriétés : le frontmatter YAML s’édite dans un formulaire au-dessus de la note en Live Preview et en Lecture (texte, nombre, date, case à cocher, liste, tags) ; Ctrl+Z annule, le YAML non pris en charge reste en source.', en: 'Properties: edit the YAML frontmatter in a form above the note in Live Preview and Reading (text, number, date, checkbox, list, tags); Ctrl+Z undoes, unsupported YAML stays as source.' },
+      { fr: 'Diagrammes Mermaid (bloc `mermaid`) et formules `$…$` / `$$…$$` affichés en Lecture, Split et Live Preview, hors ligne et selon le thème ; une erreur montre le message et la source.', en: 'Mermaid diagrams (`mermaid` block) and `$…$` / `$$…$$` formulas render in Reading, Split and Live Preview, offline and following the theme; an error shows the message and the source.' },
+    ],
+  },
+  {
     version: '0.7.5',
     date: '2026-12-30',
     items: [

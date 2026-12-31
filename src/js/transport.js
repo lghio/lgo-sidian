@@ -114,6 +114,29 @@ export async function readAttachment(relativePath, expectedRoot, signal) {
   return { type, bytes: await res.arrayBuffer() };
 }
 
+/**
+ * Enregistre une image collée/déposée (`bytes` : Uint8Array) dans `folder` sans jamais
+ * écraser un fichier ; renvoie `{ relativePath, name }` (nom final unique).
+ */
+export async function saveAttachment(folder, name, bytes, expectedRoot) {
+  if (IS_TAURI) {
+    return invoke('save_attachment_cmd', bytes, {
+      headers: {
+        'x-lgo-folder': encodeURIComponent(folder),
+        'x-lgo-name': encodeURIComponent(name),
+        'x-lgo-expected-root': encodeURIComponent(expectedRoot ?? ''),
+      },
+    });
+  }
+  const query = new URLSearchParams({ expectedRoot: expectedRoot ?? '', folder, name });
+  const headers = authHeaders('application/json');
+  headers['Content-Type'] = 'application/octet-stream';
+  const res = await fetch(`/api/attachments?${query}`, { method: 'POST', headers, body: bytes, cache: 'no-store' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw responseError(res, data);
+  return data;
+}
+
 export async function createNote(folder, title, expectedRoot) {
   if (!IS_TAURI) return request('POST', '/api/notes', { folder, title });
   return invoke('create_note_cmd', { folder, title, expectedRoot });
@@ -152,6 +175,21 @@ export function moveNote(move, expectedRoot) {
     : request('POST', `/api/vault/move-note?${new URLSearchParams({ expectedRoot })}`, move);
 }
 
+export function renameFolder(rename, expectedRoot) {
+  return IS_TAURI ? invoke('rename_folder_cmd', { request: rename, expectedRoot })
+    : request('POST', `/api/vault/rename-folder?${new URLSearchParams({ expectedRoot })}`, rename);
+}
+
+export function renameAttachment(rename, expectedRoot) {
+  return IS_TAURI ? invoke('rename_attachment_cmd', { request: rename, expectedRoot })
+    : request('POST', `/api/vault/rename-attachment?${new URLSearchParams({ expectedRoot })}`, rename);
+}
+
+// Desktop only: the web/Docker build has no access to the host file manager.
+export function revealNote(relativePath, expectedRoot) {
+  return invoke('reveal_note_cmd', { relativePath, expectedRoot });
+}
+
 export async function deleteNote(relativePath, expectedRoot) {
   if (!IS_TAURI) return request('DELETE', `/api/notes/${encodeRelativePath(relativePath)}`);
   return invoke('delete_note_cmd', { relativePath, expectedRoot });
@@ -186,6 +224,25 @@ export async function getBacklinks(target, expectedRoot) {
   return IS_TAURI
     ? invoke('get_backlinks_cmd', { target, expectedRoot })
     : request('GET', `/api/links/backlinks?${new URLSearchParams({ target })}`, undefined, { cache: 'no-store' });
+}
+
+export async function getOutgoingLinks(source, expectedRoot) {
+  return IS_TAURI
+    ? invoke('get_outgoing_links_cmd', { source, expectedRoot })
+    : request('GET', `/api/links/outgoing?${new URLSearchParams({ source })}`, undefined, { cache: 'no-store' });
+}
+
+export async function getUnlinkedMentions(target, expectedRoot) {
+  return IS_TAURI
+    ? invoke('get_unlinked_mentions_cmd', { target, expectedRoot })
+    : request('GET', `/api/links/mentions?${new URLSearchParams({ target })}`, undefined, { cache: 'no-store' });
+}
+
+/** `request` = {source, target, line, column, text, expectedRevision} ; renvoie la note écrite. */
+export async function linkMention(request_, expectedRoot) {
+  return IS_TAURI
+    ? invoke('link_mention_cmd', { request: request_, expectedRoot })
+    : request('POST', '/api/links/mentions/link', { ...request_, expectedRoot });
 }
 
 async function listenScoped(name, receive, signal) {

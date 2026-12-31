@@ -1,11 +1,14 @@
 use std::fs::{self, File};
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use image::{ImageFormat, ImageReader};
 use serde::Serialize;
 
-use super::vault::{display_path, is_link, is_public_component, public_folder_path};
+use super::vault::{
+    create_folder, display_path, is_link, is_public_component, is_windows_device_name,
+    public_folder_path, PublicFolderError,
+};
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 32_000_000;
@@ -163,27 +166,173 @@ pub fn read_attachment(
             return Err("invalid_attachment_format");
         }
     } else {
-        let format = image::guess_format(&bytes).map_err(|_| "invalid_attachment_format")?;
-        if format.to_mime_type() != mime
-            || !matches!(
-                format,
-                ImageFormat::Png
-                    | ImageFormat::Jpeg
-                    | ImageFormat::WebP
-                    | ImageFormat::Gif
-                    | ImageFormat::Bmp
-            )
-        {
-            return Err("invalid_attachment_format");
-        }
-        let (width, height) = ImageReader::with_format(Cursor::new(&bytes), format)
-            .into_dimensions()
-            .map_err(|_| "invalid_attachment_format")?;
-        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
-            return Err("attachment_too_large");
-        }
+        validate_image(&bytes, mime)?;
     }
     Ok((mime, bytes))
+}
+
+/// The content must match the image type announced by the extension and stay
+/// within the decoding limits used by the preview.
+fn validate_image(bytes: &[u8], mime: &str) -> Result<(), &'static str> {
+    let format = image::guess_format(bytes).map_err(|_| "invalid_attachment_format")?;
+    if format.to_mime_type() != mime
+        || !matches!(
+            format,
+            ImageFormat::Png
+                | ImageFormat::Jpeg
+                | ImageFormat::WebP
+                | ImageFormat::Gif
+                | ImageFormat::Bmp
+        )
+    {
+        return Err("invalid_attachment_format");
+    }
+    let (width, height) = ImageReader::with_format(Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(|_| "invalid_attachment_format")?;
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+        return Err("attachment_too_large");
+    }
+    Ok(())
+}
+
+/// Upper bound of one pasted or dropped image (HTTP answers 413 beyond it).
+pub const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+const MAX_UPLOAD_NAME_BYTES: usize = 200;
+const MAX_UPLOAD_FOLDER_BYTES: usize = 1024;
+const MAX_NAME_ATTEMPTS: usize = 1000;
+
+/// Image written into the vault by a paste or a drop.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAttachment {
+    pub relative_path: String,
+    pub name: String,
+}
+
+/// Names reused verbatim inside `![[…]]`: reject what a wiki link cannot carry.
+fn is_upload_component(name: &str) -> bool {
+    !name.starts_with(['.', ' '])
+        && is_public_component(name)
+        && !is_windows_device_name(name)
+        && !name.contains(['[', ']', '#', '^', '|'])
+}
+
+/// Create the missing components of a vault folder, one `create_folder` at a time.
+fn ensure_upload_folder(root: &Path, folder: &str) -> Result<std::path::PathBuf, &'static str> {
+    let mut parent = String::new();
+    for component in folder.split('/').filter(|part| !part.is_empty()) {
+        let path = if parent.is_empty() {
+            component.to_owned()
+        } else {
+            format!("{parent}/{component}")
+        };
+        match public_folder_path(root, &path) {
+            Ok(_) => {}
+            Err(PublicFolderError::Missing) => {
+                match create_folder(root, &parent, component, &display_path(root)) {
+                    Ok(_) | Err("folder_exists") => {}
+                    Err("invalid_folder_name" | "invalid_folder_parent") => {
+                        return Err("invalid_attachment_folder")
+                    }
+                    Err(_) => return Err("attachment_unavailable"),
+                }
+            }
+            Err(PublicFolderError::Invalid(_)) => return Err("invalid_attachment_folder"),
+            Err(PublicFolderError::Unavailable(_)) => return Err("attachment_unavailable"),
+        }
+        parent = path;
+    }
+    public_folder_path(root, folder).map_err(|error| match error {
+        PublicFolderError::Unavailable(_) => "attachment_unavailable",
+        _ => "invalid_attachment_folder",
+    })
+}
+
+/// Save a pasted/dropped image as `folder/name` (`""` = vault root), creating the
+/// folder if needed. Never replaces a file: on collision `name 1.ext`, `name 2.ext`…
+/// are tried with no-clobber renames of one staged temporary file. Returns the
+/// final vault-relative path.
+pub fn save_attachment(
+    root: &Path,
+    folder: &str,
+    name: &str,
+    bytes: &[u8],
+    expected_root: &str,
+) -> Result<SavedAttachment, &'static str> {
+    if expected_root.is_empty() {
+        return Err("invalid_attachment_request");
+    }
+    if expected_root != display_path(root) {
+        return Err("VAULT_CHANGED");
+    }
+    if name.len() > MAX_UPLOAD_NAME_BYTES || !is_upload_component(name) {
+        return Err("invalid_attachment_name");
+    }
+    let mime = attachment_mime(name)
+        .filter(|mime| mime.starts_with("image/"))
+        .ok_or("unsupported_attachment_type")?;
+    if bytes.len() > MAX_UPLOAD_BYTES {
+        return Err("attachment_too_large");
+    }
+    let folder = folder.replace('\\', "/");
+    if folder.len() > MAX_UPLOAD_FOLDER_BYTES
+        || (!folder.is_empty() && !folder.split('/').all(is_upload_component))
+    {
+        return Err("invalid_attachment_folder");
+    }
+    validate_image(bytes, mime)?;
+    let directory = ensure_upload_folder(root, &folder)?;
+    let canonical_root = fs::canonicalize(root).map_err(|_| "attachment_unavailable")?;
+    let prefix = display_path(
+        directory
+            .strip_prefix(&canonical_root)
+            .map_err(|_| "invalid_attachment_folder")?,
+    );
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".lgo-attachment-").suffix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Same umask-based permissions as notes in shared vaults.
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut file = builder
+        .tempfile_in(&directory)
+        .map_err(|_| "attachment_unavailable")?;
+    file.write_all(bytes).map_err(|_| "attachment_unavailable")?;
+    let mut staged = file.into_temp_path();
+    let (stem, extension) = name.rsplit_once('.').ok_or("invalid_attachment_name")?;
+    for attempt in 0..MAX_NAME_ATTEMPTS {
+        let candidate = if attempt == 0 {
+            name.to_owned()
+        } else {
+            format!("{stem} {attempt}.{extension}")
+        };
+        let target = directory.join(&candidate);
+        match staged.persist_noclobber(&target) {
+            Ok(()) => {
+                return Ok(SavedAttachment {
+                    relative_path: if prefix.is_empty() {
+                        candidate.clone()
+                    } else {
+                        format!("{prefix}/{candidate}")
+                    },
+                    name: candidate,
+                })
+            }
+            Err(error) => {
+                // Windows can report access denied for an occupied name.
+                if error.error.kind() != std::io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(&target).is_err()
+                {
+                    return Err("attachment_unavailable");
+                }
+                staged = error.path;
+            }
+        }
+    }
+    Err("attachment_name_exhausted")
 }
 
 fn read_error(error: std::io::Error) -> &'static str {
@@ -201,6 +350,93 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temp.path()).unwrap();
         (temp, root)
+    }
+
+    fn png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbaImage::new(2, 1)
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        bytes
+    }
+
+    fn save(root: &Path, folder: &str, name: &str, bytes: &[u8]) -> Result<SavedAttachment, &'static str> {
+        save_attachment(root, folder, name, bytes, &display_path(root))
+    }
+
+    fn assert_no_staging(dir: &Path) {
+        assert!(fs::read_dir(dir)
+            .unwrap()
+            .all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+    }
+
+    #[test]
+    fn save_attachment_picks_unique_names_without_overwriting() {
+        let (_temp, root) = fixture();
+        fs::create_dir(root.join("Notes")).unwrap();
+        fs::write(root.join("Notes/Pasted image.png"), b"keep").unwrap();
+        let bytes = png();
+        let first = save(&root, "Notes", "Pasted image.png", &bytes).unwrap();
+        assert_eq!(first.relative_path, "Notes/Pasted image 1.png");
+        assert_eq!(first.name, "Pasted image 1.png");
+        let second = save(&root, "Notes", "Pasted image.png", &bytes).unwrap();
+        assert_eq!(second.relative_path, "Notes/Pasted image 2.png");
+        assert_eq!(fs::read(root.join("Notes/Pasted image.png")).unwrap(), b"keep");
+        assert_eq!(fs::read(root.join("Notes/Pasted image 2.png")).unwrap(), bytes);
+        let top = save(&root, "", "photo.PNG", &bytes).unwrap();
+        assert_eq!(top.relative_path, "photo.PNG");
+        assert_no_staging(&root);
+        assert_no_staging(&root.join("Notes"));
+        let json = serde_json::to_value(&top).unwrap();
+        assert_eq!(json, serde_json::json!({"relativePath": "photo.PNG", "name": "photo.PNG"}));
+        // A directory occupying the name is skipped as well.
+        fs::create_dir(root.join("dir.png")).unwrap();
+        assert_eq!(save(&root, "", "dir.png", &bytes).unwrap().relative_path, "dir 1.png");
+    }
+
+    #[test]
+    fn save_attachment_creates_missing_folders() {
+        let (_temp, root) = fixture();
+        let saved = save(&root, "attachments/2026", "a.png", &png()).unwrap();
+        assert_eq!(saved.relative_path, "attachments/2026/a.png");
+        assert!(root.join("attachments/2026/a.png").is_file());
+        assert_eq!(
+            save(&root, "attachments\\2026", "a.png", &png()).unwrap().relative_path,
+            "attachments/2026/a 1.png"
+        );
+        fs::write(root.join("file"), b"x").unwrap();
+        assert_eq!(save(&root, "file", "a.png", &png()), Err("invalid_attachment_folder"));
+    }
+
+    #[test]
+    fn save_attachment_rejects_traversal_and_invalid_names() {
+        let (_temp, root) = fixture();
+        let bytes = png();
+        for folder in ["..", "../outside", "a/../b", "/abs", "C:/Windows", ".obsidian", "a//b", "a/", "con"] {
+            assert_eq!(save(&root, folder, "a.png", &bytes), Err("invalid_attachment_folder"), "{folder}");
+        }
+        for name in ["../a.png", "a/b.png", "a\\b.png", ".hidden.png", "a[1].png", "a#b.png", "a|b.png", "nul.png", "", "a.png "] {
+            assert_eq!(save(&root, "", name, &bytes), Err("invalid_attachment_name"), "{name}");
+        }
+        assert_eq!(save(&root, "", &format!("{}.png", "a".repeat(200)), &bytes), Err("invalid_attachment_name"));
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn save_attachment_rejects_types_sizes_and_stale_roots() {
+        let (_temp, root) = fixture();
+        let bytes = png();
+        for name in ["a.svg", "a.pdf", "a.txt", "a.md", "noext"] {
+            assert_eq!(save(&root, "", name, &bytes), Err("unsupported_attachment_type"), "{name}");
+        }
+        assert_eq!(save(&root, "", "a.jpg", &bytes), Err("invalid_attachment_format"));
+        assert_eq!(save(&root, "", "a.png", b"not an image"), Err("invalid_attachment_format"));
+        let mut large = bytes.clone();
+        large.resize(MAX_UPLOAD_BYTES + 1, 0);
+        assert_eq!(save(&root, "", "a.png", &large), Err("attachment_too_large"));
+        assert_eq!(save_attachment(&root, "", "a.png", &bytes, ""), Err("invalid_attachment_request"));
+        assert_eq!(save_attachment(&root, "", "a.png", &bytes, "/other"), Err("VAULT_CHANGED"));
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 {
   "name": "lgo-sidian",
   "private": true,
-  "version": "0.7.5",
+  "version": "0.7.6",
   "description": "Éditeur Markdown local-first (remplacement Obsidian) — Tauri v2 + Rust",
   "type": "module",
   "scripts": {
@@ -19,7 +19,9 @@
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.8.0",
     "@codemirror/lang-markdown": "^6.3.0",
+    "@codemirror/lang-python": "^6.2.1",
     "@codemirror/language": "^6.11.0",
+    "@codemirror/legacy-modes": "^6.5.5",
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.5.0",
     "@codemirror/view": "^6.36.0",
@@ -32,6 +34,8 @@
     "@tauri-apps/plugin-updater": "~2.14.1",
     "dictionary-en": "4.0.0",
     "dictionary-fr": "3.0.0",
+    "katex": "0.18.2",
+    "mermaid": "^11.17.2",
     "nspell": "2.1.5",
     "pdfjs-dist": "5.7.284",
     "react": "18.3.1",

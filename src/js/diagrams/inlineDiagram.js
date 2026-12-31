@@ -9,7 +9,7 @@ export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLock
   const $ = (name) => panel.querySelector(`[data-drawio-${name}]`);
   const host = $('host'), status = $('status'), title = $('title');
   const save = $('save'), close = $('close'), discard = $('discard'), reveal = $('reveal'), copy = $('copy');
-  const scroller = cmHost.querySelector('.cm-scroller');
+  const fullscreen = $('fullscreen');
   let session, raf;
   const isCurrent = (s) => Boolean(s && s === session && s.root === getRoot());
 
@@ -30,37 +30,42 @@ export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLock
 
   // A CM block widget is only a placeholder. The browsing context is a
   // sibling of CM, so virtualization, scrolling and decoration replacements
-  // never detach the iframe or reset its draft/undo stack.
+  // never detach the iframe or reset its draft/undo stack. Like Obsidian, the
+  // canvas takes the whole note area (or the whole window in full screen).
+  const area = pane.closest('.editor-view') ?? pane;
   function position() {
     raf = undefined;
     if (!session) return;
-    const slot = cmHost.querySelector('[data-diagram-anchor]');
-    const view = scroller.getBoundingClientRect();
-    const bounds = pane.getBoundingClientRect();
-    const box = slot?.getBoundingClientRect();
-    const top = Math.max(box?.top ?? 0, view.top);
-    const height = Math.min(box?.bottom ?? 0, view.bottom) - top;
-    const inline = height >= Math.min(260, view.height);
-    panel.classList.toggle('drawio-docked', !inline);
-    reveal.hidden = inline;
-    panel.style.top = `${(inline ? top : view.top) - bounds.top}px`;
-    panel.style.left = `${Math.max(0, (box?.left ?? view.left) - bounds.left)}px`;
-    panel.style.width = `${Math.max(0, Math.min(view.right - (box?.left ?? view.left), box?.width ?? view.width))}px`;
-    panel.style.height = inline ? `${height}px` : 'auto';
+    const full = panel.classList.contains('diagram-fullscreen');
+    const box = full ? { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight }
+      : area.getBoundingClientRect();
+    panel.style.top = `${box.top}px`;
+    panel.style.left = `${box.left}px`;
+    panel.style.width = `${Math.max(0, box.width)}px`;
+    panel.style.height = `${Math.max(0, box.height)}px`;
   }
 
   function update() {
     if (session && raf === undefined) raf = requestAnimationFrame(position);
   }
-  scroller.addEventListener('scroll', update, { passive: true });
   const resize = new ResizeObserver(update);
-  resize.observe(scroller);
+  resize.observe(area);
+  window.addEventListener('resize', update);
+
+  function setFullscreen(on) {
+    panel.classList.toggle('diagram-fullscreen', on);
+    fullscreen.setAttribute('aria-pressed', String(on));
+    fullscreen.dataset.i18n = on ? 'diagramExitFullscreen' : 'diagramFullscreen';
+    fullscreen.textContent = t(fullscreen.dataset.i18n);
+    position();
+  }
 
   function end(s) {
     if (!isCurrent(s)) return;
     session = undefined;
     s.controller.abort();
     s.editor?.destroy();
+    setFullscreen(false);
     panel.hidden = true;
     editor.setDiagramAnchor(null);
     editor.focus();
@@ -173,6 +178,15 @@ export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLock
   }));
   discard.addEventListener('click', () => end(session));
   reveal.addEventListener('click', () => editor.revealInlineDiagram());
+  fullscreen.addEventListener('click', () => setFullscreen(!panel.classList.contains('diagram-fullscreen')));
+  panel.addEventListener('keydown', (event) => {
+    // Escape inside the canvas belongs to the drawing engine (deselect, close menus).
+    if (event.key === 'Escape' && panel.classList.contains('diagram-fullscreen') && !host.contains(event.target)) {
+      event.preventDefault();
+      setFullscreen(false);
+      fullscreen.focus();
+    }
+  });
   panel.addEventListener('keydown', (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();

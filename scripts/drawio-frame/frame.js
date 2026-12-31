@@ -7,6 +7,7 @@
   const id = params.get('id');
   if (!/^[a-f0-9]{32}$/.test(id ?? '')) return;
   const lang = params.get('lang') === 'fr' ? 'fr' : 'en';
+  const dark = params.get('dark') === '1' ? '1' : '0';
   const policy = document.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
   policy.content = `script-src ${base.href}; style-src ${base.href} 'unsafe-inline'; img-src ${base.href} data:`;
@@ -60,7 +61,7 @@
   Object.assign(window, {
     urlParams: { embed: '1', proto: 'json', offline: '1', lockdown: '1', local: '1',
       stealth: '1', plugins: '0', gapi: '0', math: '0', noSaveBtn: '1',
-      noExitBtn: '1', ui: 'kennedy', lang, libraries: '1' },
+      noExitBtn: '1', ui: 'kennedy', lang, dark, libraries: '1' },
     mxLoadedHash: '', mxIsElectron: false, isLocalStorage: false, t0: new Date(),
     mxscript: loadScript, mxinclude: loadScript,
     mxmeta(name, value) {

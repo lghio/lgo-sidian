@@ -690,6 +690,8 @@ mod tests {
                 relative_path: "Dossier/Beta.md".into(),
                 folder: String::new(),
                 expected_revision: beta.revision,
+                name: None,
+                update_links: false,
             },
         )
         .unwrap();

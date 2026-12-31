@@ -24,7 +24,7 @@ Points encore ouverts (voir § 7) : crate d'extraction texte (`pdf-extract` par 
 |---|---|---|
 | Listing du vault | Seuls les `.md` sont listés (`ext == "md"`) | `src-tauri/src/core/vault.rs` (`list_notes`) |
 | Lecture / chemins | `resolve_note_path` refuse toute extension autre que `.md` | `src-tauri/src/core/note.rs` |
-| Assets / binaires | `render.rs` émet déjà `vault-asset:Photo.png` pour les images, mais **aucun handler** (Tauri ou axum) ne sert ces fichiers : les embeds d'images ne s'affichent pas | `src-tauri/src/core/render.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/bin/server.rs` |
+| Assets / binaires | `render.rs` émet déjà `vault-asset:Photo.png` pour les images, mais **aucun handler** (Tauri ou axum) ne sert ces fichiers : les embeds d'images ne s'affichent pas — **✅ corrigé** : `data-vault-asset` chargé via `readAttachment` → blob URL (`src/js/vaultImages.js`) | `src-tauri/src/core/render.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/bin/server.rs` |
 | Recherche | Index SQLite FTS5 limité aux notes `.md` (`notes`, `notes_fts`, `terms`) ; `SearchResult` sans type de fichier | `src-tauri/src/core/search.rs` |
 | Fenêtre d'affichage | Toujours CodeMirror + aperçu Markdown ; `selectNote` suppose une note texte | `src/index.html`, `src/js/main.js` |
 | CSP | `object-src 'none'`, pas de `frame-src` ; un `<iframe>`/`<embed>` PDF natif serait bloqué et ne peut pas porter le Bearer token (web) ni fonctionner correctement sur Android | `src-tauri/tauri.conf.json`, `frontend/nginx.conf` |
@@ -111,7 +111,7 @@ But : rendre les fichiers non-Markdown visibles et servables **sans les exposer 
    - **Desktop Tauri** : commande `read_asset_cmd(relativePath, expectedRoot)` renvoyant les octets bruts (`tauri::ipc::Response`), pas un tableau JSON volumineux ; pas de nouvelle permission de protocole nécessaire.
 4. **Frontend**
    - Résolveur d'URL : `vault-asset:<chemin>` / `vault-file:<chemin>` → blob URL (desktop : invoke ; web : fetch authentifié), avec libération des blobs.
-   - Corrige au passage l'affichage des images `![[Image.png]]` dans l'aperçu Markdown.
+   - ✅ Fait : affichage des images `![[Image.png]]` / `![](image.png)` (taille `|300` / `|300x200`, placeholder « fichier introuvable ») en Lecture/Split et Live Preview, via `readAttachment` → blob URL.
    - Arborescence : **un seul arbre** avec icône/badge par type (MD, PDF, CSV, audio, autre) et nœud fichier cliquable (les dossiers sans note mais contenant des fichiers apparaissent enfin). Les 3 vues existantes (Fichiers / Récents / Bookmarks) restent ; PDF, CSV, audio et autres fichiers apparaissent dans Fichiers et Récents (lecture seule, pas de favori pour les non-`.md`).
    - **Filtres par type de fichier** dans la sidebar, combinables avec le filtre texte existant : `Tous`, `Notes` (`.md`), `PDF`, `CSV`, `Audio`, `Autres` (types sans visionneuse), puis `Images`, `Texte`, … à mesure que les types sont ajoutés. Libellés i18n FR/EN, état du filtre persisté (`localStorage`), compteur ou état vide explicite ; le filtre de type s'applique aussi aux vues Récents.
    - **Filtre texte de l'explorateur façon Everything** (voir Phase 2b) : le champ de filtre actuel `noteFilter` applique la même logique ET/sous-chaîne sur `nom.ext` à tous les fichiers du vault, en desktop comme en web.

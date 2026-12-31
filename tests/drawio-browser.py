@@ -139,6 +139,10 @@ def drive(origin, page):
                 data.update(content=args["content"])
         elif path == "/api/links/backlinks":
             data = {"backlinks": []}
+        elif path == "/api/links/outgoing":
+            data = []
+        elif path in ("/api/vault/folders", "/api/attachments"):
+            data = []
         elif path == "/api/render":
             data = {"html": "".join(
                 f'<figure class="diagram-embed"><a href="vault-diagram:{name}">{name}</a></figure>'
@@ -211,10 +215,22 @@ def drive(origin, page):
     page.locator('[data-mode="live"]').click()
     page.locator(".cm-content").press("Control+Home")
     page.locator(".cm-content").press("Control+End")
-    expect(panel.locator("[data-drawio-reveal]")).to_be_visible()
-    panel.locator("[data-drawio-reveal]").click()
+    expect(panel.locator("[data-drawio-reveal]")).to_be_hidden()
     expect(frame_element).to_be_visible()
+    area = page.locator("#editorView").bounding_box()
+    box = panel.bounding_box()
+    assert abs(box["y"] - area["y"]) < 2 and abs(box["height"] - area["height"]) < 2, (box, area)
+    assert abs(box["width"] - area["width"]) < 2, (box, area)
+    panel.locator("[data-drawio-fullscreen]").click()
+    expect(panel.locator("[data-drawio-fullscreen]")).to_have_attribute("aria-pressed", "true")
+    viewport = page.viewport_size
+    page.wait_for_function("() => { const r = document.getElementById('drawioInlinePanel').getBoundingClientRect(); return r.left === 0 && r.top === 0; }")
+    box = panel.bounding_box()
+    assert abs(box["width"] - viewport["width"]) < 2 and abs(box["height"] - viewport["height"]) < 2, box
+    panel.locator("[data-drawio-fullscreen]").press("Escape")
+    expect(panel.locator("[data-drawio-fullscreen]")).to_have_attribute("aria-pressed", "false")
     assert iframe == page.frame(url=lambda u: FRAME_PATH in u), "iframe reloaded when cursor/mode/viewport changed"
+    print("PASS: canvas fills the note area, full screen and Escape keep the draft", flush=True)
     expect(iframe.get_by_text("Unsaved draft", exact=True)).to_be_visible()
     page.locator('.note-item').filter(has_text="Other").click()
     expect(page.locator("#noteTitle")).to_have_text("Fixture.md")

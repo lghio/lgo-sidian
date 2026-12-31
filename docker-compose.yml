@@ -14,6 +14,8 @@ services:
       LGO_SIDIAN_TOKENS: ${LGO_SIDIAN_TOKENS:-}
       LGO_SIDIAN_CONFIG_DIR: /app/config
       LGO_SIDIAN_INDEX_DIR: /app/index
+      # Docker Desktop ne relaie pas les événements inotify des dossiers Windows montés.
+      LGO_SIDIAN_WATCH_POLL_SECONDS: ${LGO_SIDIAN_WATCH_POLL_SECONDS:-10}
     expose:
       - "8000"
     volumes:

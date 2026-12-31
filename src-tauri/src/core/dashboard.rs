@@ -125,7 +125,7 @@ fn scan(root: &Path) -> Result<DashboardCatalog, &'static str> {
     Ok(catalog)
 }
 
-fn frontmatter_properties(text: &str, body: &str) -> Map<String, Value> {
+pub(crate) fn frontmatter_properties(text: &str, body: &str) -> Map<String, Value> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let prefix = &text[..text.len() - body.len()];
     prefix

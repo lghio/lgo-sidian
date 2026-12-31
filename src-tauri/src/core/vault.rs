@@ -279,7 +279,7 @@ pub(crate) fn public_folder_path(root: &Path, folder: &str) -> Result<PathBuf, P
     Ok(path)
 }
 
-fn is_windows_device_name(name: &str) -> bool {
+pub(crate) fn is_windows_device_name(name: &str) -> bool {
     // Win32 also reserves device stems with an extension, e.g. "NUL.txt".
     let stem = name
         .split('.')

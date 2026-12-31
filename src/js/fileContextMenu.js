@@ -6,15 +6,17 @@ export function createFileContextMenu(menu, translate, allowed) {
   let trigger;
   let anchor;
   let toggle;
-  let run;
-  const item = menu.querySelector('[role="menuitem"]');
+  let actions = [];
+  const doc = menu.ownerDocument;
+  const entries = () => [...menu.querySelectorAll('[role="menuitem"]')];
 
   function close(restore = false) {
     if (menu.hidden) return;
     menu.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
     if (restore) (anchor.isConnected ? anchor : trigger).focus({ preventScroll: true });
-    trigger = anchor = toggle = run = undefined;
+    trigger = anchor = toggle = undefined;
+    actions = [];
   }
 
   function open(source, button, menuButton, action, point) {
@@ -23,8 +25,22 @@ export function createFileContextMenu(menu, translate, allowed) {
     trigger = source;
     anchor = button;
     toggle = menuButton;
-    run = action.run;
-    item.textContent = translate(action.key);
+    actions = (Array.isArray(action) ? action : [action]).filter((entry) => entry && !entry.hidden?.());
+    if (!actions.length) return;
+    menu.replaceChildren(...actions.map((entry, index) => {
+      const item = doc.createElement('button');
+      item.type = 'button';
+      item.className = 'btn';
+      item.setAttribute('role', 'menuitem');
+      item.tabIndex = -1;
+      item.textContent = translate(entry.key);
+      item.addEventListener('click', () => {
+        const run = actions[index]?.run;
+        close(true);
+        if (allowed()) run?.();
+      });
+      return item;
+    }));
     menu.hidden = false;
     const rect = button.getBoundingClientRect();
     const x = point?.clientX || rect.left;
@@ -32,20 +48,22 @@ export function createFileContextMenu(menu, translate, allowed) {
     menu.style.left = `${Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4))}px`;
     menu.style.top = `${Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 4))}px`;
     toggle.setAttribute('aria-expanded', 'true');
-    item.focus({ preventScroll: true });
+    entries()[0].focus({ preventScroll: true });
   }
 
-  item.addEventListener('click', () => {
-    const action = run;
-    close(true);
-    if (allowed()) action?.();
-  });
   menu.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' || event.key === 'Tab') {
       event.stopPropagation();
       if (event.key === 'Escape') event.preventDefault();
       close(true);
-    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) event.preventDefault();
+    } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      event.preventDefault();
+      const items = entries();
+      const at = items.indexOf(doc.activeElement);
+      const last = items.length - 1;
+      const next = { ArrowDown: at < last ? at + 1 : 0, ArrowUp: at > 0 ? at - 1 : last, Home: 0, End: last }[event.key];
+      items[next]?.focus({ preventScroll: true });
+    }
   });
   document.addEventListener('pointerdown', (event) => {
     if (!menu.contains(event.target) && event.target !== anchor) close();

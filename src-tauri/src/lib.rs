@@ -15,7 +15,11 @@ mod desktop {
 
     use tauri::{AppHandle, Emitter, Manager, State};
 
-    use crate::core::attachments::{list_folder_images, read_attachment, GalleryImage};
+    use crate::core::attachments::{
+        list_folder_images, read_attachment, save_attachment, GalleryImage, SavedAttachment,
+        MAX_UPLOAD_BYTES,
+    };
+    use percent_encoding::percent_decode_str;
     use crate::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
     use crate::core::dashboard::{list_dashboard, DashboardCatalog};
     use crate::core::diagrams::{
@@ -23,8 +27,15 @@ mod desktop {
     };
     use crate::core::indexes::VaultIndexes;
     use crate::core::links::{backlinks, Backlink};
-    use crate::core::move_note::{move_note, MoveRequest, MovedNote};
-    use crate::core::note::{create_note, read_note, save_note_revised};
+    use crate::core::mentions::{
+        link_mention, outgoing_links, unlinked_mentions, LinkMentionRequest, OutgoingLink,
+        UnlinkedMentions,
+    };
+    use crate::core::move_note::{
+        move_note, rename_attachment, rename_folder, MoveRequest, MovedNote,
+        RenameAttachmentRequest, RenameFolderRequest, RenamedAttachment, RenamedFolder,
+    };
+    use crate::core::note::{create_note, read_note, resolve_note_path, save_note_revised};
     use crate::core::preferences::{
         load_preferences as load_preferences_file, save_preferences as save_preferences_file,
         Preferences,
@@ -275,6 +286,24 @@ mod desktop {
         .await
     }
 
+    /// Desktop only: selects the note in the OS file manager (Explorer on Windows).
+    #[tauri::command]
+    async fn reveal_note_cmd(
+        relative_path: String,
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<(), String> {
+        vault_read(&state, expected_root, move |root| {
+            let path = resolve_note_path(root, &relative_path)?;
+            if !path.is_file() {
+                return Err("Note introuvable.".into());
+            }
+            tauri_plugin_opener::reveal_item_in_dir(&path)
+                .map_err(|e| format!("Ouverture de l’explorateur impossible : {e}"))
+        })
+        .await
+    }
+
     #[tauri::command]
     async fn create_note_cmd(
         folder: Option<String>,
@@ -334,6 +363,40 @@ mod desktop {
         .await
     }
 
+    /// Pasted/dropped image: raw bytes as the invoke body (no JSON number array),
+    /// metadata in percent-encoded `x-lgo-*` headers.
+    #[tauri::command]
+    async fn save_attachment_cmd(
+        request: tauri::ipc::Request<'_>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<SavedAttachment, String> {
+        let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+            return Err("invalid_attachment_request".into());
+        };
+        if bytes.len() > MAX_UPLOAD_BYTES {
+            return Err("attachment_too_large".into());
+        }
+        let header = |key: &str| {
+            request
+                .headers()
+                .get(key)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| percent_decode_str(value).decode_utf8().ok())
+                .map(|value| value.into_owned())
+                .ok_or_else(|| "invalid_attachment_request".to_string())
+        };
+        let (folder, name, expected_root) = (
+            header("x-lgo-folder")?,
+            header("x-lgo-name")?,
+            header("x-lgo-expected-root")?,
+        );
+        let bytes = bytes.clone();
+        vault_operation(&state, None, move |root, _| {
+            save_attachment(root, &folder, &name, &bytes, &expected_root).map_err(str::to_owned)
+        })
+        .await
+    }
+
     #[tauri::command]
     async fn list_dashboard_cmd(
         expected_root: String,
@@ -353,6 +416,30 @@ mod desktop {
     ) -> Result<MovedNote, String> {
         vault_operation(&state, Some(expected_root), move |root, indexes| {
             move_note(root, indexes, request)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn rename_folder_cmd(
+        request: RenameFolderRequest,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<RenamedFolder, String> {
+        vault_operation(&state, Some(expected_root), move |root, indexes| {
+            rename_folder(root, indexes, request)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn rename_attachment_cmd(
+        request: RenameAttachmentRequest,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<RenamedAttachment, String> {
+        vault_operation(&state, Some(expected_root), move |root, indexes| {
+            rename_attachment(root, indexes, request)
         })
         .await
     }
@@ -442,6 +529,44 @@ mod desktop {
     ) -> Result<Vec<Backlink>, String> {
         vault_read(&state, expected_root, move |root| {
             backlinks(root, &target).map_err(str::to_owned)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn get_outgoing_links_cmd(
+        source: String,
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<Vec<OutgoingLink>, String> {
+        vault_read(&state, expected_root, move |root| {
+            outgoing_links(root, &source).map_err(str::to_owned)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn get_unlinked_mentions_cmd(
+        target: String,
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<UnlinkedMentions, String> {
+        vault_read(&state, expected_root, move |root| {
+            unlinked_mentions(root, &target).map_err(str::to_owned)
+        })
+        .await
+    }
+
+    #[tauri::command]
+    async fn link_mention_cmd(
+        request: LinkMentionRequest,
+        expected_root: Option<String>,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<NoteContent, String> {
+        vault_operation(&state, expected_root, move |root, indexes| {
+            let note = link_mention(root, &request)?;
+            indexes.record_write(root, &note);
+            Ok(note)
         })
         .await
     }
@@ -568,9 +693,13 @@ mod desktop {
                 save_note_cmd,
                 list_folders_cmd,
                 create_folder_cmd,
+                save_attachment_cmd,
                 list_dashboard_cmd,
                 move_note_cmd,
+                rename_folder_cmd,
+                rename_attachment_cmd,
                 delete_note_cmd,
+                reveal_note_cmd,
                 list_diagrams_cmd,
                 read_diagram_cmd,
                 create_diagram_cmd,
@@ -581,6 +710,9 @@ mod desktop {
                 get_tag_tree_cmd,
                 save_tag_tree_cmd,
                 get_backlinks_cmd,
+                get_outgoing_links_cmd,
+                get_unlinked_mentions_cmd,
+                link_mention_cmd,
                 render_markdown_cmd,
                 load_preferences_cmd,
                 save_preferences_cmd,

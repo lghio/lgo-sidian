@@ -506,3 +506,43 @@ test('gallery listing uses GET /api/gallery and the scoped Tauri command', async
   assert.deepEqual(await desktop.listGalleryImages('Images FR', root), images);
   assert.deepEqual(invokes, [['list_gallery_images_cmd', { folder: 'Images FR', expectedRoot: root }]]);
 });
+test('outgoing links, unlinked mentions and link mention keep both transport contracts', async (t) => {
+  const calls = [];
+  runtime(t, {}, async (path, options) => {
+    calls.push({ path, options });
+    return { status: 200, ok: true, json: async () => ({}) };
+  });
+  const web = await import('../src/js/transport.js?links-web');
+  const request = { source: 'B.md', target: 'a/À.md', line: 2, column: 3, text: 'à', expectedRevision: 'r1' };
+  await web.getOutgoingLinks('a/À & B.md', '/root');
+  await web.getUnlinkedMentions('a/À.md', '/root');
+  await web.linkMention(request, '/root');
+  const outgoing = new URL(calls[0].path, 'http://localhost');
+  assert.equal(outgoing.pathname, '/api/links/outgoing');
+  assert.equal(outgoing.searchParams.get('source'), 'a/À & B.md');
+  assert.equal(calls[0].options.cache, 'no-store');
+  const mentions = new URL(calls[1].path, 'http://localhost');
+  assert.equal(mentions.pathname, '/api/links/mentions');
+  assert.equal(mentions.searchParams.get('target'), 'a/À.md');
+  assert.equal(calls[1].options.cache, 'no-store');
+  assert.equal(calls[2].path, '/api/links/mentions/link');
+  assert.equal(calls[2].options.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[2].options.body), { ...request, expectedRoot: '/root' });
+});
+
+test('Tauri link pane commands pass the expected root', async (t) => {
+  const calls = [];
+  runtime(t, {
+    __TAURI_INTERNALS__: { invoke: async (cmd, args) => { calls.push([cmd, args]); return 1; } },
+  });
+  const desktop = await import('../src/js/transport.js?links-desktop');
+  const request = { source: 'B.md', target: 'A.md', line: 1, column: 0, text: 'A', expectedRevision: 'r' };
+  await desktop.getOutgoingLinks('A.md', 'C:/Test');
+  await desktop.getUnlinkedMentions('A.md', 'C:/Test');
+  await desktop.linkMention(request, 'C:/Test');
+  assert.deepEqual(calls, [
+    ['get_outgoing_links_cmd', { source: 'A.md', expectedRoot: 'C:/Test' }],
+    ['get_unlinked_mentions_cmd', { target: 'A.md', expectedRoot: 'C:/Test' }],
+    ['link_mention_cmd', { request, expectedRoot: 'C:/Test' }],
+  ]);
+});

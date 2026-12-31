@@ -1,6 +1,6 @@
 [package]
 name = "lgo-sidian"
-version = "0.7.5"
+version = "0.7.6"
 description = "Éditeur Markdown local-first (Tauri v2 + serveur HTTP)"
 authors = ["lghio"]
 edition = "2021"

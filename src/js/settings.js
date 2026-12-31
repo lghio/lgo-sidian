@@ -45,6 +45,7 @@ export function initSettings({
   dialog, closeButton, tabs, panels, sidecarToggle, whatsNew, about,
   isSidecarShown, onSidecarChange, getRuntimeInfo, openExternal,
   moduleToggles = [], isModuleEnabled, onModuleChange,
+  themeSelect, themeStatus, getTheme, onThemeChange,
 }) {
   const availableTabs = SETTINGS_TABS.filter((tab) => tabs.some((button) => button.dataset.settingsTab === tab));
   const defaultTab = availableTabs[0] ?? 'general';
@@ -81,6 +82,7 @@ export function initSettings({
   function refresh() {
     sidecarToggle.checked = isSidecarShown();
     for (const toggle of toggles) toggle.checked = isModuleEnabled(toggle.dataset.builtinModule);
+    if (themeSelect && getTheme) themeSelect.value = getTheme();
     renderWhatsNew(whatsNew);
   }
 
@@ -97,6 +99,13 @@ export function initSettings({
   });
   closeButton.addEventListener('click', () => dialog.close());
   sidecarToggle.addEventListener('change', () => onSidecarChange(sidecarToggle.checked));
+  if (themeSelect && getTheme && onThemeChange) {
+    // Application immédiate ; « change » suffit (clavier et souris).
+    themeSelect.addEventListener('change', () => {
+      const { persisted } = onThemeChange(themeSelect.value) ?? {};
+      if (themeStatus) themeStatus.textContent = persisted === false ? t('settingsModulesNotSaved') : '';
+    });
+  }
   for (const toggle of toggles) {
     toggle.addEventListener('change', () => {
       const id = toggle.dataset.builtinModule;

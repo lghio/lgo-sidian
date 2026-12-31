@@ -6,13 +6,27 @@ import { EditorState } from '@codemirror/state';
 import nspell from 'nspell';
 import fr from 'dictionary-fr';
 import en from 'dictionary-en';
-import { checkVisibleParagraphs } from '../src/js/spellcheck/check.js';
+import { checkVisibleParagraphs, suggestionsFor } from '../src/js/spellcheck/check.js';
 import { visibleSpellcheckParagraphs } from '../src/js/spellcheck/markdown.js';
 import { createSpellcheckSettings } from '../src/js/spellcheckSettings.js';
 
 const dictionaries = Object.entries({ fr, en }).map(([language, data]) => {
   const engine = nspell(data);
-  return { language, correct: (word) => engine.correct(word) };
+  return { language, correct: (word) => engine.correct(word), suggest: (word) => engine.suggest(word) };
+});
+
+test('suggestions are capped at three, deduplicated and shared between active languages', () => {
+  const english = dictionaries.filter((d) => d.language === 'en');
+  assert.equal(suggestionsFor('writting', english)[0], 'writing');
+  const mixed = suggestionsFor('orthograffe', dictionaries);
+  assert.ok(mixed.includes('orthographe'), mixed);
+  assert.ok(mixed.length <= 3 && new Set(mixed).size === mixed.length);
+  const fake = [
+    { suggest: () => ['a', 'b', 'c', 'd'] },
+    { suggest: () => ['x', 'a'] },
+  ];
+  assert.deepEqual(suggestionsFor('w', fake), ['a', 'x', 'b']);
+  assert.deepEqual(suggestionsFor('w', [{ suggest: () => [] }]), []);
 });
 
 function project(doc, ranges = [{ from: 0, to: doc.length }]) {

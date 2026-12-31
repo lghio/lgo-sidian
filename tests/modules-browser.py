@@ -439,7 +439,10 @@ def drive(context, origin, endpoint, token, note):
     raw_blocks()
     assert diagram_preview() == png, "Reload with diagram editing disabled lost the preview"
     assert counts(delayed_paths) == hold_counts
-    assert counts({"/api/attachments/Images/pixel.png", "/api/diagrams"}) == 0
+    assert counts({"/api/diagrams"}) == 0
+    # `![[Images/pixel.png]]` is a core image embed (not the galleries module): it still renders.
+    page.wait_for_function(
+        "() => document.querySelector('#preview img.vault-image[data-vault-asset=\"Images/pixel.png\"]')?.naturalWidth === 1")
     mode("edit").click()
     expect(page.locator(".drawio-inline-trigger")).to_have_count(0)
     mode("live").click()
@@ -539,9 +542,9 @@ def drive(context, origin, endpoint, token, note):
       const img = doc.querySelector('img');
       return [doc.querySelector('h1')?.textContent, doc.querySelector('strong')?.textContent,
               doc.querySelector('del')?.textContent, doc.querySelector('a')?.getAttribute('href'),
-              img?.getAttribute('src'), img?.alt];
+              img?.dataset.vaultAsset, img?.alt];
     }""", rendered)
-    assert media == ["Copie synthétique", "gras", "rayé", "vault-note:Cible.md", "vault-asset:Images/pixel.png", "Pixel HTML"]
+    assert media == ["Copie synthétique", "gras", "rayé", "vault-note:Cible.md", "Images/pixel.png", "Pixel HTML"]
     assert all(value not in rendered for value in ("qa_metadata", "Alias tableau", 'data-qa="raw"'))
 
     page.evaluate("qaClipboard.deny = true")

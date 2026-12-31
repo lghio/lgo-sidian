@@ -167,23 +167,52 @@ pub struct Reconciliation<'a> {
     root: &'a Path,
     previous: &'a mut Snapshot,
     batch: &'a Batch,
+    files: Result<Vec<NoteMeta>, String>,
 }
 
-impl Reconciliation<'_> {
+impl<'a> Reconciliation<'a> {
+    /// Walks the vault before the index lock is taken: on slow mounts (Docker
+    /// Desktop over a Windows folder) the walk takes seconds and must not block
+    /// saves, moves or creations.
+    fn new(root: &'a Path, previous: &'a mut Snapshot, batch: &'a Batch) -> Self {
+        let files = match list_searchable_files(root) {
+            Err(_)
+                if std::fs::symlink_metadata(root)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(Vec::new())
+            }
+            files => files,
+        };
+        Self {
+            root,
+            previous,
+            batch,
+            files,
+        }
+    }
+
     /// Call while holding the same index lock as CRUD and reindexing. Do not
     /// advance the baseline or publish if the snapshot could not be reconciled.
     pub fn apply(self, indexes: &mut VaultIndexes) -> Result<VaultChanges, String> {
-        let files = match list_searchable_files(self.root) {
-            Ok(notes) => notes,
-            Err(_)
-                if std::fs::symlink_metadata(self.root)
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                Vec::new()
+        let files = self.files?;
+        let mut current = snapshot(&files);
+        // The walk ran unlocked: a path it missed may have been written since.
+        // Only report deletions that are still true under the lock.
+        let vanished: Vec<String> = self
+            .previous
+            .keys()
+            .filter(|path| !current.contains_key(*path))
+            .cloned()
+            .collect();
+        let mut deleted = Vec::new();
+        for path in vanished {
+            if self.root.join(&path).symlink_metadata().is_ok() {
+                current.insert(path.clone(), self.previous[&path].clone());
+            } else {
+                deleted.push(path);
             }
-            Err(error) => return Err(error),
-        };
-        let current = snapshot(&files);
+        }
         let root_path = display_path(self.root);
         let mut events = Vec::new();
         let mut add = |kind, path: &str| {
@@ -193,11 +222,7 @@ impl Reconciliation<'_> {
                 root_path: root_path.clone(),
             });
         };
-        for path in self
-            .previous
-            .keys()
-            .filter(|path| !current.contains_key(*path))
-        {
+        for path in &deleted {
             if is_public_note_name(path) {
                 indexes.remove(path);
             } else {
@@ -259,6 +284,16 @@ impl Drop for VaultWatcher {
 impl VaultWatcher {
     pub fn start(
         root: PathBuf,
+        reconciler: impl FnMut(&AtomicBool, Reconciliation<'_>) -> Result<(), String> + Send + 'static,
+    ) -> Result<(Self, Vec<NoteMeta>), String> {
+        Self::start_with_poll(root, None, reconciler)
+    }
+
+    /// `poll` shortens the periodic rescan for mounts whose native events are
+    /// silently lost (e.g. Docker Desktop bind mounts of Windows folders).
+    pub fn start_with_poll(
+        root: PathBuf,
+        poll: Option<Duration>,
         mut reconciler: impl FnMut(&AtomicBool, Reconciliation<'_>) -> Result<(), String>
             + Send
             + 'static,
@@ -303,10 +338,10 @@ impl VaultWatcher {
             .name("vault-watcher".into())
             .spawn(move || {
                 let _native = native;
-                let interval = if _native.is_some() {
-                    SANITY_POLL
-                } else {
-                    RETRY
+                let interval = match (poll, _native.is_some()) {
+                    (Some(poll), _) => poll,
+                    (None, true) => SANITY_POLL,
+                    (None, false) => RETRY,
                 };
                 let mut batch = Batch::default();
                 let mut retry = false;
@@ -336,11 +371,7 @@ impl VaultWatcher {
                     }
                     batch.resync |= overflow.swap(false, Ordering::AcqRel);
                     if periodic || retry || batch.resync || !batch.hints.is_empty() {
-                        let scan = Reconciliation {
-                            root: &root,
-                            previous: &mut previous,
-                            batch: &batch,
-                        };
+                        let scan = Reconciliation::new(&root, &mut previous, &batch);
                         let failed = reconciler(&cancelled, scan).is_err();
                         if failed && !retry && !cancelled.load(Ordering::Acquire) {
                             eprintln!("Vault reconciliation failed; retrying");
@@ -475,11 +506,7 @@ mod tests {
             );
         }
         assert_eq!(batch.hints.len(), 2);
-        let changes = Reconciliation {
-            root,
-            previous: &mut previous,
-            batch: &batch,
-        }
+        let changes = Reconciliation::new(root, &mut previous, &batch)
         .apply(&mut indexes)
         .unwrap();
         assert!(!changes.resync);
@@ -530,17 +557,32 @@ mod tests {
         );
         assert!(batch.resync);
         assert_eq!(previous, snapshot(&list_notes(root).unwrap()));
-        let changes = Reconciliation {
-            root,
-            previous: &mut previous,
-            batch: &batch,
-        }
+        let changes = Reconciliation::new(root, &mut previous, &batch)
         .apply(&mut indexes)
         .unwrap();
         assert!(changes.resync);
         assert_eq!(changes.events.len(), 1);
         assert_eq!(changes.events[0].kind, VaultEventKind::Update);
         assert_eq!(indexes.tasks(root).unwrap().task_count(), 0);
+    }
+
+    #[test]
+    fn unlocked_walk_does_not_report_a_file_restored_before_apply() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let public = root.join("A.md");
+        fs::write(&public, "- [ ] task").unwrap();
+        let mut previous = snapshot(&list_notes(root).unwrap());
+        let mut indexes = VaultIndexes::default();
+        assert_eq!(indexes.tasks(root).unwrap().task_count(), 1);
+        let batch = Batch::default();
+        fs::remove_file(&public).unwrap();
+        let scan = Reconciliation::new(root, &mut previous, &batch);
+        fs::write(&public, "- [ ] task").unwrap();
+        let changes = scan.apply(&mut indexes).unwrap();
+        assert!(changes.events.is_empty());
+        assert!(previous.contains_key("A.md"));
+        assert_eq!(indexes.tasks(root).unwrap().task_count(), 1);
     }
 
     #[tokio::test]
