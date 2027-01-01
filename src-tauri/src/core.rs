@@ -2,14 +2,16 @@
 mod attachment_text;
 pub mod attachments;
 pub mod bookmarks;
-pub mod file_styles;
 pub mod dashboard;
+pub mod diagram_catalog;
 pub mod diagrams;
+pub mod file_styles;
 pub mod indexes;
 pub mod links;
 pub mod mentions;
 pub mod move_note;
 pub mod note;
+pub mod ocr;
 pub mod preferences;
 pub mod render;
 pub mod search;

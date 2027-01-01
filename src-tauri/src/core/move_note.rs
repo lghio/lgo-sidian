@@ -11,8 +11,9 @@ use super::{
     note::{read_public_note, read_snapshot, save_note_revised, MAX_NOTE_BYTES},
     types::NoteContent,
     vault::{
-        display_path, is_link, is_public_component, is_public_note_name, is_windows_device_name,
-        list_attachments, normalize_public_note, public_folder_path, public_note_path,
+        display_path, is_link, is_native_diagram_name, is_public_component, is_public_note_name,
+        is_windows_device_name, list_linkable_files, normalize_public_note, public_folder_path,
+        public_note_path,
     },
 };
 
@@ -71,13 +72,21 @@ fn update_links(
         return result;
     };
     for source_old in before.paths() {
-        let source_new = if source_old == old { new } else { source_old.as_str() };
+        let source_new = if source_old == old {
+            new
+        } else {
+            source_old.as_str()
+        };
         let Ok(Some(current)) = read_public_note(root, source_new, MAX_NOTE_BYTES) else {
             continue;
         };
-        let Some(content) =
-            rewrite_links(before, &after, (source_old, source_new), (old, new), &current.content)
-        else {
+        let Some(content) = rewrite_links(
+            before,
+            &after,
+            (source_old, source_new),
+            (old, new),
+            &current.content,
+        ) else {
             continue;
         };
         match save_note_revised(root, source_new, &content, None, Some(&current.revision)) {
@@ -221,7 +230,9 @@ pub fn rename_folder(
         && is_public_component(name)
         && !is_windows_device_name(name))
     {
-        return Err("MOVE_NAME: Nom de dossier invalide (caractères interdits ou nom réservé).".into());
+        return Err(
+            "MOVE_NAME: Nom de dossier invalide (caractères interdits ou nom réservé).".into(),
+        );
     }
     let canonical_root =
         std::fs::canonicalize(root).map_err(|_| "MOVE_FOLDER: Vault inaccessible.")?;
@@ -252,7 +263,10 @@ pub fn rename_folder(
         .collect();
     if let Err(error) = rename_no_replace(&from, &to) {
         let fallback = cfg!(target_os = "linux")
-            && matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported);
+            && matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            );
         // Docker Desktop's Windows bind mounts can reject RENAME_NOREPLACE; a plain
         // rename would replace an empty directory, so the target must not exist.
         if !fallback || std::fs::symlink_metadata(&to).is_ok() {
@@ -290,10 +304,15 @@ fn update_folder_links(
     let Ok(after) = NoteCatalog::build(root) else {
         return result;
     };
-    let targets: std::collections::HashMap<&str, &str> =
-        moved.iter().map(|(old, new)| (old.as_str(), new.as_str())).collect();
+    let targets: std::collections::HashMap<&str, &str> = moved
+        .iter()
+        .map(|(old, new)| (old.as_str(), new.as_str()))
+        .collect();
     for source_old in before.paths() {
-        let source_new = targets.get(source_old.as_str()).copied().unwrap_or(source_old.as_str());
+        let source_new = targets
+            .get(source_old.as_str())
+            .copied()
+            .unwrap_or(source_old.as_str());
         let Ok(Some(current)) = read_public_note(root, source_new, MAX_NOTE_BYTES) else {
             continue;
         };
@@ -304,9 +323,13 @@ fn update_folder_links(
         let mut content = None;
         for old in hit {
             let text = content.as_deref().unwrap_or(current.content.as_str());
-            if let Some(next) =
-                rewrite_links(before, &after, (source_old, source_new), (old, targets[old]), text)
-            {
+            if let Some(next) = rewrite_links(
+                before,
+                &after,
+                (source_old, source_new),
+                (old, targets[old]),
+                text,
+            ) {
                 content = Some(next);
             }
         }
@@ -325,9 +348,10 @@ fn update_folder_links(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenameAttachmentRequest {
-    /// Vault-relative attachment (image or PDF).
+    /// Vault-relative attachment (image or PDF) or native diagram (`.excalidraw`, `.drawio`).
     pub relative_path: String,
-    /// New file name with a supported attachment extension, same folder.
+    /// New file name with a supported attachment extension (a native diagram
+    /// keeps its own extension), same folder.
     pub name: String,
     /// Rewrite the links and embeds of notes that point to the file.
     #[serde(default)]
@@ -338,8 +362,26 @@ pub struct RenameAttachmentRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RenamedAttachment {
     pub relative_path: String,
+    /// Sibling exports renamed with a native `X.excalidraw` (`X.excalidraw.svg|png`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<LinkMove>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links: Option<LinkUpdate>,
+}
+
+/// Files renamed by `rename_attachment`: attachments and native diagrams.
+fn renamable_file(name: &str) -> bool {
+    attachment_mime(name).is_some() || is_native_diagram_name(name)
+}
+
+/// A native diagram keeps its format: `.excalidraw` → `.excalidraw`, `.drawio` → `.drawio`.
+fn same_diagram_format(current: &str, name: &str) -> bool {
+    let extension = |file: &str| {
+        file.rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+    };
+    !is_native_diagram_name(current) && !is_native_diagram_name(name)
+        || extension(current) == extension(name)
 }
 
 /// Obsidian-like attachment rename in place (no clobber). The shells hold the vault lock.
@@ -354,14 +396,14 @@ pub fn rename_attachment(
         && !name.starts_with(['.', ' '])
         && is_public_component(name)
         && !is_windows_device_name(name)
-        && attachment_mime(name).is_some())
+        && renamable_file(name))
     {
         return Err("MOVE_NAME: Nom de fichier invalide (caractères interdits, nom réservé ou extension non prise en charge).".into());
     }
     let relative = request.relative_path.replace('\\', "/");
     if relative.len() > 4096
         || !relative.split('/').all(is_public_component)
-        || attachment_mime(&relative).is_none()
+        || !renamable_file(&relative)
     {
         return Err("MOVE_INVALID: Pièce jointe invalide.".into());
     }
@@ -369,23 +411,31 @@ pub fn rename_attachment(
     if name == current {
         return Err("MOVE_SAME_NAME: Le fichier porte déjà ce nom.".into());
     }
+    if !same_diagram_format(current, name) {
+        return Err("MOVE_NAME: Un diagramme garde son extension (.excalidraw ou .drawio).".into());
+    }
     let directory = public_folder_path(root, parent)?;
     let from = directory.join(current);
     match std::fs::symlink_metadata(&from) {
         Ok(meta) if meta.is_file() && !is_link(&meta) => {}
         _ => return Err(MISSING.into()),
     }
-    let attachments = |root: &Path| {
-        list_attachments(root)
-            .map(|files| NoteCatalog::from_sorted_paths(files.into_iter().map(|f| f.relative_path).collect()))
+    let files = |root: &Path| {
+        list_link_files(root)
+            .map(|files| {
+                NoteCatalog::from_sorted_paths(files.into_iter().map(|f| f.relative_path).collect())
+            })
             .map_err(|_| "MOVE_FOLDER: Vault inaccessible.".to_owned())
     };
-    let before = attachments(root)?;
+    let before = files(root)?;
     let old = before.path(&relative).ok_or(MISSING)?.to_owned();
     let to = directory.join(name);
     if let Err(error) = rename_no_replace(&from, &to) {
         let fallback = cfg!(target_os = "linux")
-            && matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported);
+            && matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            );
         // Same Docker Desktop bind-mount fallback as `rename_folder`.
         let case_only = name.eq_ignore_ascii_case(current);
         if !fallback || (!case_only && std::fs::symlink_metadata(&to).is_ok()) {
@@ -393,16 +443,66 @@ pub fn rename_attachment(
         }
         std::fs::rename(&from, &to).map_err(|error| move_io_error(error, &to))?;
     }
-    let new = if parent.is_empty() { name.to_owned() } else { format!("{parent}/{name}") };
-    let _ = relocate_file_styles(root, &old, &new);
-    indexes.remove_search_entry(&old);
-    let after_files = list_attachments(root).unwrap_or_default();
-    if let Some(meta) = after_files.iter().find(|file| file.relative_path == new) {
-        let _ = indexes.upsert_attachment(meta);
+    let join = |file: &str| {
+        if parent.is_empty() {
+            file.to_owned()
+        } else {
+            format!("{parent}/{file}")
+        }
+    };
+    let new = join(name);
+    let mut moves = vec![(old.clone(), new.clone())];
+    // A native Excalidraw file carries its exports along, unless an Obsidian
+    // note `X.excalidraw.md` (which owns the same export names) exists too.
+    let owned_by_note =
+        |file: &str| std::fs::symlink_metadata(directory.join(format!("{file}.md"))).is_ok();
+    let mut companions = Vec::new();
+    if current.to_ascii_lowercase().ends_with(".excalidraw")
+        && !owned_by_note(current)
+        && !owned_by_note(name)
+    {
+        for extension in ["svg", "png"] {
+            let Some(export) = before
+                .path(&join(&format!("{current}.{extension}")))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let export_name = export.rsplit('/').next().unwrap_or(&export).to_owned();
+            let target_name = format!("{name}.{extension}");
+            let (source, target) = (directory.join(&export_name), directory.join(&target_name));
+            match std::fs::symlink_metadata(&source) {
+                Ok(meta) if meta.is_file() && !is_link(&meta) => {}
+                _ => continue,
+            }
+            // Never replace an existing file: the export then keeps its old name.
+            if rename_no_replace(&source, &target).is_ok() {
+                companions.push(LinkMove {
+                    from: export.clone(),
+                    to: join(&target_name),
+                });
+                moves.push((export, join(&target_name)));
+            }
+        }
+    }
+    let after_files = list_link_files(root).unwrap_or_default();
+    for (old, new) in &moves {
+        let _ = relocate_file_styles(root, old, new);
+        if attachment_mime(old).is_some() {
+            indexes.remove_search_entry(old);
+            if let Some(meta) = after_files.iter().find(|file| &file.relative_path == new) {
+                let _ = indexes.upsert_attachment(meta);
+            }
+        }
     }
     let links = request.update_links.then(|| {
         let mut result = LinkUpdate::default();
-        let after = NoteCatalog::from_sorted_paths(after_files.iter().map(|f| f.relative_path.clone()).collect());
+        let after = NoteCatalog::from_sorted_paths(
+            after_files
+                .iter()
+                .map(|f| f.relative_path.clone())
+                .collect(),
+        );
         let Ok(notes) = NoteCatalog::build(root) else {
             return result;
         };
@@ -410,8 +510,14 @@ pub fn rename_attachment(
             let Ok(Some(current)) = read_public_note(root, source, MAX_NOTE_BYTES) else {
                 continue;
             };
-            let Some(content) = rewrite_file_links(&before, &after, source, (&old, &new), &current.content)
-            else {
+            let mut content: Option<String> = None;
+            for (old, new) in &moves {
+                let text = content.as_deref().unwrap_or(current.content.as_str());
+                if let Some(next) = rewrite_file_links(&before, &after, source, (old, new), text) {
+                    content = Some(next);
+                }
+            }
+            let Some(content) = content else {
                 continue;
             };
             match save_note_revised(root, source, &content, None, Some(&current.revision)) {
@@ -424,11 +530,22 @@ pub fn rename_attachment(
         }
         result
     });
-    Ok(RenamedAttachment { relative_path: new, links })
+    Ok(RenamedAttachment {
+        relative_path: new,
+        companions,
+        links,
+    })
+}
+
+/// Attachments and native diagrams (no notes): the file catalog of link rewrites.
+fn list_link_files(root: &Path) -> Result<Vec<crate::core::types::NoteMeta>, String> {
+    let mut files = list_linkable_files(root)?;
+    files.retain(|file| !is_public_note_name(&file.relative_path));
+    Ok(files)
 }
 
 /// One completed move (note, note inside a renamed folder, or attachment).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkMove {
     pub from: String,
@@ -441,7 +558,7 @@ pub struct LinkMove {
 #[serde(rename_all = "camelCase")]
 pub struct LinkUpdateRequest {
     pub moves: Vec<LinkMove>,
-    /// `true` when the moved files are attachments (images, PDF), not notes.
+    /// `true` when the moved files are attachments (images, PDF) or native diagrams, not notes.
     #[serde(default)]
     pub attachment: bool,
 }
@@ -456,7 +573,11 @@ pub struct LinkUpdatePlan {
 }
 
 fn link_sort(paths: &mut [String]) {
-    paths.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    paths.sort_by(|a, b| {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
+    });
 }
 
 /// A note can only link to `path` if it mentions its file stem, possibly percent-encoded.
@@ -472,13 +593,16 @@ fn stem_of(path: &str, attachment: bool) -> String {
 
 /// Reads candidate notes and computes their new content. No index access, no
 /// lock needed: the writes are revision-checked by [`apply_link_updates`].
-pub fn plan_link_updates(root: &Path, request: &LinkUpdateRequest) -> Result<LinkUpdatePlan, String> {
+pub fn plan_link_updates(
+    root: &Path,
+    request: &LinkUpdateRequest,
+) -> Result<LinkUpdatePlan, String> {
     if request.moves.len() > MAX_LINK_MOVES {
         return Err("LINKS_LIMIT: Trop de fichiers déplacés.".into());
     }
     let notes = NoteCatalog::build(root).map_err(|_| "MOVE_FOLDER: Vault inaccessible.")?;
     let (before, after) = if request.attachment {
-        let files: Vec<String> = list_attachments(root)
+        let files: Vec<String> = list_link_files(root)
             .map_err(|_| "MOVE_FOLDER: Vault inaccessible.")?
             .into_iter()
             .map(|file| file.relative_path)
@@ -501,15 +625,23 @@ pub fn plan_link_updates(root: &Path, request: &LinkUpdateRequest) -> Result<Lin
     if moves.is_empty() {
         return Ok(LinkUpdatePlan::default());
     }
-    let back: std::collections::HashMap<&str, &str> =
-        moves.iter().map(|(from, to)| (to.as_str(), from.as_str())).collect();
+    let back: std::collections::HashMap<&str, &str> = moves
+        .iter()
+        .map(|(from, to)| (to.as_str(), from.as_str()))
+        .collect();
     let mut before_paths: Vec<String> = before
         .into_iter()
-        .map(|path| back.get(path.as_str()).map_or(path, |from| (*from).to_owned()))
+        .map(|path| {
+            back.get(path.as_str())
+                .map_or(path, |from| (*from).to_owned())
+        })
         .collect();
     link_sort(&mut before_paths);
     let before_catalog = NoteCatalog::from_sorted_paths(before_paths);
-    let stems: Vec<String> = moves.iter().map(|(from, _)| stem_of(from, request.attachment)).collect();
+    let stems: Vec<String> = moves
+        .iter()
+        .map(|(from, _)| stem_of(from, request.attachment))
+        .collect();
     let mut plan = LinkUpdatePlan::default();
     for source_new in notes.paths() {
         let Ok(Some(current)) = read_public_note(root, source_new, MAX_NOTE_BYTES) else {
@@ -520,7 +652,9 @@ pub fn plan_link_updates(root: &Path, request: &LinkUpdateRequest) -> Result<Lin
         let source_old = if request.attachment {
             source_new.as_str()
         } else {
-            back.get(source_new.as_str()).copied().unwrap_or(source_new.as_str())
+            back.get(source_new.as_str())
+                .copied()
+                .unwrap_or(source_new.as_str())
         };
         // A single moved note also needs its own relative links rebased.
         let relocated = moves.len() == 1 && source_old != source_new.as_str();
@@ -531,23 +665,40 @@ pub fn plan_link_updates(root: &Path, request: &LinkUpdateRequest) -> Result<Lin
             }
             let text = content.as_deref().unwrap_or(current.content.as_str());
             let next = if request.attachment {
-                rewrite_file_links(&before_catalog, &after_catalog, source_new, (old, new), text)
+                rewrite_file_links(
+                    &before_catalog,
+                    &after_catalog,
+                    source_new,
+                    (old, new),
+                    text,
+                )
             } else {
-                rewrite_links(&before_catalog, &after_catalog, (source_old, source_new), (old, new), text)
+                rewrite_links(
+                    &before_catalog,
+                    &after_catalog,
+                    (source_old, source_new),
+                    (old, new),
+                    text,
+                )
             };
             if next.is_some() {
                 content = next;
             }
         }
         if let Some(content) = content {
-            plan.writes.push((source_new.clone(), current.revision, content));
+            plan.writes
+                .push((source_new.clone(), current.revision, content));
         }
     }
     Ok(plan)
 }
 
 /// Applies a plan under the vault lock; a note edited meanwhile is reported as failed.
-pub fn apply_link_updates(root: &Path, indexes: &mut VaultIndexes, plan: LinkUpdatePlan) -> LinkUpdate {
+pub fn apply_link_updates(
+    root: &Path,
+    indexes: &mut VaultIndexes,
+    plan: LinkUpdatePlan,
+) -> LinkUpdate {
     let mut result = LinkUpdate::default();
     for (path, revision, content) in plan.writes {
         match save_note_revised(root, &path, &content, None, Some(&revision)) {
@@ -637,7 +788,11 @@ mod tests {
         let root = fixture.path();
         fs::create_dir_all(root.join("Projets/Sous")).unwrap();
         fs::create_dir(root.join("Autre")).unwrap();
-        fs::write(root.join("Projets/Plan.md"), "Voir [[Plan#Haut]] et [[#Local]].\n").unwrap();
+        fs::write(
+            root.join("Projets/Plan.md"),
+            "Voir [[Plan#Haut]] et [[#Local]].\n",
+        )
+        .unwrap();
         fs::write(root.join("Autre/Plan B.md"), "homonyme").unwrap();
         fs::write(
             root.join("Projets/Liens.md"),
@@ -650,7 +805,11 @@ mod tests {
             ),
         )
         .unwrap();
-        fs::write(root.join("Projets/Sous/Loin.md"), "[up](../Plan.md) [[Plan]]").unwrap();
+        fs::write(
+            root.join("Projets/Sous/Loin.md"),
+            "[up](../Plan.md) [[Plan]]",
+        )
+        .unwrap();
         fs::write(root.join("Racine.md"), "[[Projets/Plan]] [[Plan]]").unwrap();
         let before = read_note(root, "Projets/Plan.md").unwrap();
         let mut indexes = VaultIndexes::default();
@@ -678,16 +837,27 @@ mod tests {
             )
         );
         // A bare name that would now resolve elsewhere gets the vault path.
-        assert_eq!(read("Projets/Sous/Loin.md"), "[up](../Plan%20B.md) [[Projets/Plan B]]");
+        assert_eq!(
+            read("Projets/Sous/Loin.md"),
+            "[up](../Plan%20B.md) [[Projets/Plan B]]"
+        );
         assert_eq!(read("Racine.md"), "[[Projets/Plan B]] [[Projets/Plan B]]");
         assert_eq!(read("Autre/Plan B.md"), "homonyme");
-        assert_eq!(read("Projets/Plan B.md"), "Voir [[Plan B#Haut]] et [[#Local]].\n");
+        assert_eq!(
+            read("Projets/Plan B.md"),
+            "Voir [[Plan B#Haut]] et [[#Local]].\n"
+        );
         assert_eq!(moved.note.content, "Voir [[Plan B#Haut]] et [[#Local]].\n");
         let mut updated = links.updated;
         updated.sort();
         assert_eq!(
             updated,
-            ["Projets/Liens.md", "Projets/Plan B.md", "Projets/Sous/Loin.md", "Racine.md"]
+            [
+                "Projets/Liens.md",
+                "Projets/Plan B.md",
+                "Projets/Sous/Loin.md",
+                "Racine.md"
+            ]
         );
     }
 
@@ -696,7 +866,11 @@ mod tests {
         let setup = |root: &Path| {
             fs::create_dir_all(root.join("A/B")).unwrap();
             fs::create_dir(root.join("C")).unwrap();
-            fs::write(root.join("A/Note.md"), "[s](B/Sib.md) [[Sib]] ![i](img.png)").unwrap();
+            fs::write(
+                root.join("A/Note.md"),
+                "[s](B/Sib.md) [[Sib]] ![i](img.png)",
+            )
+            .unwrap();
             fs::write(root.join("A/B/Sib.md"), "[n](../Note.md)").unwrap();
             fs::write(root.join("A/img.png"), b"png").unwrap();
         };
@@ -705,7 +879,15 @@ mod tests {
         setup(inline.path());
         let note = read_note(inline.path(), "A/Note.md").unwrap();
         let mut indexes = VaultIndexes::default();
-        move_note(inline.path(), &mut indexes, MoveRequest { update_links: true, ..request(&note, "C") }).unwrap();
+        move_note(
+            inline.path(),
+            &mut indexes,
+            MoveRequest {
+                update_links: true,
+                ..request(&note, "C")
+            },
+        )
+        .unwrap();
 
         let deferred = tempfile::tempdir().unwrap();
         let root = deferred.path();
@@ -713,10 +895,17 @@ mod tests {
         let note = read_note(root, "A/Note.md").unwrap();
         move_note(root, &mut indexes, request(&note, "C")).unwrap();
         let update = LinkUpdateRequest {
-            moves: vec![LinkMove { from: "A/Note.md".into(), to: "C/Note.md".into() }],
+            moves: vec![LinkMove {
+                from: "A/Note.md".into(),
+                to: "C/Note.md".into(),
+            }],
             attachment: false,
         };
-        apply_link_updates(root, &mut indexes, plan_link_updates(root, &update).unwrap());
+        apply_link_updates(
+            root,
+            &mut indexes,
+            plan_link_updates(root, &update).unwrap(),
+        );
         for path in paths {
             assert_eq!(
                 fs::read_to_string(root.join(path)).unwrap(),
@@ -724,7 +913,10 @@ mod tests {
                 "{path}"
             );
         }
-        assert_eq!(fs::read_to_string(root.join("A/B/Sib.md")).unwrap(), "[n](../../C/Note.md)");
+        assert_eq!(
+            fs::read_to_string(root.join("A/B/Sib.md")).unwrap(),
+            "[n](../../C/Note.md)"
+        );
     }
 
     #[test]
@@ -734,14 +926,28 @@ mod tests {
             fs::create_dir(root.join("Autre")).unwrap();
             fs::write(root.join("Projets/Plan.md"), "Voir [[Plan#Haut]].\n").unwrap();
             fs::write(root.join("Autre/Plan B.md"), "homonyme").unwrap();
-            fs::write(root.join("Projets/Liens.md"), "[[Plan|a]] [md](Plan.md#t) `[[Plan]]`").unwrap();
-            fs::write(root.join("Projets/Sous/Loin.md"), "[up](../Plan.md) [[Plan]]").unwrap();
+            fs::write(
+                root.join("Projets/Liens.md"),
+                "[[Plan|a]] [md](Plan.md#t) `[[Plan]]`",
+            )
+            .unwrap();
+            fs::write(
+                root.join("Projets/Sous/Loin.md"),
+                "[up](../Plan.md) [[Plan]]",
+            )
+            .unwrap();
             fs::write(root.join("Racine.md"), "[[Projets/Plan]] [[plan]]").unwrap();
             fs::write(root.join("Neutre.md"), "rien %20 ici").unwrap();
         };
         let read_all = |root: &Path| {
-            ["Projets/Plan B.md", "Projets/Liens.md", "Projets/Sous/Loin.md", "Racine.md", "Neutre.md"]
-                .map(|path| fs::read_to_string(root.join(path)).unwrap())
+            [
+                "Projets/Plan B.md",
+                "Projets/Liens.md",
+                "Projets/Sous/Loin.md",
+                "Racine.md",
+                "Neutre.md",
+            ]
+            .map(|path| fs::read_to_string(root.join(path)).unwrap())
         };
         let inline = tempfile::tempdir().unwrap();
         setup(inline.path());
@@ -750,7 +956,11 @@ mod tests {
         move_note(
             inline.path(),
             &mut indexes,
-            MoveRequest { name: Some("Plan B.md".into()), update_links: true, ..request(&note, "Projets") },
+            MoveRequest {
+                name: Some("Plan B.md".into()),
+                update_links: true,
+                ..request(&note, "Projets")
+            },
         )
         .unwrap();
 
@@ -761,12 +971,18 @@ mod tests {
         let moved = move_note(
             root,
             &mut indexes,
-            MoveRequest { name: Some("Plan B.md".into()), ..request(&note, "Projets") },
+            MoveRequest {
+                name: Some("Plan B.md".into()),
+                ..request(&note, "Projets")
+            },
         )
         .unwrap();
         assert!(moved.links.is_none());
         let update = LinkUpdateRequest {
-            moves: vec![LinkMove { from: "Projets/Plan.md".into(), to: "Projets/Plan B.md".into() }],
+            moves: vec![LinkMove {
+                from: "Projets/Plan.md".into(),
+                to: "Projets/Plan B.md".into(),
+            }],
             attachment: false,
         };
         let plan = plan_link_updates(root, &update).unwrap();
@@ -785,9 +1001,20 @@ mod tests {
         fs::write(root.join("Source.md"), "[[A]]").unwrap();
         let note = read_note(root, "A.md").unwrap();
         let mut indexes = VaultIndexes::default();
-        move_note(root, &mut indexes, MoveRequest { name: Some("B.md".into()), ..request(&note, "") }).unwrap();
+        move_note(
+            root,
+            &mut indexes,
+            MoveRequest {
+                name: Some("B.md".into()),
+                ..request(&note, "")
+            },
+        )
+        .unwrap();
         let update = LinkUpdateRequest {
-            moves: vec![LinkMove { from: "A.md".into(), to: "B.md".into() }],
+            moves: vec![LinkMove {
+                from: "A.md".into(),
+                to: "B.md".into(),
+            }],
             attachment: false,
         };
         let plan = plan_link_updates(root, &update).unwrap();
@@ -795,10 +1022,16 @@ mod tests {
         fs::write(root.join("Source.md"), "[[A]] modifié").unwrap();
         let links = apply_link_updates(root, &mut indexes, plan);
         assert_eq!(links.failed, ["Source.md"]);
-        assert_eq!(fs::read_to_string(root.join("Source.md")).unwrap(), "[[A]] modifié");
+        assert_eq!(
+            fs::read_to_string(root.join("Source.md")).unwrap(),
+            "[[A]] modifié"
+        );
         // Unknown destination: nothing to do.
         let none = LinkUpdateRequest {
-            moves: vec![LinkMove { from: "A.md".into(), to: "Absent.md".into() }],
+            moves: vec![LinkMove {
+                from: "A.md".into(),
+                to: "Absent.md".into(),
+            }],
             attachment: false,
         };
         assert!(plan_link_updates(root, &none).unwrap().writes.is_empty());
@@ -811,11 +1044,18 @@ mod tests {
         fs::write(root.join("new image.png"), [0x89, b'P', b'N', b'G']).unwrap();
         fs::write(root.join("Note.md"), "![[old.png]] ![i](old.png) [[Autre]]").unwrap();
         let update = LinkUpdateRequest {
-            moves: vec![LinkMove { from: "old.png".into(), to: "new image.png".into() }],
+            moves: vec![LinkMove {
+                from: "old.png".into(),
+                to: "new image.png".into(),
+            }],
             attachment: true,
         };
         let mut indexes = VaultIndexes::default();
-        let links = apply_link_updates(root, &mut indexes, plan_link_updates(root, &update).unwrap());
+        let links = apply_link_updates(
+            root,
+            &mut indexes,
+            plan_link_updates(root, &update).unwrap(),
+        );
         assert_eq!(links.updated, ["Note.md"]);
         assert_eq!(
             fs::read_to_string(root.join("Note.md")).unwrap(),
@@ -853,7 +1093,10 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(fs::read_to_string(root.join("Dossier/Prise.md")).unwrap(), "autre");
+        assert_eq!(
+            fs::read_to_string(root.join("Dossier/Prise.md")).unwrap(),
+            "autre"
+        );
         let renamed = move_note(root, &mut indexes, rename(&before, "Été 2026.md")).unwrap();
         assert_eq!(renamed.note.relative_path, "Dossier/Été 2026.md");
         assert_eq!(renamed.bookmarks.unwrap(), ["Dossier/Été 2026.md"]);
@@ -1094,15 +1337,27 @@ mod tests {
         let renamed = rename_folder(
             root,
             &mut indexes,
-            RenameFolderRequest { folder: "Projets".into(), name: "Archive".into(), update_links: false },
+            RenameFolderRequest {
+                folder: "Projets".into(),
+                name: "Archive".into(),
+                update_links: false,
+            },
         )
         .unwrap();
         assert!(renamed.links.is_none());
         let update = LinkUpdateRequest {
-            moves: renamed.notes.into_iter().map(|(from, to)| LinkMove { from, to }).collect(),
+            moves: renamed
+                .notes
+                .into_iter()
+                .map(|(from, to)| LinkMove { from, to })
+                .collect(),
             attachment: false,
         };
-        let links = apply_link_updates(root, &mut indexes, plan_link_updates(root, &update).unwrap());
+        let links = apply_link_updates(
+            root,
+            &mut indexes,
+            plan_link_updates(root, &update).unwrap(),
+        );
         assert!(links.failed.is_empty());
         let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
         assert_eq!(
@@ -1134,7 +1389,12 @@ mod tests {
             name: name.into(),
             update_links: true,
         };
-        for (folder, name) in [("Projets", "Pris"), ("", "X"), ("Projets", "a/b"), ("Projets", "CON")] {
+        for (folder, name) in [
+            ("Projets", "Pris"),
+            ("", "X"),
+            ("Projets", "a/b"),
+            ("Projets", "CON"),
+        ] {
             assert!(rename_folder(root, &mut indexes, rename(folder, name)).is_err());
         }
         assert!(root.join("Projets/Plan.md").is_file() && root.join("Pris").is_dir());
@@ -1176,7 +1436,12 @@ mod tests {
             name: name.into(),
             update_links: true,
         };
-        for (path, name) in [("img/a.png", "pris.png"), ("img/a.png", "b.md"), ("img/a.png", "x/b.png"), ("img/none.png", "b.png")] {
+        for (path, name) in [
+            ("img/a.png", "pris.png"),
+            ("img/a.png", "b.md"),
+            ("img/a.png", "x/b.png"),
+            ("img/none.png", "b.png"),
+        ] {
             assert!(rename_attachment(root, &mut indexes, rename(path, name)).is_err());
         }
         let renamed = rename_attachment(root, &mut indexes, rename("img/a.png", "b.png")).unwrap();
@@ -1187,5 +1452,114 @@ mod tests {
             "![[b.png|200]] ![[img/b.png]] [[a]] ![x](img/b.png) `![[a.png]]`"
         );
         assert_eq!(renamed.links.unwrap().updated, ["Note.md"]);
+    }
+
+    #[test]
+    fn rename_native_diagram_moves_its_exports_and_rewrites_links() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir(root.join("Plans")).unwrap();
+        fs::write(root.join("Plans/Flow.excalidraw"), "{}").unwrap();
+        fs::write(root.join("Plans/Flow.excalidraw.svg"), "<svg/>").unwrap();
+        fs::write(root.join("Plans/Flow.excalidraw.png"), "png").unwrap();
+        fs::write(root.join("Plans/Net.drawio"), "<mxfile/>").unwrap();
+        fs::write(
+            root.join("Note.md"),
+            "![[Plans/Flow.excalidraw]] [[Plans/Flow.excalidraw|alias]] ![[Flow.excalidraw.svg]] ![p](Plans/Flow.excalidraw.png) [[Plans/Net.drawio]]",
+        )
+        .unwrap();
+        let mut indexes = VaultIndexes::default();
+        let rename = |path: &str, name: &str| RenameAttachmentRequest {
+            relative_path: path.into(),
+            name: name.into(),
+            update_links: true,
+        };
+        // A native diagram keeps its format; traversal and notes are refused.
+        for (path, name) in [
+            ("Plans/Flow.excalidraw", "Flow.drawio"),
+            ("Plans/Flow.excalidraw", "Flow.png"),
+            ("Plans/Flow.excalidraw", "../Flow.excalidraw"),
+            ("../Flow.excalidraw", "Other.excalidraw"),
+            ("Note.md", "Other.excalidraw"),
+        ] {
+            assert!(
+                rename_attachment(root, &mut indexes, rename(path, name)).is_err(),
+                "{path} → {name}"
+            );
+        }
+        let renamed = rename_attachment(
+            root,
+            &mut indexes,
+            rename("Plans/Flow.excalidraw", "Process.excalidraw"),
+        )
+        .unwrap();
+        assert_eq!(renamed.relative_path, "Plans/Process.excalidraw");
+        let companions: Vec<_> = renamed
+            .companions
+            .iter()
+            .map(|m| (m.from.as_str(), m.to.as_str()))
+            .collect();
+        assert_eq!(
+            companions,
+            [
+                ("Plans/Flow.excalidraw.svg", "Plans/Process.excalidraw.svg"),
+                ("Plans/Flow.excalidraw.png", "Plans/Process.excalidraw.png")
+            ]
+        );
+        for path in [
+            "Process.excalidraw",
+            "Process.excalidraw.svg",
+            "Process.excalidraw.png",
+        ] {
+            assert!(root.join("Plans").join(path).is_file(), "{path}");
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("Note.md")).unwrap(),
+            "![[Plans/Process.excalidraw]] [[Plans/Process.excalidraw|alias]] ![[Process.excalidraw.svg]] ![p](Plans/Process.excalidraw.png) [[Plans/Net.drawio]]"
+        );
+        // Deferred rewrite (the sidebar path) also covers native diagrams.
+        fs::rename(
+            root.join("Plans/Net.drawio"),
+            root.join("Plans/Network.drawio"),
+        )
+        .unwrap();
+        let update = LinkUpdateRequest {
+            moves: vec![LinkMove {
+                from: "Plans/Net.drawio".into(),
+                to: "Plans/Network.drawio".into(),
+            }],
+            attachment: true,
+        };
+        let links = apply_link_updates(
+            root,
+            &mut indexes,
+            plan_link_updates(root, &update).unwrap(),
+        );
+        assert_eq!(links.updated, ["Note.md"]);
+        assert!(fs::read_to_string(root.join("Note.md"))
+            .unwrap()
+            .ends_with("[[Plans/Network.drawio]]"));
+    }
+
+    #[test]
+    fn excalidraw_exports_owned_by_a_note_stay_in_place() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::write(root.join("X.excalidraw"), "{}").unwrap();
+        fs::write(root.join("X.excalidraw.md"), "# drawing").unwrap();
+        fs::write(root.join("X.excalidraw.svg"), "<svg/>").unwrap();
+        let mut indexes = VaultIndexes::default();
+        let renamed = rename_attachment(
+            root,
+            &mut indexes,
+            RenameAttachmentRequest {
+                relative_path: "X.excalidraw".into(),
+                name: "Y.excalidraw".into(),
+                update_links: false,
+            },
+        )
+        .unwrap();
+        assert!(renamed.companions.is_empty());
+        assert!(root.join("X.excalidraw.svg").is_file());
     }
 }

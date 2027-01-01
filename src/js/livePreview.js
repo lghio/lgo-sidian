@@ -12,6 +12,7 @@ import { isBlockImageEmbed, parseImageEmbed } from './vaultImages.js';
 import { docFrontmatter, propertiesDecoration } from './liveProperties.js';
 import { findInlineMath, isMermaidFence, mathBlockAt } from './richContent.js';
 import { hydrateRich, releaseRich, scheduleRich } from './richRender.js';
+import { codeLanguageClass, highlightCodeBlocks } from './codeHighlight.js';
 
 // Rendu « Live Preview » façon VS Code / Obsidian :
 // - le document reste du Markdown brut ;
@@ -235,9 +236,13 @@ class CodeBlockWidget extends WidgetType {
     const pre = document.createElement('pre');
     pre.className = 'lp-codeblock';
     const code = document.createElement('code');
+    const langClass = codeLanguageClass(this.lang);
+    if (langClass) code.className = langClass;
     code.textContent = this.lines.join('\n');
     pre.appendChild(code);
     wrap.appendChild(pre);
+    // Same highlighting as Reading (Python, PowerShell…): spans + `hl-*` classes only.
+    if (langClass) void highlightCodeBlocks(wrap, { detached: true });
     return wrap;
   }
   ignoreEvent() { return true; }

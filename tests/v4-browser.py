@@ -14,6 +14,7 @@ import re
 from runpy import run_path
 import shutil
 from tempfile import mkdtemp
+from time import monotonic
 from traceback import format_exc
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -619,7 +620,7 @@ def outline(page, vault, _):
     words = len(re.findall(r"[^\W_]+(?:['’._-][^\W_]+)*", body))
     chars = len(body.replace("\n", ""))
     count = page.locator("#wordCount")
-    items = page.locator("#noteList .outline-item")
+    items = page.locator("#detailOutlineList .outline-item")
     active_line = page.locator(".cm-activeLine")
     open_file(page, "A.md")
     open_file(page, "Plan.md", new_tab=True)
@@ -635,8 +636,8 @@ def outline(page, vault, _):
     expect(count).to_have_class(re.compile(r"\bis-selection\b"))
     print("PASS: compteur note hors frontmatter puis sélection, singulier FR", flush=True)
 
-    page.locator("#viewOutlineBtn").click()
-    expect(page.locator("#viewOutlineBtn")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#detailPanelBtn")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#detailPanel")).to_be_visible()
     expect(items).to_have_text(["Intro", "Section B", "Détail C"])
     expect(items.nth(0)).to_have_attribute("aria-current", "location")
     items.nth(2).click()
@@ -667,13 +668,13 @@ def outline(page, vault, _):
     print("PASS: Lecture — clic sur un titre fait défiler l’aperçu", flush=True)
 
     tab(page, "A.md").click()
-    expect(page.locator("#viewOutlineBtn")).to_have_attribute("aria-pressed", "true")
-    expect(page.locator("#noteList .outline-empty")).to_have_text("Aucun titre dans cette note.")
+    expect(page.locator("#detailPanel")).to_be_visible()
+    expect(page.locator("#detailOutlineList .outline-empty")).to_have_text("Aucun titre dans cette note.")
     page.locator("#languageSelect").select_option("en")
-    expect(page.locator("#noteList .outline-empty")).to_have_text("No headings in this note.")
+    expect(page.locator("#detailOutlineList .outline-empty")).to_have_text("No headings in this note.")
     expect(count).to_have_text(re.compile(r"^\d+ words · \d+ characters$"))
     page.locator("#dashboardBtn").click()
-    expect(page.locator("#noteList .outline-empty")).to_have_text("No open note. Open a note to see its outline.")
+    expect(page.locator("#detailPanel")).to_be_hidden()
     print("PASS: changement de note, état vide, EN, Dashboard sans note", flush=True)
 
 
@@ -980,32 +981,338 @@ def mermaid_math(page, vault, _):
     assert csp == [], csp
     print("PASS: aucune violation CSP (script/style/font) ni erreur console CSP", flush=True)
 
-def move_note(page, vault, _):
+DESTINATION_FOLDERS = "/api/vault/folders"
+DESTINATION_MOVE = "/api/vault/move-note"
+
+
+def destination_reply(path, method="POST"):
+    return lambda response: response.request.method == method and urlsplit(response.url).path == path
+
+
+def destination_writes(requests):
+    return [(method, path) for method, path in requests if
+            (method == "POST" and path in (DESTINATION_FOLDERS, DESTINATION_MOVE, "/api/notes"))
+            or (method in ("PUT", "DELETE") and path.startswith("/api/notes/"))]
+
+
+def selected_destination(page):
+    return page.locator('#moveFolders [role="option"][aria-selected="true"]')
+
+
+def wait_for_destination_tree(page):
+    # The picker restarts the watcher. Even a poll with `since` can deliver
+    # the copy's write and schedule another tree rebuild, closing the menu.
+    # Wait for a quiet incremental poll, not the headers of a pending batch.
+    deadline = monotonic() + 10
+    while (remaining := deadline - monotonic()) > 0:
+        response = page.wait_for_event(
+            "response", lambda r: r.ok and "/api/vault/events?since=" in r.url,
+            timeout=max(1, int(remaining * 1000)),
+        )
+        batch = response.json()
+        if not batch["events"] and not batch["resync"]:
+            return
+    raise AssertionError("The fixture watcher did not reach a quiet incremental poll")
+
+
+def move_note(page, vault, requests):
+    source = vault / "Tools/mermaid.md"
+    original = source.read_bytes()
     folder(page, "Tools").click()
-    item(page, "Tools/mermaid.md").click(button="right")
-    page.locator("#fileContextMenu").get_by_role("menuitem", name="Déplacer vers…").click()
+    open_file(page, "Tools/mermaid.md")
+    wait_for_destination_tree(page)
+    item(page, "Tools/mermaid.md").press("Shift+F10")
+    page.locator("#fileContextMenu").get_by_role("menuitem", name="Déplacer vers…", exact=True).press("Enter")
     dialog = page.locator("#moveDialog")
+    field = page.locator("#moveInput")
+    options = page.locator("#moveFolders").get_by_role("option")
+    status = page.locator("#moveStatus")
+    create = page.locator("#moveCreateFolderBtn")
+    submit = page.locator("#moveSubmitBtn")
     expect(dialog).to_be_visible()
     expect(page.locator("#moveSource")).to_have_text("Tools/mermaid.md")
-    page.locator("#moveInput").fill("zzz_Perso/tests")
-    expect(page.locator("#moveFolders").get_by_role("option").first).to_have_text("zzz_Perso/tests")
-    page.locator("#moveInput").press("Enter")
+    expect(field).to_be_focused()
+    expect(page.get_by_role("option", name="/ — Racine du vault", exact=True)).to_be_visible()
+    expect(page.get_by_role("option", name="Tools", exact=True)).to_have_count(0)
+    expect(submit).to_have_text("Déplacer")
+
+    field.fill("zzz_perso/tests")
+    expect(selected_destination(page)).to_have_text("zzz_Perso/tests")
+    field.press("Escape")
     expect(dialog).to_be_hidden()
-    assert (vault / "zzz_Perso/tests/mermaid.md").exists() and not (vault / "Tools/mermaid.md").exists()
-    expect(page.locator("#noteTitle")).to_have_text("zzz_Perso/tests/mermaid.md")
-    print("PASS: Déplacer vers… depuis le menu, sans question, liens en arrière-plan, dialogue fermé", flush=True)
+    assert destination_writes(requests) == []
+    assert source.read_bytes() == original
+    assert list((vault / "zzz_Perso/tests").iterdir()) == []
+    page.keyboard.press("Control+Shift+m")
+    expect(dialog).to_be_visible()
+    expect(page.get_by_role("option", name="Vide", exact=True)).to_be_visible()
+    print("PASS: annulation du déplacement par Échap, 0 mutation HTTP ou disque", flush=True)
+
+    field.fill("Vide/Créé/Enfant")
+    expect(create).to_be_enabled()
+    expect(submit).to_be_disabled()
+    field.press("Enter")
+    assert destination_writes(requests) == []
+    assert not (vault / "Vide/Créé").exists()
+    field.press("Shift+Enter")
+    expect(status).to_contain_text("Dossier créé et sélectionné")
+    expect(selected_destination(page)).to_have_text("Vide/Créé/Enfant")
+    assert list((vault / "Vide/Créé/Enfant").iterdir()) == []
+    assert source.read_bytes() == original
+    assert destination_writes(requests) == [("POST", DESTINATION_FOLDERS)] * 2
+
+    target = "Équipe/À classer/Bouton"
+    field.fill(target)
+    with page.expect_response(destination_reply(DESTINATION_FOLDERS)) as created:
+        create.click()
+    assert created.value.status == 201, created.value.status
+    expect(status).to_contain_text("Dossier créé et sélectionné")
+    expect(selected_destination(page)).to_have_text(target)
+    expect(dialog).to_be_visible()
+    assert list((vault / target).iterdir()) == []
+    assert source.read_bytes() == original
+    assert destination_writes(requests) == [("POST", DESTINATION_FOLDERS)] * 3
+    print("PASS: Entrée seule ne crée rien ; Maj+Entrée crée deux niveaux et le bouton un niveau, sans déplacer (HTTP 201 bouton)", flush=True)
+
+    # A second client creates the directory after the picker has listed it.
+    field.fill("Vide/Course")
+    (vault / "Vide/Course").mkdir()
+    (vault / "Vide/Course/garde.txt").write_bytes(b"keep")
+    with page.expect_response(destination_reply(DESTINATION_FOLDERS)) as conflict:
+        create.click()
+    assert conflict.value.status == 409, conflict.value.status
+    assert conflict.value.json()["code"] == "folder_exists"
+    expect(status).to_contain_text("déjà utilisé")
+    assert source.read_bytes() == original
+    assert (vault / "Vide/Course/garde.txt").read_bytes() == b"keep"
+
+    field.fill("Vide/Autre vault")
+    route_url = re.compile(r"/api/vault/folders\?")
+
+    def stale_root(route):
+        # The web fixture cannot switch its configured vault. Replay only this
+        # mutation with a mismatched root, letting the real server reject it.
+        route.fulfill(response=route.fetch(url=route.request.url.split("?")[0] + "?expectedRoot=stale-fixture"))
+
+    page.route(route_url, stale_root, times=1)
+    with page.expect_response(destination_reply(DESTINATION_FOLDERS)) as stale:
+        create.click()
+    assert stale.value.status == 409, stale.value.status
+    assert stale.value.json()["code"] == "VAULT_CHANGED"
+    expect(status).to_contain_text("le vault a changé")
+    assert not (vault / "Vide/Autre vault").exists()
+    assert destination_writes(requests) == [("POST", DESTINATION_FOLDERS)] * 5
+    print("PASS: deux HTTP 409 réels sur la création (folder_exists concurrent et expectedRoot modifié → VAULT_CHANGED), sans écrasement", flush=True)
+
+    field.fill("eQUIPE\\a CLASSER/bOUTON")
+    expect(options).to_have_text([target])
+    with page.expect_response(destination_reply(DESTINATION_MOVE)) as moved, \
+            page.expect_response(destination_reply("/api/links/update")) as links:
+        field.press("Enter")
+    assert moved.value.status == 200, moved.value.status
+    assert links.value.status == 200, links.value.status
+    expect(dialog).to_be_hidden()
+    path = f"{target}/mermaid.md"
+    assert (vault / path).read_bytes() == original and not source.exists()
+    expect(tab(page, path)).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#noteTitle")).to_have_text(path)
+    assert (vault / "Lien.md").read_text(encoding="utf-8") == f"[[{target}/mermaid]]\n"
+    print("PASS: déplacement clavier (HTTP 200), filtre casse/accents et séparateur Windows, octets/onglet conservés, lien réécrit", flush=True)
+
+    # The picker pauses the watcher; the real move must still verify revision.
+    concurrent = vault / "Tools/Concurrent.md"
+    open_file(page, "Tools/Concurrent.md")
+    page.keyboard.press("Control+Shift+m")
+    expect(page.locator("#moveSource")).to_have_text("Tools/Concurrent.md")
+    field.fill("zzZ_pERSO/TeStS")
+    expect(selected_destination(page)).to_have_text("zzz_Perso/tests")
+    assert list((vault / "zzz_Perso/tests").iterdir()) == []
+    external = b"Modification externe pendant le dialogue\r\n"
+    concurrent.write_bytes(external)
+    with page.expect_response(destination_reply(DESTINATION_MOVE)) as race:
+        submit.click()
+    assert race.value.status == 409, race.value.status
+    assert race.value.json()["error"].startswith("CONFLICT:")
+    expect(dialog).to_be_visible()
+    expect(status).to_contain_text("La note source ou le vault a changé")
+    assert concurrent.read_bytes() == external
+    assert not (vault / "zzz_Perso/tests/Concurrent.md").exists()
+    field.press("Escape")
+    expect(dialog).to_be_hidden()
+    print("PASS: raccourci Ctrl+Maj+M, dossier physique vide proposé ; déplacement refusé (HTTP 409 révision), source externe intacte", flush=True)
+
+    expect(page.locator(".cm-content")).to_contain_text("Modification externe pendant le dialogue")
+    page.keyboard.press("Control+Shift+m")
+    field.fill("Vide/Créé/Enfant")
+    expect(selected_destination(page)).to_have_text("Vide/Créé/Enfant")
+    with page.expect_response(destination_reply(DESTINATION_MOVE)) as retried:
+        submit.click()
+    assert retried.value.status == 200, retried.value.status
+    expect(dialog).to_be_hidden()
+    path = "Vide/Créé/Enfant/Concurrent.md"
+    expect(tab(page, path)).to_have_attribute("aria-selected", "true")
+    assert (vault / path).read_bytes() == external and not concurrent.exists()
+    print("PASS: déplacement par bouton après resynchronisation (HTTP 200), révision externe conservée", flush=True)
 
 
-def copy_note(page, vault, _):
-    folder(page, "Tools").click()
-    source = (vault / "Tools/mermaid.md").read_bytes()
-    for expected in ("Tools/mermaid 1.md", "Tools/mermaid 1 (2).md"):
-        item(page, "Tools/mermaid.md").click(button="right")
-        page.locator("#fileContextMenu").get_by_role("menuitem", name="Faire une copie").click()
+def copy_note(page, vault, requests):
+    folder(page, "Tools").tap()
+    note = item(page, "Tools/mermaid.md")
+    trigger = note.locator("..").locator(".file-context-trigger")
+    dialog = page.locator("#moveDialog")
+    field = page.locator("#moveInput")
+    options = page.locator("#moveFolders").get_by_role("option")
+    submit = page.locator("#moveSubmitBtn")
+    source = vault / "Tools/mermaid.md"
+    original = source.read_bytes()
+    action = page.locator("#fileContextMenu").get_by_role("menuitem", name="Faire une copie", exact=True)
+
+    def start():
+        wait_for_destination_tree(page)
+        trigger.tap()
+        expect(action).to_be_visible()
+        action.tap()
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_role("heading")).to_have_text("Faire une copie")
+        expect(page.locator("#moveSource")).to_have_text("Tools/mermaid.md")
+        expect(field).to_be_focused()
+        expect(selected_destination(page)).to_have_text("Tools")
+        expect(submit).to_have_text("Copier")
+
+    before = {path.relative_to(vault): path.read_bytes() for path in vault.rglob("*.md")}
+    for cancel in (lambda: field.press("Escape"), lambda: page.locator("#moveCloseBtn").tap()):
+        start()
+        field.fill("vide")
+        expect(selected_destination(page)).to_have_text("Vide")
+        cancel()
+        expect(dialog).to_be_hidden()
+        assert destination_writes(requests) == []
+        assert {path.relative_to(vault): path.read_bytes() for path in vault.rglob("*.md")} == before
+        assert list((vault / "Vide").iterdir()) == []
+    print("PASS: annulation Échap et bouton tactile, 0 requête de mutation, notes et dossier vide inchangés", flush=True)
+
+    for expected, select, confirm in (
+        ("Tools/mermaid 1.md", lambda: None, lambda: field.press("Enter")),
+        ("Tools/mermaid 1 (2).md", lambda: None, submit.tap),
+        ("mermaid 1.md", lambda: page.get_by_role("option", name="/ — Racine du vault", exact=True).tap(), submit.tap),
+        ("Équipe/À classer/mermaid 1.md", lambda: field.fill("eQUIPE\\a CLASSER"), submit.tap),
+    ):
+        start()
+        select()
+        destination = expected.rpartition("/")[0]
+        expect(selected_destination(page)).to_have_text(destination or "/ — Racine du vault")
+        if destination == "Équipe/À classer":
+            expect(options).to_have_count(1)
+            assert list((vault / destination).iterdir()) == []
+        with page.expect_response(destination_reply("/api/notes")) as created, \
+                page.expect_response(lambda r: r.request.method == "PUT" and "/api/notes/" in r.url) as saved:
+            confirm()
+        assert created.value.status == 201, created.value.status
+        assert created.value.json()["relativePath"] == expected
+        assert saved.value.status == 200, saved.value.status
+        expect(dialog).to_be_hidden()
         expect(tab(page, expected)).to_have_attribute("aria-selected", "true")
-        assert (vault / expected).read_bytes() == source
-    assert (vault / "Tools/mermaid.md").read_bytes() == source
-    print("PASS: Faire une copie : même dossier, contenu identique, suffixe sans écrasement, copie ouverte", flush=True)
+        assert (vault / expected).read_bytes() == original
+        print(f"PASS: copie vers {expected} (HTTP 201/200), octets et onglet vérifiés", flush=True)
+    assert all((vault / path).read_bytes() == data for path, data in before.items())
+    assert (vault / "Tools/mermaid 1.md").read_bytes() == original
+    assert [method for method, _ in destination_writes(requests)] == ["POST", "PUT"] * 4
+
+    # Keep the touch check with the copied note's Mermaid widget rendered.
+    expect(page.locator('button[data-mode="live"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".lp-mermaid svg")).to_be_visible()
+    start()
+    page.locator("#moveCloseBtn").tap()
+    expect(dialog).to_be_hidden()
+    assert [method for method, _ in destination_writes(requests)] == ["POST", "PUT"] * 4
+    print("PASS: menu tactile réutilisable avec un bloc Mermaid actif, annulation sans nouvelle mutation", flush=True)
+
+
+def delete_note_context(page, vault, requests):
+    target, active = "Vide/Archives/Commun.md", "Courant/Commun.md"
+    originals = {path: (vault / path).read_bytes() for path in (target, active, "pixel.png")}
+    for path in ("Vide", "Vide/Archives", "Courant"):
+        folder(page, path).click()
+    open_file(page, target)
+    open_file(page, active, new_tab=True)
+    mode(page, "edit")
+    count_tabs(page, 2)
+
+    menu = page.locator("#fileContextMenu")
+    action = menu.get_by_role("menuitem", name="Supprimer la note…", exact=True)
+    dialog = page.locator("#deleteDialog")
+    cancel = dialog.get_by_role("button", name="Annuler", exact=True)
+
+    def delete_requests():
+        return [path for method, path in requests if method == "DELETE"]
+
+    def check_active():
+        expect(tab(page, active)).to_have_attribute("aria-selected", "true")
+        expect(item(page, active)).to_have_attribute("aria-current", "true")
+        expect(page.locator(".cm-content")).to_contain_text("Contenu actif intact")
+
+    def check_confirmation(path):
+        expect(dialog).to_be_visible()
+        expect(dialog.locator("#deleteNoteName")).to_be_visible()
+        expect(dialog.locator("#deleteNoteName")).to_have_text(path)
+        check_active()
+
+    def check_cancelled():
+        expect(dialog).to_be_hidden()
+        expect(tab(page, target)).to_have_attribute("aria-selected", "false")
+        expect(item(page, target)).to_be_visible()
+        check_active()
+        assert not delete_requests(), delete_requests()
+        for path, content in originals.items():
+            assert (vault / path).read_bytes() == content, path
+
+    for row in (folder(page, "Vide"), item(page, "pixel.png")):
+        row.click(button="right")
+        expect(menu).to_be_visible()
+        expect(action).to_have_count(0)
+        page.keyboard.press("Escape")
+        expect(menu).to_be_hidden()
+
+    item(page, target).click(button="right")
+    action.click()
+    check_confirmation(target)
+    cancel.click()
+    check_cancelled()
+
+    item(page, target).press("Shift+F10")
+    action.click()
+    check_confirmation(target)
+    page.keyboard.press("Escape")
+    check_cancelled()
+
+    page.locator("#settingsBtn").click()
+    settings = page.locator("#settingsDialog")
+    settings.get_by_role("button", name="Supprimer la note ouverte (Corbeille)", exact=True).click()
+    expect(settings).to_be_hidden()
+    check_confirmation(active)
+    cancel.click()
+    check_cancelled()
+    print("PASS: clic droit/Maj+F10, chemin relatif, Annuler/Échap et Paramètres sans DELETE ; dossier et image exclus", flush=True)
+
+    item(page, target).click(button="right")
+    action.click()
+    check_confirmation(target)
+    assert not delete_requests(), delete_requests()
+    with page.expect_response(lambda r: r.request.method == "DELETE") as deleted:
+        dialog.get_by_role("button", name="Supprimer", exact=True).click()
+    expected_path = f"/api/notes/{target}"
+    assert urlsplit(deleted.value.url).path == expected_path, urlsplit(deleted.value.url).path
+    assert deleted.value.status == 204, f"DELETE {expected_path}: HTTP {deleted.value.status}, expected 204"
+    expect(dialog).to_be_hidden()
+    expect(item(page, target)).to_have_count(0)
+    expect(tab(page, target)).to_have_count(0)
+    count_tabs(page, 1)
+    check_active()
+    assert delete_requests() == [expected_path], delete_requests()
+    assert not (vault / target).exists(), target
+    for path in (active, "pixel.png"):
+        assert (vault / path).read_bytes() == originals[path], path
+    print(f"PASS: DELETE {expected_path} : HTTP 204, fichier et onglet inactif retirés, homonyme actif intact", flush=True)
 
 
 def rename_folder_file(page, vault, _):
@@ -1038,7 +1345,7 @@ def rename_folder_file(page, vault, _):
 SCENARIOS = {case.__name__: case for case in (
     tab_state, tabs_and_links, conflict, dashboard, excalidraw, new_note,
     folders_mouse, folders_touch, external_link, spelling, rename, history, outline, links, paste_image,
-    properties, mermaid_math, move_note, copy_note, rename_folder_file,
+    properties, mermaid_math, move_note, copy_note, delete_note_context, rename_folder_file,
 )}
 
 
@@ -1076,6 +1383,11 @@ def seed(vault, scenario):
         (vault / "Props.md").write_bytes(NOTE_PROPS.encode())
     if scenario == "mermaid_math":
         (vault / "Maths.md").write_bytes(NOTE_MATHS.encode())
+    if scenario == "delete_note_context":
+        (vault / "Vide/Archives").mkdir()
+        (vault / "Vide/Archives/Commun.md").write_bytes(b"Contenu cible de la corbeille\n")
+        (vault / "Courant").mkdir()
+        (vault / "Courant/Commun.md").write_bytes(b"Contenu actif intact\n")
     if scenario in ("move_note", "copy_note", "rename_folder_file"):
         (vault / "Tools").mkdir()
         (vault / "Tools/mermaid.md").write_bytes(b"# Mermaid\n\n```mermaid\ngraph TD; A-->B\n```\n")
@@ -1083,6 +1395,14 @@ def seed(vault, scenario):
         (vault / "Lien.md").write_bytes(
             b"[[mermaid]] [[Tools/mermaid]] ![[pixel.png]]\n" if scenario == "rename_folder_file" else b"[[mermaid]]\n"
         )
+    if scenario in ("move_note", "copy_note"):
+        (vault / "Équipe/À classer").mkdir(parents=True)
+        (vault / "Tools/mermaid.md").write_bytes(
+            "---\r\nphase: QA\r\n---\r\n\r\n# Démo\r\n\r\n```mermaid\r\ngraph TD; A-->B\r\n```\r\n".encode()
+        )
+    if scenario == "move_note":
+        (vault / "Tools/Concurrent.md").write_bytes(b"# Concurrent\n")
+        (vault / "Lien.md").write_bytes(b"[[Tools/mermaid]]\n")
 
 
 def run_scenario(browser, case):
@@ -1090,7 +1410,7 @@ def run_scenario(browser, case):
         verify_server(endpoint)
         seed(vault, case.__name__)
         with SUPPORT["browser_site"](endpoint) as (origin, _):
-            touch = case is folders_touch
+            touch = case in (folders_touch, copy_note)
             context = browser.new_context(
                 viewport={"width": 580 if touch else 1380, "height": 900}, has_touch=touch,
                 service_workers="block",
@@ -1105,6 +1425,17 @@ def run_scenario(browser, case):
                     lambda url: urlsplit(url).scheme in {"http", "https"} and not url.startswith(origin + "/"),
                     lambda route: route.abort(),
                 )
+                if case is delete_note_context:
+                    # The shared static proxy has no DELETE handler. Relay to the real fixture.
+                    def relay_note_delete(route):
+                        if route.request.method != "DELETE":
+                            return route.fallback()
+                        response = route.fetch(
+                            url=endpoint + route.request.url[len(origin):], max_redirects=0, timeout=5000,
+                        )
+                        route.fulfill(response=response)
+
+                    page.route(origin + "/api/notes/**", relay_note_delete)
 
                 def serve_document(route):
                     response = route.fetch(max_redirects=0)

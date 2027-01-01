@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createDashboard } from '../src/js/dashboard.js';
+import { DASHBOARD_IMAGE_STEP, createDashboard } from '../src/js/dashboard.js';
 import {
   DASHBOARD_PAGE_SIZE, canOpenDashboardFile, dashboardPage, dashboardShortcuts,
   filterDashboard, prepareDashboardCatalog, sortDashboard,
@@ -116,6 +116,8 @@ class Element {
     this.hidden = false;
     this.value = '';
     this.text = '';
+    this.dataset = {};
+    this.isConnected = true;
     this.classList = { add: (value) => { this.className = value; } };
   }
   get textContent() { return this.text + this.children.map((child) => child.textContent).join(''); }
@@ -255,4 +257,56 @@ test('dashboard button sits in the header toolbar before search and opens a tab 
   assert.match(toolbar, /<button id="dashboardBtn" class="btn"[^>]*aria-controls="dashboard-panel"[^>]*>[^<]*<\/button>\s*<button id="searchBtn"/);
   assert.doesNotMatch(html, /dashboard-launch/);
   assert.match(html, /<section id="dashboard-panel" role="tabpanel" hidden><\/section>/);
+});
+
+test('overview shows lazy image thumbnails in batches; opening and fallbacks stay as before', async () => {
+  const images = Array.from({ length: DASHBOARD_IMAGE_STEP + 2 }, (_, index) => file(`Pics/${index}.png`, 'attachment', {
+    modifiedAt: day(1 + index),
+  }));
+  const files = [...images, file('Pics/raw.heic', 'other'), file('Pics/huge.jpg', 'attachment', { sizeBytes: 64 * 1024 * 1024 }), file('Note.md', 'note')];
+  const reads = [];
+  const opened = [];
+  const { dashboard, panel, find, button } = mount(async () => ({ files, folders: [''] }), {
+    onOpen: (...args) => opened.push(args),
+    readImage: async (path) => { reads.push(path); return path.endsWith('7.png') ? null : new Blob(['x'], { type: 'image/png' }); },
+  });
+  // Invisible dashboard: nothing is listed, nothing is read.
+  dashboard.setContext({ rootPath: 'fixture-A', visible: false });
+  await settle();
+  assert.equal(reads.length, 0);
+  dashboard.setContext({ rootPath: 'fixture-A', visible: true });
+  await settle();
+  const grid = () => panel.visibleDescendants().find((node) => node.className === 'dashboard-list dashboard-image-grid');
+  const section = panel.visibleDescendants().find((node) => node.className === 'dashboard-quick dashboard-images');
+  assert.ok(section, 'image section is visible');
+  assert.match(section.textContent, /12 sur 16/);
+  assert.equal(grid().children.length, DASHBOARD_IMAGE_STEP);
+  // Most recent first; only the rendered batch is read (no IntersectionObserver in Node: immediate).
+  await settle();
+  assert.deepEqual(reads.slice(0, 2), ['Pics/13.png', 'Pics/12.png']);
+  assert.ok(reads.length <= DASHBOARD_IMAGE_STEP);
+  assert.ok(!reads.includes('Pics/raw.heic') && !reads.includes('Pics/huge.jpg'));
+  const tile = grid().children[0].children[0];
+  assert.equal(tile.tag, 'button');
+  const thumb = tile.children[0];
+  assert.equal(thumb.dataset.state, 'ready');
+  const img = thumb.children[0];
+  assert.equal(img.tag, 'img');
+  assert.equal(img.loading, 'lazy');
+  assert.match(img.src, /^blob:/);
+  // onerror → icon fallback.
+  img.dispatch('error');
+  assert.equal(thumb.dataset.state, 'fallback');
+  assert.equal(thumb.children[0].className, 'dashboard-thumb-icon');
+  const failed = grid().children.find((item) => item.children[0].title === 'Pics/7.png').children[0].children[0];
+  assert.equal(failed.dataset.state, 'fallback');
+  tile.dispatch('click', { ctrlKey: true });
+  assert.deepEqual(opened, [[images[13], true]]);
+  button('Afficher plus d’images').dispatch('click');
+  assert.equal(grid().children.length, 16);
+  await settle();
+  // Already read thumbnails come from the cache; non-decodable/huge files keep the icon.
+  assert.equal(reads.filter((path) => path === 'Pics/12.png').length, 1);
+  assert.ok(!reads.includes('Pics/raw.heic') && !reads.includes('Pics/huge.jpg'));
+  assert.equal(find((node) => node.tag === 'button' && node.textContent === 'Afficher plus d’images'), undefined);
 });

@@ -29,8 +29,10 @@ function categoryOf(file) {
   return extension > 0 ? categoryByExtension.get(file.name.slice(extension + 1).toLowerCase()) ?? 'other' : 'other';
 }
 
-export function canOpenDashboardFile(file) {
-  return file.kind === 'note' || file.kind === 'attachment';
+/** Notes et pièces jointes ; diagrammes natifs seulement si le module Diagrammes est actif. */
+export function canOpenDashboardFile(file, options) {
+  const diagrams = typeof options === 'object' && options !== null && options.diagrams === true;
+  return file.kind === 'note' || file.kind === 'attachment' || (diagrams && file.kind === 'diagram');
 }
 
 export function prepareDashboardCatalog({ folders, files }) {

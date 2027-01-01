@@ -11,6 +11,7 @@ import { applyPropertyOp, livePropertiesContext, livePropertiesExtensions } from
 import { findFrontmatter } from './properties.js';
 import { inlineDiagramContext, inlineDiagramField, redrawDiagram, setDiagramAnchor } from './diagrams/inlineDiagramField.js';
 import { planDiagramEmbed } from './diagrams/insertDiagram.js';
+import { BLOCK_DROP_MIME, ownLineInsertion } from './diagrams/sidebarModel.js';
 import {
   wrapSelection, toggleLinePrefix, insertSnippet, continueList, wikiLinkContext, setHeading, wrapBlock, insertRule,
   clearFormatting, changeCase,
@@ -18,7 +19,7 @@ import {
 import { getTableContext, runTableAction, tableEditingKeymap } from './tableEditing.js';
 import { normalizeSpellcheckLanguages } from './spellcheckSettings.js';
 import { createSpellcheckClient, openSpellingMenuAtCursor, spellcheckExtension } from './spellcheck/editorExtension.js';
-import { codeHighlighter, codeLanguages } from './codeHighlight.js';
+import { codeHighlighter, codeLanguages, pythonBuiltinHighlight } from './codeHighlight.js';
 
 const highlight = HighlightStyle.define([
   { tag: tags.heading, color: 'var(--heading)', fontWeight: '700' },
@@ -162,6 +163,21 @@ export function createEditor(host, {
       return false;
     },
     drop(event, v) {
+      // Item de la vue Diagrammes : lien inséré sur sa propre ligne.
+      const block = event.dataTransfer?.getData?.(BLOCK_DROP_MIME);
+      if (block && !v.state.readOnly) {
+        const pos = v.posAtCoords({ x: event.clientX, y: event.clientY }) ?? v.state.selection.main.head;
+        const change = ownLineInsertion(v.state.doc.lineAt(pos), pos, block);
+        v.dispatch({
+          changes: { from: change.from, to: change.to, insert: change.insert },
+          selection: { anchor: change.cursor },
+          userEvent: 'input.drop',
+          scrollIntoView: true,
+        });
+        v.focus();
+        event.preventDefault();
+        return true;
+      }
       if (v.state.readOnly || !onFiles || !event.dataTransfer?.files?.length) return false;
       const pos = v.posAtCoords({ x: event.clientX, y: event.clientY }) ?? v.state.selection.main.head;
       if (!onFiles(event.dataTransfer, 'drop', () => trackInsertion(pos, pos))) return false;
@@ -183,6 +199,7 @@ export function createEditor(host, {
         markdown({ codeLanguages }),
         syntaxHighlighting(highlight),
         syntaxHighlighting(codeHighlighter),
+        pythonBuiltinHighlight,
         themeColors,
         indentUnit.of('  '),
         EditorView.lineWrapping,

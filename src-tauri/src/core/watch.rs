@@ -20,7 +20,10 @@ use super::note::{read_public_note, MAX_NOTE_BYTES};
 use super::types::NoteMeta;
 #[cfg(test)]
 use super::vault::list_notes;
-use super::vault::{display_path, is_public_component, is_public_note_name, list_searchable_files};
+use super::vault::{
+    display_path, is_native_diagram_name, is_public_component, is_public_note_name,
+    list_linkable_files,
+};
 
 const BATCH_CAPACITY: usize = 256;
 const COALESCE: Duration = Duration::from_millis(80);
@@ -101,6 +104,7 @@ impl Batch {
                 EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Any | ModifyKind::Metadata(_))
             ) && !is_public_note_name(name)
                 && attachment_mime(name).is_none()
+                && !is_native_diagram_name(name)
             {
                 continue;
             }
@@ -175,7 +179,7 @@ impl<'a> Reconciliation<'a> {
     /// Desktop over a Windows folder) the walk takes seconds and must not block
     /// saves, moves or creations.
     fn new(root: &'a Path, previous: &'a mut Snapshot, batch: &'a Batch) -> Self {
-        let files = match list_searchable_files(root) {
+        let files = match list_linkable_files(root) {
             Err(_)
                 if std::fs::symlink_metadata(root)
                     .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
@@ -225,7 +229,7 @@ impl<'a> Reconciliation<'a> {
         for path in &deleted {
             if is_public_note_name(path) {
                 indexes.remove(path);
-            } else {
+            } else if !is_native_diagram_name(path) {
                 indexes.remove_search_entry(path);
             }
             add(VaultEventKind::Delete, path);
@@ -241,15 +245,19 @@ impl<'a> Reconciliation<'a> {
                 }
                 Some(_) => continue,
             };
-            if !note {
+            if is_native_diagram_name(path) {
+                // Native diagrams are only reported (sidebar view), never indexed.
+            } else if !note {
                 indexes.upsert_attachment(file)?;
             } else {
                 match read_public_note(self.root, path, MAX_NOTE_BYTES) {
                     Ok(Some(note)) => indexes.upsert(&note),
+                    // The snapshot can contain a file removed before this read.
+                    Ok(None) => return Err("note_disappeared".into()),
                     // Notes that cannot be indexed have no derived content. A later
-                    // valid edit can index them again. A disappearing file is retried.
+                    // valid edit can index them again.
                     Err("note_encoding" | "note_limit" | "note_unreadable") => indexes.remove(path),
-                    _ => return Err("watch_retry".into()),
+                    Err(error) => return Err(error.into()),
                 }
             }
             add(kind, path);
@@ -329,7 +337,7 @@ impl VaultWatcher {
 
         // Register first: any writes racing the baseline or index initialization
         // arrive in the queue. Only open files from a later public snapshot.
-        let mut initial = list_searchable_files(&root)?;
+        let mut initial = list_linkable_files(&root)?;
         let mut previous = snapshot(&initial);
         initial.retain(|file| is_public_note_name(&file.relative_path));
         let stop = Arc::new(AtomicBool::new(false));
@@ -372,9 +380,12 @@ impl VaultWatcher {
                     batch.resync |= overflow.swap(false, Ordering::AcqRel);
                     if periodic || retry || batch.resync || !batch.hints.is_empty() {
                         let scan = Reconciliation::new(&root, &mut previous, &batch);
-                        let failed = reconciler(&cancelled, scan).is_err();
-                        if failed && !retry && !cancelled.load(Ordering::Acquire) {
-                            eprintln!("Vault reconciliation failed; retrying");
+                        let result = reconciler(&cancelled, scan);
+                        let failed = result.is_err();
+                        if let Err(error) = result {
+                            if !retry && !cancelled.load(Ordering::Acquire) {
+                                eprintln!("Vault reconciliation failed ({error}); retrying");
+                            }
                         }
                         retry = failed;
                         if !retry {
@@ -507,8 +518,8 @@ mod tests {
         }
         assert_eq!(batch.hints.len(), 2);
         let changes = Reconciliation::new(root, &mut previous, &batch)
-        .apply(&mut indexes)
-        .unwrap();
+            .apply(&mut indexes)
+            .unwrap();
         assert!(!changes.resync);
         assert_eq!(
             changes
@@ -558,8 +569,8 @@ mod tests {
         assert!(batch.resync);
         assert_eq!(previous, snapshot(&list_notes(root).unwrap()));
         let changes = Reconciliation::new(root, &mut previous, &batch)
-        .apply(&mut indexes)
-        .unwrap();
+            .apply(&mut indexes)
+            .unwrap();
         assert!(changes.resync);
         assert_eq!(changes.events.len(), 1);
         assert_eq!(changes.events[0].kind, VaultEventKind::Update);
@@ -583,6 +594,86 @@ mod tests {
         assert!(changes.events.is_empty());
         assert!(previous.contains_key("A.md"));
         assert_eq!(indexes.tasks(root).unwrap().task_count(), 1);
+    }
+
+    #[test]
+    fn disappearing_note_is_retried_without_advancing_the_snapshot() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let public = root.join("A.md");
+        fs::write(&public, "- [ ] task").unwrap();
+        // Capture the unlocked walk's result before the file disappears. An empty
+        // previous snapshot makes apply read the listed note as a creation.
+        let files = list_linkable_files(root).unwrap();
+        let mut previous = Snapshot::new();
+        let before = previous.clone();
+        let mut indexes = VaultIndexes::default();
+        let batch = Batch::default();
+        let scan = Reconciliation {
+            root,
+            previous: &mut previous,
+            batch: &batch,
+            files: Ok(files),
+        };
+        fs::remove_file(&public).unwrap();
+
+        assert!(matches!(scan.apply(&mut indexes), Err(error) if error == "note_disappeared"));
+        assert_eq!(previous, before);
+
+        fs::write(&public, "- [ ] task").unwrap();
+        let changes = Reconciliation::new(root, &mut previous, &Batch::default())
+            .apply(&mut indexes)
+            .unwrap();
+        assert_eq!(changes.events.len(), 1);
+        assert_eq!(changes.events[0].kind, VaultEventKind::Create);
+        assert_eq!(changes.events[0].path, "A.md");
+        assert_eq!(indexes.tasks(root).unwrap().task_count(), 1);
+    }
+
+    #[test]
+    fn native_diagrams_are_reported_without_being_indexed() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let mut previous = snapshot(&list_linkable_files(root).unwrap());
+        let mut indexes = VaultIndexes::default();
+        let scan = |previous: &mut Snapshot, indexes: &mut VaultIndexes, batch: &Batch| {
+            Reconciliation::new(root, previous, batch)
+                .apply(indexes)
+                .unwrap()
+                .events
+                .into_iter()
+                .map(|e| (e.kind, e.path))
+                .collect::<Vec<_>>()
+        };
+        fs::write(root.join("A.excalidraw"), "{}").unwrap();
+        fs::write(root.join("B.drawio"), "<mxfile/>").unwrap();
+        assert_eq!(
+            scan(&mut previous, &mut indexes, &Batch::default()),
+            [
+                (VaultEventKind::Create, "A.excalidraw".to_owned()),
+                (VaultEventKind::Create, "B.drawio".to_owned())
+            ]
+        );
+        // A content write is a hint, not ignored like other non-note files.
+        fs::write(root.join("B.drawio"), "<mxfile><diagram/></mxfile>").unwrap();
+        let mut batch = Batch::default();
+        batch.add(
+            root,
+            Ok(Event::new(EventKind::Modify(ModifyKind::Data(
+                notify::event::DataChange::Content,
+            )))
+            .add_path(root.join("B.drawio"))),
+        );
+        assert_eq!(batch.hints.len(), 1);
+        assert_eq!(
+            scan(&mut previous, &mut indexes, &batch),
+            [(VaultEventKind::Update, "B.drawio".to_owned())]
+        );
+        fs::remove_file(root.join("A.excalidraw")).unwrap();
+        assert_eq!(
+            scan(&mut previous, &mut indexes, &Batch::default()),
+            [(VaultEventKind::Delete, "A.excalidraw".to_owned())]
+        );
     }
 
     #[tokio::test]

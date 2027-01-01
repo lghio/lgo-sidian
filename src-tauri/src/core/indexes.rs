@@ -2,6 +2,7 @@
 //! shells hold it across file mutations, lazy builds, reindexing and watcher updates.
 use std::path::{Path, PathBuf};
 
+use super::ocr::OcrConfig;
 use super::search::{ReindexStatus, SearchIndex};
 use super::tags::TagIndex;
 use super::tasks::TaskIndex;
@@ -15,6 +16,7 @@ pub struct VaultIndexes {
     tasks: Option<TaskIndex>,
     tags: Option<TagIndex>,
     rebuild_search: bool,
+    ocr: OcrConfig,
 }
 
 impl VaultIndexes {
@@ -28,7 +30,7 @@ impl VaultIndexes {
     pub fn search(&mut self, root: &Path) -> Result<&mut SearchIndex, String> {
         if self.search.is_none() {
             let path = self.path.as_deref().ok_or("search_unavailable")?;
-            let (mut index, _) = SearchIndex::open_or_reconcile(path, root)?;
+            let (mut index, _) = SearchIndex::open_or_reconcile_with(path, root, self.ocr.clone())?;
             if self.rebuild_search {
                 index.rebuild(root)?;
             }
@@ -36,6 +38,19 @@ impl VaultIndexes {
             self.rebuild_search = false;
         }
         Ok(self.search.as_mut().unwrap())
+    }
+
+    /// OCR limits for attachment extraction (`LGO_SIDIAN_OCR_MAX_FILE_MB`, both shells).
+    pub fn with_ocr(mut self, ocr: OcrConfig) -> Self {
+        self.ocr = ocr;
+        self
+    }
+
+    /// Stops background extraction/OCR (vault switch, application exit).
+    pub fn cancel_background(&mut self) {
+        if let Some(index) = self.search.as_mut() {
+            index.stop_worker();
+        }
     }
 
     pub fn tasks(&mut self, root: &Path) -> Result<&TaskIndex, String> {

@@ -405,7 +405,7 @@ def drive(context, origin, endpoint, token, note):
     raw_blocks()
     expect(page.locator("#tableToolsBtn")).to_be_hidden()
     expect(page.locator("#simpleTableBtn")).to_be_enabled()
-    expect(page.locator("#diagramsBtn, #newDrawioBtn, #newExcalidrawBtn").filter(visible=True)).to_have_count(0)
+    expect(page.locator("#viewDiagramsBtn, #diagramViewBar, #newDrawioBtn, #newExcalidrawBtn").filter(visible=True)).to_have_count(0)
     expect(diagram_link).to_have_attribute("aria-disabled", "true")
     expect(diagram_link).to_have_attribute("tabindex", "-1")
     assert diagram_preview() == png
@@ -471,7 +471,7 @@ def drive(context, origin, endpoint, token, note):
     expect(gallery).to_be_visible()
     page.wait_for_function("() => document.querySelector('#preview .img-gallery img')?.naturalWidth === 1")
     expect(page.locator("#tableToolsBtn")).to_be_enabled()
-    expect(page.locator("#diagramsBtn")).to_be_enabled()
+    expect(page.locator("#viewDiagramsBtn")).to_be_visible()
     expect(diagram_link).not_to_have_attribute("aria-disabled", "true")
     assert diagram_preview() == png
     assert all(counts({path}) >= 3 for path in delayed_paths)
@@ -567,6 +567,9 @@ def drive(context, origin, endpoint, token, note):
     pos = NOTE.index('un, "deux"')
     select(pos, pos)
     page.locator("#tableToolsBtn").click()
+    expect(page.locator("#tableToolbar")).to_be_visible()
+    expect(page.locator('#tableToolbar [data-table-action="add-row"]')).to_be_visible()
+    page.locator("#tableToolbar [data-table-more]").click()
     expect(page.locator("#tableCommand")).to_have_value("format")
     page.locator("#tableCommand").select_option("export-csv")
     with page.expect_download() as downloaded:

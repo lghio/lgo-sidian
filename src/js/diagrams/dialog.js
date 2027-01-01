@@ -1,7 +1,8 @@
 import { getLanguage, t } from '../i18n.js';
-import { createDiagram, listDiagrams, readDiagram, saveDiagram } from '../transport.js';
+import { createDiagram, readDiagram, saveDiagram } from '../transport.js';
 import { loadDiagramEngine } from './engines.js';
 import { diagramFormat, isDiagramPath, MAX_DIAGRAM_BYTES, utf8Length } from './paths.js';
+import { askUnsavedChanges, guardedClose } from './closeGuard.js';
 
 const ERRORS = new Map([
   ['invalid_diagram_path', 'diagramPathInvalid'], ['path', 'diagramPathInvalid'],
@@ -35,11 +36,9 @@ export function downloadDiagramBlob(container, blob, name) {
 export function initDiagrams({ getRoot, isLocked, canOpen = () => true, hasNote, insertLink, onSaved }) {
   const $ = (id) => document.getElementById(id);
   const dialog = $('diagramDialog');
-  const select = $('diagramList');
   const pathInput = $('diagramPath');
   const fileInput = $('diagramFile');
   const host = $('diagramHost');
-  const discard = $('diagramDiscard');
   let session;
 
   const current = (s) => s && s === session && dialog.open && s.root === getRoot();
@@ -69,7 +68,6 @@ export function initDiagrams({ getRoot, isLocked, canOpen = () => true, hasNote,
     const s = session;
     if (!current(s) || s.busy) return false;
     s.busy = true;
-    discard.hidden = true;
     status(operation === 'load' || operation === 'create' ? 'diagramLoading' : null);
     controls();
     try {
@@ -87,17 +85,6 @@ export function initDiagrams({ getRoot, isLocked, canOpen = () => true, hasNote,
     }
   }
 
-  async function refreshList(s) {
-    const items = await listDiagrams(s.root);
-    if (!current(s)) return;
-    const placeholder = new Option(t(items.length ? 'diagramChoose' : 'diagramEmpty'), '');
-    select.replaceChildren(placeholder);
-    for (const { relativePath } of items) {
-      if (isDiagramPath(relativePath)) select.add(new Option(relativePath, relativePath));
-    }
-    select.disabled = select.options.length === 1;
-  }
-
   async function edit(s, diagram, engine) {
     if (!current(s)) return;
     $('diagramCurrentPath').textContent = diagram.relativePath;
@@ -111,7 +98,6 @@ export function initDiagrams({ getRoot, isLocked, canOpen = () => true, hasNote,
           if (!current(s) || !s.diagram) return;
           s.dirty = true;
           s.change += 1;
-          discard.hidden = true;
           status(null);
           controls();
         },
@@ -137,7 +123,7 @@ export function initDiagrams({ getRoot, isLocked, canOpen = () => true, hasNote,
     await edit(s, await readDiagram(path, s.root), engine);
   }
 
-  async function create(s, path, file) {
+  async function createFile(s, path, file) {
     if (!isDiagramPath(path)) throw new Error('path');
     const format = diagramFormat(path);
     if (file && format !== diagramFormat(file.name)) throw new Error('mismatch');
@@ -157,62 +143,74 @@ export function initDiagrams({ getRoot, isLocked, canOpen = () => true, hasNote,
     await edit(s, diagram, engine);
   }
 
-  function open(path) {
+  // Opens a diagram, or the creation form when `path` is empty. The sidebar
+  // « Diagrammes » view is the entry point: it lists the vault, this dialog edits.
+  function open(path, { suggestedPath = '', importFile = false } = {}) {
     const root = getRoot();
-    if (!root || isLocked() || document.querySelector('dialog[open]') || !canOpen()) return;
+    if (!root || isLocked() || document.querySelector('dialog[open]') || !canOpen()) return false;
     session = { root, busy: false, dirty: false, change: 0 };
-    pathInput.value = '';
-    select.replaceChildren();
-    discard.hidden = true;
+    pathInput.value = suggestedPath;
     status(null);
     controls();
     dialog.showModal();
-    void run('load', async (s) => {
-      if (path) {
-        try { await load(s, path); }
-        catch (error) {
-          if (current(s)) await refreshList(s).catch(() => {});
-          throw error;
-        }
-      }
-      if (!s.diagram && current(s)) {
-        await refreshList(s);
-        if (current(s)) status(null);
-      }
-    });
-  }
-
-  async function close(force = false) {
-    const s = session;
-    if (s?.busy) return false;
-    if (s?.format === 'drawio' && !s.dirty && !force) {
-      // A text edit may still be in the frame's text editor.
-      const ok = await run('close', async () => {
-        const content = await s.editor.serialize();
-        s.dirty = content !== s.diagram.content;
-      });
-      if (!current(s)) return false;
-      if (!ok) {
-        discard.hidden = false;
-        discard.focus();
-        return false;
-      }
+    // Still inside the user gesture: the file picker may open.
+    if (importFile) fileInput.click();
+    else if (!path) {
+      pathInput.focus();
+      // Select the base name so typing replaces it but keeps the extension.
+      const dot = suggestedPath.lastIndexOf('.');
+      if (dot > 0) pathInput.setSelectionRange(suggestedPath.lastIndexOf('/') + 1, dot);
     }
-    if (s?.dirty && !force) {
-      confirmClose();
-      return false;
-    }
-    session = null;
-    s?.editor?.destroy();
-    host.replaceChildren();
-    dialog.close();
+    if (path) void run('load', (s) => load(s, path));
     return true;
   }
 
-  function confirmClose() {
-    status('diagramConfirmClose');
-    discard.hidden = false;
-    discard.focus();
+  /** « + » menu of the sidebar view: creation form prefilled with a free path. */
+  const create = (suggestedPath) => open('', { suggestedPath });
+  /** « + » menu of the sidebar view: native file picker, then the same create flow. */
+  const importDiagram = () => open('', { importFile: true });
+
+  async function close(force = false) {
+    const s = session;
+    if (!s) {
+      host.replaceChildren();
+      if (dialog.open) dialog.close();
+      return true;
+    }
+    const finish = () => {
+      if (session !== s) return;
+      session = null;
+      s.editor?.destroy();
+      host.replaceChildren();
+      dialog.close();
+    };
+    if (force) {
+      if (s.busy) return false;
+      finish();
+      return true;
+    }
+    // Save / Don't save / Cancel popup when the draft differs from the file.
+    const result = await guardedClose({
+      isBusy: () => s.busy || s.closing,
+      isDirty: async () => {
+        if (s.dirty) return true;
+        // draw.io: a text edit may still be in the frame's text editor.
+        if (s.format === 'drawio' && s.editor && s.diagram) return await s.editor.serialize() !== s.diagram.content;
+        return false;
+      },
+      ask: async () => {
+        s.closing = true;
+        try { return await askUnsavedChanges($('unsavedDialog'), { name: s.diagram?.relativePath ?? '' }); }
+        finally { s.closing = false; }
+      },
+      save: async () => await run('save', save) && !s.dirty,
+      close: finish,
+      isCurrent: () => current(s),
+    });
+    if (result === 'cancelled' || result === 'kept') {
+      if (current(s)) s.editor?.focus?.();
+    }
+    return result === 'closed' || result === 'saved' || result === 'discarded';
   }
 
   async function save(s) {
@@ -253,16 +251,10 @@ export function initDiagrams({ getRoot, isLocked, canOpen = () => true, hasNote,
   window.addEventListener('beforeunload', (event) => {
     if (session?.dirty || session?.format === 'drawio') { event.preventDefault(); event.returnValue = ''; }
   });
-  $('diagramsBtn').addEventListener('click', () => open());
   $('diagramClose').addEventListener('click', () => close());
-  discard.addEventListener('click', () => close(true));
-  $('diagramOpenForm').addEventListener('submit', (event) => {
-    event.preventDefault();
-    if (select.value) void run('load', (s) => load(s, select.value));
-  });
   $('diagramCreateForm').addEventListener('submit', (event) => {
     event.preventDefault();
-    void run('create', (s) => create(s, pathInput.value));
+    void run('create', (s) => createFile(s, pathInput.value));
   });
   $('diagramImport').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => {
@@ -270,7 +262,7 @@ export function initDiagrams({ getRoot, isLocked, canOpen = () => true, hasNote,
     fileInput.value = '';
     if (!file) return;
     if (!pathInput.value) pathInput.value = file.name;
-    void run('create', (s) => create(s, pathInput.value, file));
+    void run('create', (s) => createFile(s, pathInput.value, file));
   });
   $('diagramSave').addEventListener('click', () => void run('save', save));
   $('diagramExportPng').addEventListener('click', () => void run('export', (s) => download(s, 'png')));
@@ -284,5 +276,5 @@ export function initDiagrams({ getRoot, isLocked, canOpen = () => true, hasNote,
   }
   $('diagramInsertLink').addEventListener('click', () => insert(false));
   $('diagramInsertEmbed').addEventListener('click', () => insert(true));
-  return { open };
+  return { open, create, importDiagram };
 }

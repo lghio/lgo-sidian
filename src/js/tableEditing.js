@@ -397,6 +397,7 @@ const actions = new Set([
   'add-column', 'delete-column', 'move-column-left', 'move-column-right',
   ...alignActions.keys(), 'sort-asc', 'sort-desc', 'export-csv', 'next-cell', 'previous-cell', 'next-row',
 ]);
+export const TABLE_ACTIONS = Object.freeze([...actions]);
 
 /**
  * Run an action on a single caret. `insert` accepts plain `headers` (2+).

@@ -7,3 +7,7 @@ src-tauri/binaries/
 *.key
 *.tmp.md
 vault/
+ocr-models/
+ort-runtime/
+*.onnx
+*.ort

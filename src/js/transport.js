@@ -226,6 +226,18 @@ export function listDiagrams(expectedRoot) {
     : request('GET', '/api/diagrams', undefined, { cache: 'no-store' });
 }
 
+/** Recycle Bin only; `.excalidraw`, `.drawio`, `.drawio.svg`, `.drawio.png`. */
+export function deleteDiagram(relativePath, expectedRoot) {
+  if (IS_TAURI) return invoke('delete_diagram_cmd', { relativePath, expectedRoot });
+  const query = `?expectedRoot=${encodeURIComponent(expectedRoot || '')}`;
+  return request('DELETE', `/api/diagrams/${encodeRelativePath(relativePath)}${query}`);
+}
+
+/** Desktop only: the web build has no access to the server's file manager. */
+export function revealDiagram(relativePath, expectedRoot) {
+  return invoke('reveal_diagram_cmd', { relativePath, expectedRoot });
+}
+
 export function readDiagram(relativePath, expectedRoot) {
   return IS_TAURI ? invoke('read_diagram_cmd', { relativePath, expectedRoot })
     : request('GET', `/api/diagrams/${encodeRelativePath(relativePath)}`, undefined, { cache: 'no-store' });
@@ -419,4 +431,12 @@ export async function reindexVault(expectedRoot) {
   return IS_TAURI
     ? invoke('reindex_vault_cmd', { expectedRoot })
     : request('POST', '/api/reindex', {});
+}
+
+/**
+ * Statut OCR en lecture seule (desktop et web) : `{ engine: 'onnx'|'windows'|'none',
+ * languages, maxFileMb, reason? }`; les causes d'indisponibilité sont additives.
+ */
+export async function getOcrStatus() {
+  return IS_TAURI ? invoke('get_ocr_status_cmd') : request('GET', '/api/ocr/status');
 }

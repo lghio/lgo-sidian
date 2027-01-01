@@ -266,6 +266,39 @@ test('createFolder returns a relative string and uses the guarded HTTP and Tauri
   assert.equal(await desktop.createFolder(parent, name, expectedRoot), relative);
 });
 
+test('diagram catalog and deletion keep both contracts; reveal is a desktop command', async (t) => {
+  const expectedRoot = 'C:/Fixture été & #';
+  const relative = 'Plans/Schéma #1.drawio.svg';
+  const catalog = [{ relativePath: relative, kind: 'drawioSvg', modifiedAt: '2026-02-01T00:00:00.000Z', referenceCount: 2 }];
+  const calls = [];
+  runtime(t, {}, async (path, options) => {
+    calls.push([path, options.method, options.headers.Authorization]);
+    return options.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json(catalog);
+  });
+  const web = await import('../src/js/transport.js?diagram-view-web');
+  web.setWebToken('diagram-fixture');
+  assert.deepEqual(await web.listDiagrams(expectedRoot), catalog);
+  await web.deleteDiagram(relative, expectedRoot);
+  assert.deepEqual(calls.at(-1), [
+    `/api/diagrams/Plans/Sch%C3%A9ma%20%231.drawio.svg?expectedRoot=${encodeURIComponent(expectedRoot)}`,
+    'DELETE', 'Bearer diagram-fixture',
+  ]);
+
+  const invokes = [];
+  window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+    invokes.push([command, args]);
+    return command === 'list_diagrams_cmd' ? catalog : null;
+  } };
+  const desktop = await import('../src/js/transport.js?diagram-view-tauri');
+  assert.deepEqual(await desktop.listDiagrams(expectedRoot), catalog);
+  await desktop.deleteDiagram(relative, expectedRoot);
+  await desktop.revealDiagram(relative, expectedRoot);
+  assert.deepEqual(invokes.slice(1), [
+    ['delete_diagram_cmd', { relativePath: relative, expectedRoot }],
+    ['reveal_diagram_cmd', { relativePath: relative, expectedRoot }],
+  ]);
+});
+
 test('dashboard catalog uses the active root on both transports', async (t) => {
   const expectedRoot = 'C:/Fixture été & espace';
   const catalog = {
@@ -580,4 +613,26 @@ test('Tauri link pane commands pass the expected root', async (t) => {
     ['get_unlinked_mentions_cmd', { target: 'A.md', expectedRoot: 'C:/Test' }],
     ['link_mention_cmd', { request, expectedRoot: 'C:/Test' }],
   ]);
+});
+
+test('OCR status is read-only on both transports', async (t) => {
+  const status = { engine: 'none', languages: [], maxFileMb: 25, reason: 'ocr_unsupported_platform' };
+  const calls = [];
+  runtime(t, {}, async (path, options) => {
+    calls.push({ path, options });
+    return { ok: true, status: 200, json: async () => status };
+  });
+  const web = await import('../src/js/transport.js?ocr-web');
+  web.setWebToken('test-token');
+  assert.deepEqual(await web.getOcrStatus(), status);
+  assert.deepEqual(calls.map(({ path, options }) => [path, options.method, options.headers.Authorization]), [
+    ['/api/ocr/status', 'GET', 'Bearer test-token'],
+  ]);
+  assert.equal(web.saveOcrSettings, undefined, 'no OCR settings write command');
+
+  const invokes = [];
+  window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => { invokes.push([cmd, args]); return status; } };
+  const desktop = await import('../src/js/transport.js?ocr-tauri');
+  assert.deepEqual(await desktop.getOcrStatus(), status);
+  assert.deepEqual(invokes, [['get_ocr_status_cmd', {}]]);
 });

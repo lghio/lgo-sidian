@@ -365,3 +365,35 @@ test('Live Preview renders math and mermaid outside the active block, source ins
   const inMermaid = widgetsAt(doc.indexOf('A-->B'));
   assert.ok(!inMermaid.some((w) => w.name === 'MermaidWidget'));
 });
+
+test('Live Preview code widget keeps the fence language so Python blocks get highlighted', () => {
+  const widgetFor = (fence) => {
+    const doc = `${fence}\ndef f(): return len([1])\n\`\`\`\n\nfin`;
+    const state = EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [markdown(), livePreviewBlockField] });
+    let widget;
+    state.field(livePreviewBlockField).between(0, doc.length, (_, __, deco) => {
+      if (deco.widget?.constructor.name === 'CodeBlockWidget') widget = deco.widget;
+    });
+    return widget;
+  };
+  const render = (widget) => {
+    const made = [];
+    const createElement = (tag) => {
+      const node = {
+        tag, className: '', children: [], textContent: '',
+        appendChild(child) { this.children.push(child); },
+        querySelectorAll: () => [],
+      };
+      made.push(node);
+      return node;
+    };
+    const previous = globalThis.document;
+    globalThis.document = { createElement };
+    try { widget.toDOM(); } finally { globalThis.document = previous; }
+    return made.find((node) => node.tag === 'code');
+  };
+  const code = render(widgetFor('```python'));
+  assert.equal(code.className, 'language-python');
+  assert.equal(code.textContent, 'def f(): return len([1])');
+  assert.equal(render(widgetFor('```"><img')).className, '', 'unsafe info strings add no class');
+});

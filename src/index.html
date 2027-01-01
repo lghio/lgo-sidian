@@ -20,7 +20,6 @@
           <button id="openVaultBtn" class="btn" type="button" data-i18n="openVault">Ouvrir un dossier</button>
           <button id="dashboardBtn" class="btn" type="button" aria-pressed="false" aria-controls="dashboard-panel" data-i18n="dashboardNavigator" disabled>Dashboard Navigator</button>
           <button id="searchBtn" class="btn" type="button" data-i18n="search" data-i18n-title="searchShortcut">Rechercher</button>
-          <button id="diagramsBtn" class="btn" type="button" data-i18n="diagrams" disabled>Diagrammes</button>
           <button id="checkUpdatesBtn" class="btn" type="button" data-i18n="checkUpdates" hidden>Rechercher des mises à jour</button>
           <span id="updateStatus" class="update-status" role="status" aria-live="polite" hidden></span>
           <div id="tokenField" class="token-field" hidden>
@@ -36,6 +35,10 @@
             <option value="fr">FR</option>
             <option value="en">EN</option>
           </select>
+          <button id="detailPanelBtn" class="btn btn-icon detail-panel-btn" type="button" aria-pressed="true" aria-controls="detailPanel"
+            data-i18n-title="detailPanelToggle" data-i18n-aria-label="detailPanelToggle" title="Panneau de détails" aria-label="Panneau de détails">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
+          </button>
           <button id="settingsBtn" class="btn btn-icon settings-btn" type="button" title="Paramètres" aria-label="Paramètres"
             data-i18n-title="settings" data-i18n-aria-label="settings">⚙</button>
         </div>
@@ -61,16 +64,38 @@
               <button id="viewTagsBtn" class="view-tool" type="button" data-i18n-title="viewTagsTooltip" data-i18n-aria-label="viewTagsTooltip" title="Tags" aria-label="Tags" aria-pressed="false">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>
               </button>
-              <button id="viewOutlineBtn" class="view-tool" type="button" data-i18n-title="viewOutlineTooltip" data-i18n-aria-label="viewOutlineTooltip" title="Plan de la note" aria-label="Plan de la note" aria-pressed="false">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18"/><path d="M7 10h14"/><path d="M11 15h10"/><path d="M11 20h10"/></svg>
+              <button id="viewDiagramsBtn" class="view-tool" type="button" data-i18n-title="viewDiagramsTooltip" data-i18n-aria-label="viewDiagramsTooltip" title="Diagrammes" aria-label="Diagrammes" aria-pressed="false" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="15" width="7" height="6" rx="1"/><circle cx="17.5" cy="6" r="3"/><path d="M6.5 9v5a2 2 0 0 0 2 2H14"/></svg>
               </button>
+            </div>
+          </div>
+          <div id="diagramViewBar" class="diagram-view-bar" hidden>
+            <div class="diagram-view-row">
+              <div class="diagram-layouts" role="group" data-i18n-aria-label="diagramViewLayout" aria-label="Affichage">
+                <button class="view-tool diagram-layout" type="button" data-layout="gallery" data-i18n-title="diagramLayoutGallery" data-i18n-aria-label="diagramLayoutGallery" title="Galerie" aria-label="Galerie" aria-pressed="true">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+                </button>
+                <button class="view-tool diagram-layout" type="button" data-layout="list" data-i18n-title="diagramLayoutList" data-i18n-aria-label="diagramLayoutList" title="Liste" aria-label="Liste" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+                </button>
+                <button class="view-tool diagram-layout" type="button" data-layout="tree" data-i18n-title="diagramLayoutTree" data-i18n-aria-label="diagramLayoutTree" title="Arborescence" aria-label="Arborescence" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h6v5H3zM13 15h8v5h-8zM13 4h8v5h-8zM6 9v8.5h7M9 6.5h4"/></svg>
+                </button>
+              </div>
+              <select id="diagramSort" class="diagram-sort" data-i18n-aria-label="diagramSortLabel" aria-label="Trier">
+                <option value="name" data-i18n="diagramSortName">Nom</option>
+                <option value="date" data-i18n="diagramSortDate">Date</option>
+              </select>
+              <button id="diagramAddBtn" class="view-tool diagram-add" type="button" aria-haspopup="menu" aria-controls="fileContextMenu" aria-expanded="false" data-i18n-title="diagramAdd" data-i18n-aria-label="diagramAdd" title="Nouveau diagramme" aria-label="Nouveau diagramme">+</button>
+            </div>
+            <div class="diagram-chips" role="group" data-i18n-aria-label="diagramTypes" aria-label="Types">
+              <button class="diagram-chip" type="button" data-family="mermaid" aria-pressed="true">Mermaid</button>
+              <button class="diagram-chip" type="button" data-family="drawio" aria-pressed="true">draw.io</button>
+              <button class="diagram-chip" type="button" data-family="excalidraw" aria-pressed="true">Excalidraw</button>
             </div>
           </div>
           <p id="markdownNoteCount" class="markdown-note-count" hidden></p>
           <ul id="noteList" class="note-list"></ul>
-          <div class="sidebar-foot">
-            <button id="deleteNoteBtn" class="btn btn-danger" type="button" data-i18n="deleteNote">Supprimer (Corbeille)</button>
-          </div>
         </aside>
         <div
           id="sidebarSplitter"
@@ -115,12 +140,12 @@
               <button type="button" data-format="undo" data-icon="Undo2" data-i18n-title="fmtUndo" data-i18n-aria-label="fmtUndo"></button>
               <button type="button" data-format="redo" data-icon="Redo2" data-i18n-title="fmtRedo" data-i18n-aria-label="fmtRedo"></button>
               <span class="format-sep" aria-hidden="true"></span>
+              <button type="button" data-format="h1" data-icon="Heading1" data-i18n-title="fmtHeading1" data-i18n-aria-label="fmtHeading1"></button>
+              <button type="button" data-format="h2" data-icon="Heading2" data-i18n-title="fmtHeading2" data-i18n-aria-label="fmtHeading2"></button>
+              <button type="button" data-format="h3" data-icon="Heading3" data-i18n-title="fmtHeading3" data-i18n-aria-label="fmtHeading3"></button>
               <div class="fmt-menu">
-                <button id="headingMenuBtn" class="fmt-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" data-icon="Heading" data-i18n-title="fmtHeadings" data-i18n-aria-label="fmtHeadings"></button>
+                <button id="headingMenuBtn" class="fmt-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" data-icon="Heading" data-i18n-title="fmtMoreHeadings" data-i18n-aria-label="fmtMoreHeadings"></button>
                 <div class="fmt-menu-list" role="menu" hidden>
-                  <button type="button" role="menuitem" data-format="h1" class="fmt-h1" data-i18n="fmtHeading1">Titre 1</button>
-                  <button type="button" role="menuitem" data-format="h2" class="fmt-h2" data-i18n="fmtHeading2">Titre 2</button>
-                  <button type="button" role="menuitem" data-format="h3" class="fmt-h3" data-i18n="fmtHeading3">Titre 3</button>
                   <button type="button" role="menuitem" data-format="h4" class="fmt-h4" data-i18n="fmtHeading4">Titre 4</button>
                   <button type="button" role="menuitem" data-format="h5" class="fmt-h5" data-i18n="fmtHeading5">Titre 5</button>
                   <button type="button" role="menuitem" data-format="h6" class="fmt-h6" data-i18n="fmtHeading6">Titre 6</button>
@@ -156,7 +181,7 @@
               </div>
               <input id="insertImageInput" type="file" accept="image/*" multiple hidden>
               <button id="simpleTableBtn" type="button" data-format="table" data-icon="Table" data-i18n-title="tableInsert" data-i18n-aria-label="tableInsert" hidden></button>
-              <button id="tableToolsBtn" type="button" data-icon="Table" data-i18n-title="tableTools" data-i18n-aria-label="tableTools" aria-haspopup="dialog"></button>
+              <button id="tableToolsBtn" type="button" data-icon="Table" data-i18n-title="tableTools" data-i18n-aria-label="tableTools" aria-expanded="false" aria-controls="tableToolbar"></button>
               <div id="diagramMenu" class="fmt-menu">
                 <button id="diagramMenuBtn" class="fmt-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" data-icon="PenTool" data-i18n-title="fmtDiagrams" data-i18n-aria-label="fmtDiagrams"></button>
                 <div class="fmt-menu-list" role="menu" hidden>
@@ -170,6 +195,7 @@
                 <div class="fmt-menu-list fmt-overflow-list" role="menu" hidden></div>
               </div>
             </div>
+            <div id="tableToolbar" class="format-bar table-toolbar" role="toolbar" aria-label="Outils de tableau" data-i18n-aria-label="tableTools" hidden></div>
             <section id="drawingView" class="drawing-view" data-i18n-aria-label="drawingView" aria-label="Dessin Excalidraw">
               <p id="drawingStatus" class="hint drawing-status" role="status"></p>
               <div id="drawingHost" class="drawing-host"></div>
@@ -185,7 +211,6 @@
                     <button data-drawio-copy type="button" class="btn" data-i18n="drawioSaveCopy">Copie .drawio</button>
                     <button data-drawio-fullscreen type="button" class="btn" aria-pressed="false" data-i18n="diagramFullscreen">Plein écran</button>
                     <button data-drawio-close type="button" class="btn" data-i18n="diagramClose">Fermer</button>
-                    <button data-drawio-discard type="button" class="btn btn-danger" data-i18n="diagramDiscard" hidden>Fermer sans enregistrer</button>
                   </div>
                   <p class="hint drawio-inline-status" data-drawio-status role="status"></p>
                   <div data-drawio-host class="drawio-inline-host"></div>
@@ -196,23 +221,6 @@
                 <article id="preview" class="markdown-body"></article>
               </div>
             </div>
-            <section id="backlinksPanel" class="backlinks-panel links-panel" hidden>
-              <details class="links-section" open>
-                <summary><span data-i18n="backlinksTitle">Liens entrants</span> <span id="backlinksCount" class="links-count"></span></summary>
-                <p id="backlinksStatus" class="hint" role="status"></p>
-                <ul id="backlinksList"></ul>
-              </details>
-              <details id="outgoingSection" class="links-section" open>
-                <summary><span data-i18n="outgoingTitle">Liens sortants</span> <span id="outgoingCount" class="links-count"></span></summary>
-                <p id="outgoingStatus" class="hint" role="status"></p>
-                <ul id="outgoingList"></ul>
-              </details>
-              <details id="mentionsSection" class="links-section">
-                <summary><span data-i18n="mentionsTitle">Mentions non liées</span> <span id="mentionsCount" class="links-count"></span></summary>
-                <p id="mentionsStatus" class="hint" role="status"></p>
-                <ul id="mentionsList" class="mentions-list"></ul>
-              </details>
-            </section>
           </section>
           <section id="attachmentView" class="attachment-view" role="tabpanel" aria-labelledby="attachmentTitle" hidden>
             <div class="note-bar">
@@ -231,6 +239,45 @@
             <div id="attachmentBody" class="attachment-body"></div>
           </section>
         </main>
+        <aside id="detailPanel" class="detail-panel" aria-labelledby="detailPanelTitle">
+          <div class="detail-head">
+            <h2 id="detailPanelTitle" class="detail-title" data-i18n="detailPanel">Détails</h2>
+            <button id="detailSettingsBtn" class="view-tool" type="button" aria-expanded="false" aria-controls="detailSettings" data-i18n-title="detailBlocksTitle" data-i18n-aria-label="detailBlocksTitle" title="Blocs affichés" aria-label="Blocs affichés">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>
+            </button>
+            <button id="detailCloseBtn" class="view-tool" type="button" data-i18n-title="detailPanelHide" data-i18n-aria-label="detailPanelHide" title="Masquer le panneau de détails" aria-label="Masquer le panneau de détails">×</button>
+          </div>
+          <div id="detailSettings" class="detail-settings" hidden></div>
+          <div id="detailBlocks" class="detail-blocks">
+            <section class="detail-block links-panel backlinks-panel" data-detail-block="outline">
+              <details class="links-section" open>
+                <summary><span data-i18n="detailOutline">Plan</span></summary>
+                <ul id="detailOutlineList" class="outline-list"></ul>
+              </details>
+            </section>
+            <section id="backlinksPanel" class="detail-block links-panel backlinks-panel" data-detail-block="backlinks" hidden>
+              <details class="links-section" open>
+                <summary><span data-i18n="backlinksTitle">Liens entrants</span> <span id="backlinksCount" class="links-count"></span></summary>
+                <p id="backlinksStatus" class="hint" role="status"></p>
+                <ul id="backlinksList"></ul>
+              </details>
+            </section>
+            <section class="detail-block links-panel backlinks-panel" data-detail-block="outgoing">
+              <details id="outgoingSection" class="links-section" open>
+                <summary><span data-i18n="outgoingTitle">Liens sortants</span> <span id="outgoingCount" class="links-count"></span></summary>
+                <p id="outgoingStatus" class="hint" role="status"></p>
+                <ul id="outgoingList"></ul>
+              </details>
+            </section>
+            <section class="detail-block links-panel backlinks-panel" data-detail-block="mentions">
+              <details id="mentionsSection" class="links-section">
+                <summary><span data-i18n="mentionsTitle">Mentions non liées</span> <span id="mentionsCount" class="links-count"></span></summary>
+                <p id="mentionsStatus" class="hint" role="status"></p>
+                <ul id="mentionsList" class="mentions-list"></ul>
+              </details>
+            </section>
+          </div>
+        </aside>
       </div>
     </div>
 
@@ -275,17 +322,22 @@
       </form>
     </dialog>
 
+    <dialog id="diagramRefsDialog" class="dialog diagram-refs-dialog" aria-labelledby="diagramRefsTitle">
+      <h2 id="diagramRefsTitle" data-i18n="diagramReferences">Notes référentes</h2>
+      <p id="diagramRefsTarget" class="hint"></p>
+      <ul id="diagramRefsList" class="diagram-refs-list"></ul>
+      <p id="diagramRefsStatus" class="hint" role="status" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button id="diagramRefsClose" class="btn" type="button" data-i18n="diagramClose">Fermer</button>
+      </div>
+    </dialog>
+
     <dialog id="diagramDialog" class="dialog diagram-dialog" aria-labelledby="diagramTitle">
       <div class="diagram-header">
         <h2 id="diagramTitle" data-i18n="diagrams">Diagrammes</h2>
         <button id="diagramClose" class="btn" type="button" data-i18n="diagramClose">Fermer</button>
       </div>
       <div id="diagramBrowser">
-        <form id="diagramOpenForm" class="diagram-row">
-          <label for="diagramList" data-i18n="diagramExisting">Dans le vault</label>
-          <select id="diagramList" required></select>
-          <button class="btn" data-i18n="diagramOpen">Ouvrir</button>
-        </form>
         <form id="diagramCreateForm" class="diagram-row">
           <label for="diagramPath" data-i18n="diagramPath">Chemin dans le vault</label>
           <input id="diagramPath" type="text" required maxlength="4096" aria-describedby="diagramPathHelp" autocomplete="off" spellcheck="false" placeholder="ex. Schema.drawio" />
@@ -308,7 +360,17 @@
         <div id="diagramHost"></div>
       </section>
       <p id="diagramStatus" class="hint" role="status" aria-live="polite"></p>
-      <button id="diagramDiscard" class="btn btn-danger" type="button" data-i18n="diagramDiscard" hidden>Fermer sans enregistrer</button>
+    </dialog>
+
+    <dialog id="unsavedDialog" class="dialog unsaved-dialog" aria-labelledby="unsavedTitle" aria-describedby="unsavedBody">
+      <h2 id="unsavedTitle" data-i18n="unsavedTitle">Modifications non enregistrées</h2>
+      <p id="unsavedBody" data-i18n="unsavedBody">Enregistrer les modifications avant de fermer ?</p>
+      <p class="hint unsaved-name" data-unsaved-name hidden></p>
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-unsaved="cancel" data-i18n="unsavedCancel">Annuler</button>
+        <button class="btn btn-danger" type="button" data-unsaved="discard" data-i18n="unsavedDiscard">Ne pas enregistrer</button>
+        <button class="btn btn-primary" type="button" data-unsaved="save" data-i18n="unsavedSave">Enregistrer</button>
+      </div>
     </dialog>
 
     <dialog id="newNoteDialog" class="dialog" aria-labelledby="newNoteTitle">
@@ -383,13 +445,13 @@
       </form>
     </dialog>
 
-    <dialog id="deleteDialog" class="dialog">
+    <dialog id="deleteDialog" class="dialog" aria-labelledby="deleteTitle" aria-describedby="deleteNoteName deleteHint">
       <form method="dialog" id="deleteForm">
-        <h2 data-i18n="deleteNoteTitle">Supprimer la note ?</h2>
+        <h2 id="deleteTitle" data-i18n="deleteNoteTitle">Supprimer la note ?</h2>
         <p id="deleteNoteName"></p>
-        <p class="hint" data-i18n="deleteHint">Le fichier sera envoyé dans la Corbeille Windows.</p>
+        <p id="deleteHint" class="hint" data-i18n="deleteHint">Le fichier sera envoyé dans la Corbeille du système.</p>
         <div class="dialog-actions">
-          <button class="btn" value="cancel" data-i18n="cancel">Annuler</button>
+          <button class="btn" value="cancel" autofocus data-i18n="cancel">Annuler</button>
           <button class="btn btn-danger" value="delete" data-i18n="delete">Supprimer</button>
         </div>
       </form>
@@ -437,19 +499,21 @@
 
     <dialog id="moveDialog" class="dialog search-dialog switcher-dialog" aria-labelledby="moveTitle" aria-describedby="moveSource">
       <div class="search-dialog-head">
-        <h2 id="moveTitle" data-i18n="moveTitle">Déplacer la note</h2>
+        <h2 id="moveTitle">Déplacer la note</h2>
       </div>
       <p id="moveSource" class="search-result-path"></p>
       <input id="moveInput" class="search-input" type="text" role="combobox" aria-controls="moveFolders"
-        aria-expanded="false" aria-autocomplete="list" autocomplete="off" maxlength="200"
-        aria-label="Filtrer les dossiers" data-i18n-aria-label="moveFilter"
-        placeholder="Filtrer les dossiers" data-i18n-placeholder="moveFilter" />
+        aria-expanded="false" aria-autocomplete="list" autocomplete="off" spellcheck="false"
+        aria-label="Filtrer ou saisir un chemin de dossier" data-i18n-aria-label="moveDestinationInput"
+        placeholder="Filtrer ou saisir un chemin de dossier" data-i18n-placeholder="moveDestinationInput" />
       <p id="moveStatus" class="hint" role="status"></p>
       <ul id="moveFolders" class="search-results" role="listbox" aria-label="Dossiers de destination"
         data-i18n-aria-label="moveDestinations"></ul>
       <div class="dialog-actions">
+        <button id="moveCreateFolderBtn" class="btn" type="button" data-i18n="moveCreateFolder"
+          aria-keyshortcuts="Shift+Enter" disabled>Créer le dossier (Maj+Entrée)</button>
         <button id="moveCloseBtn" class="btn" type="button" data-i18n="cancel">Annuler</button>
-        <button id="moveSubmitBtn" class="btn btn-primary" type="button" data-i18n="moveConfirm">Déplacer</button>
+        <button id="moveSubmitBtn" class="btn btn-primary" type="button">Déplacer</button>
       </div>
     </dialog>
 
@@ -527,6 +591,16 @@
           <ul id="fileStyleRuleList" class="file-style-rules"></ul>
           <button id="fileStyleAddRule" class="btn" type="button" data-i18n="fileStyleAddRule">Ajouter une règle</button>
           <p id="fileStyleSettingsStatus" class="hint" role="status"></p>
+        </fieldset>
+        <fieldset class="spellcheck-settings trash-settings" aria-describedby="deleteNoteSettingsHint">
+          <legend data-i18n="deleteNoteSettingsTitle">Corbeille</legend>
+          <p id="deleteNoteSettingsHint" class="hint" data-i18n="deleteNoteSettingsHint">Envoie la note ouverte dans la Corbeille du système, après confirmation. Rien n’est supprimé définitivement.</p>
+          <button id="deleteNoteBtn" class="btn btn-danger" type="button" data-i18n="deleteNoteSettings">Supprimer la note ouverte (Corbeille)</button>
+        </fieldset>
+        <fieldset id="ocrSettings" class="spellcheck-settings ocr-settings" aria-describedby="ocrSettingsHint">
+          <legend data-i18n="ocrSettingsTitle">Recherche dans les PDF et images (OCR)</legend>
+          <p id="ocrSettingsHint" class="hint" data-i18n="ocrSettingsHint">Le texte des PDF est toujours indexé, page par page. Sous Windows, l’OCR intégré au système lit aussi les images et les PDF scannés ; rien n’est écrit dans le vault.</p>
+          <p id="ocrSettingsEngine" class="hint" role="status"></p>
         </fieldset>
       </section>
       <section id="settingsPanelModules" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabModules" data-settings-panel="modules" hidden>

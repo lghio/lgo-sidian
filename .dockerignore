@@ -7,6 +7,10 @@ dist
 dist-frontend
 src-tauri/target
 vault
+ocr-models
+ort-runtime
+*.onnx
+*.ort
 PLAN
 tests
 *.md

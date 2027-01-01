@@ -196,6 +196,123 @@ test('HTTP API TNR: PDF listing, filename and embedded text search, and authenti
   }
 });
 
+test('HTTP API TNR: native PDF text search for TDWI on its page, OCR status behind auth', { skip }, async () => {
+  const { writeOcrFixtures } = await import('../scripts/ocr-fixtures.mjs');
+  const names = writeOcrFixtures(fixture.local);
+  try {
+    assert.equal((await api('GET', '/api/ocr/status', undefined, false)).status, 401);
+    assert.equal((await api('POST', '/api/search', { query: 'TDWI' }, false)).status, 401);
+    const status = await api('GET', '/api/ocr/status');
+    assert.equal(status.status, 200);
+    assert.ok(['onnx', 'windows', 'none'].includes(status.data.engine));
+    assert.equal(status.data.configurable, undefined);
+    assert.ok(Number.isInteger(status.data.maxFileMb));
+    if (status.data.engine === 'none') {
+      assert.ok([
+        'ocr_unsupported_platform', 'ocr_engine_unavailable', 'ocr_models_missing',
+        'ocr_models_invalid', 'ocr_runtime_missing',
+      ].includes(status.data.reason));
+    }
+    assert.equal((await api('POST', '/api/reindex', {})).status, 200);
+    const engine = status.data.engine;
+    const deadline = performance.now() + (engine === 'none' ? 10_000 : 90_000);
+    let data;
+    for (;;) {
+      const reply = await api('POST', '/api/search', { query: 'TDWI' });
+      assert.equal(reply.status, 200);
+      data = reply.data;
+      const ocrSettled = engine === 'none'
+        ? data.ocrUnavailable === true
+        : data.ocrPending === 0;
+      if (data.pdfPending === 0 && ocrSettled) break;
+      assert.ok(performance.now() < deadline,
+        `PDF/OCR indexing timed out for ${engine}: ${JSON.stringify({
+          ocrPending: data.ocrPending,
+          ocrFailed: data.ocrFailed,
+          ocrUnavailable: data.ocrUnavailable,
+          pdfPending: data.pdfPending,
+          pdfFailed: data.pdfFailed,
+        })}`);
+      await delay(250);
+    }
+    const text = data.results.find((result) => result.relativePath === 'ocr-fixture-text.pdf');
+    assert.deepEqual([text?.kind, text?.page, text?.ocr], ['pdf', 2, false]);
+    assert.ok(text.snippet.some((segment) => segment.match && segment.text === 'TDWI'));
+    assert.equal(data.pdfFailed, 0);
+    if (engine === 'none') {
+      assert.equal(data.ocrUnavailable, true, 'visible status for scans/images, not an error');
+      assert.ok(data.ocrPending > 0, 'images without an engine remain pending until the next session');
+      assert.equal(data.ocrFailed, 0);
+    }
+    if (engine === 'windows' || engine === 'onnx') {
+      assert.equal(data.ocrUnavailable, false, `${engine} OCR must not report a missing engine`);
+      assert.equal(data.ocrFailed, 0, `${engine} OCR image extraction must not fail`);
+      console.log(`OCR text assertions skipped: ${engine} OCR output is host-dependent`);
+    }
+  } finally {
+    for (const name of names) await unlink(join(fixture.local, name));
+  }
+});
+
+test('HTTP OCR ONNX opt-in smoke: host-generated text image is indexed and searchable', {
+  skip: !BASE || process.env.LGO_SIDIAN_TEST_OCR_ONNX !== '1'
+    ? 'Skipped: real OCR requires an isolated HTTP fixture, a real ONNX engine and explicit LGO_SIDIAN_TEST_OCR_ONNX=1'
+    : false,
+}, async (t) => {
+  const status = await api('GET', '/api/ocr/status');
+  assert.equal(status.status, 200);
+  if (status.data.engine !== 'onnx' || Object.hasOwn(status.data, 'reason')) {
+    t.skip(`Skipped: no ready ONNX engine (${status.data.reason || status.data.engine})`);
+    return;
+  }
+  assert.deepEqual([...status.data.languages].sort(), ['en', 'fr']);
+
+  const name = `TNR_OCR_${randomBytes(8).toString('hex')}.png`;
+  const path = join(fixture.local, name);
+  const { spawnSync } = await import('node:child_process');
+  const generated = spawnSync('python', ['-c', [
+    'from PIL import Image, ImageDraw, ImageFont',
+    'import sys',
+    'image = Image.new("L", (1000, 300), 255)',
+    'draw = ImageDraw.Draw(image)',
+    'font = ImageFont.load_default(size=96)',
+    'draw.text((100, 90), "OCR 2027", font=font, fill=0)',
+    'image.save(sys.argv[1], format="PNG")',
+  ].join('\n'), path], { encoding: 'utf8' });
+  if (generated.error || generated.status !== 0) {
+    t.skip('Skipped: host-dependent image generation requires Python with Pillow');
+    return;
+  }
+  const original = await readFile(path);
+  t.after(async () => {
+    await unlink(path).catch(() => {});
+    await api('POST', '/api/reindex', {}).catch(() => {});
+  });
+  assert.equal((await api('POST', '/api/reindex', {})).status, 200);
+
+  const deadline = performance.now() + 90_000;
+  let data;
+  for (;;) {
+    const reply = await api('POST', '/api/search', { query: '.png 2027' });
+    assert.equal(reply.status, 200);
+    data = reply.data;
+    if (!data.ocrPending && !data.pdfPending) break;
+    assert.ok(performance.now() < deadline, 'Real ONNX indexing timed out');
+    await delay(250);
+  }
+  const result = data.results.find((entry) => entry.relativePath === name);
+  assert.ok(result, 'The host-generated image text must be recognized and indexed in this smoke test');
+  assert.equal(result.kind, 'image');
+  assert.equal(result.ocr, true);
+  assert.ok(result.snippet.length > 0);
+  assert.ok(result.snippet.some((segment) => segment.match && segment.text.includes('2027')));
+  assert.equal(data.ocrPending, 0);
+  assert.equal(data.ocrFailed, 0);
+  assert.equal(data.pdfPending, 0);
+  assert.equal(data.pdfFailed, 0);
+  assert.deepEqual(await readFile(path), original, 'OCR/indexing must not modify the source image');
+});
+
 test('HTTP API TNR: tasks queries with grouping, errors and CRUD refresh', { skip }, async () => {
   const title = `TNR_TASKS_${Date.now()}`;
   const created = await api('POST', '/api/notes', { title, folder: null });
@@ -684,9 +801,13 @@ test('HTTP diagrams: bearer, both formats, fixture-disk revisions and note isola
   assert.equal(other.status, 201);
   assert.deepEqual(await api('GET', diagramRoute(sketch)), { status: 200, data: other.data });
   assert.deepEqual(await api('GET', diagramRoute(drawing)), { status: 200, data: created.data });
-  assert.deepEqual(await api('GET', diagramsRoute), {
-    status: 200, data: [{ relativePath: sketch }, { relativePath: drawing }],
-  });
+  const catalog = await api('GET', diagramsRoute);
+  assert.equal(catalog.status, 200);
+  assert.deepEqual(catalog.data.map(({ relativePath, kind, referenceCount }) => ({ relativePath, kind, referenceCount })), [
+    { relativePath: sketch, kind: 'excalidraw', referenceCount: 0 },
+    { relativePath: drawing, kind: 'drawio', referenceCount: 0 },
+  ]);
+  for (const entry of catalog.data) assert.match(entry.modifiedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
   assertApiError(await api('POST', diagramsRoute, { ...proposed, content: `<mxfile>${drawioContent}</mxfile>` }),
     409, 'conflict');
   assert.equal(await readFile(fixturePath(drawing), 'utf8'), drawioContent);
@@ -758,4 +879,37 @@ test('HTTP diagrams: stable errors, bounded UTF-8 and request body, no rejected 
   const created = await create('AtLimit.excalidraw', atLimit);
   assert.equal(created.status, 201);
   assert.equal(Buffer.byteLength(created.data.content), contentLimit);
+});
+
+test('HTTP diagram catalog and deletion: Mermaid notes, references, expectedRoot and trash only', { skip }, async () => {
+  const folder = 'DiagramView';
+  await mkdir(fixturePath(folder));
+  const drawing = `${folder}/Vue.drawio`;
+  const mermaidNote = `${folder}/Flux.md`;
+  assert.equal((await api('POST', diagramsRoute, { relativePath: drawing, content: drawioContent })).status, 201);
+  await writeNew(mermaidNote, `# Flux\n\n\`\`\`mermaid\ngraph TD\n\`\`\`\n\n~~~mermaid\npie\n~~~\n\n![[${drawing}]]\n`);
+  await writeNew(`${folder}/Vue.sidecar.md`, '```mermaid\ngraph TD\n```\n');
+  const listed = await api('GET', diagramsRoute);
+  assert.equal(listed.status, 200);
+  const entries = Object.fromEntries(listed.data.filter((entry) => entry.relativePath.startsWith(`${folder}/`))
+    .map((entry) => [entry.relativePath, entry]));
+  assert.deepEqual(Object.keys(entries).sort(), [mermaidNote, drawing]);
+  assert.equal(entries[drawing].referenceCount, 1);
+  assert.deepEqual([entries[mermaidNote].kind, entries[mermaidNote].mermaidBlocks, entries[mermaidNote].mermaidLine],
+    ['mermaid', 2, 3]);
+
+  const route = (root) => `${diagramRoute(drawing)}?expectedRoot=${encodeURIComponent(root)}`;
+  assert.equal((await api('DELETE', route(fixture.rootPath), undefined, false)).status, 401);
+  assert.equal((await api('DELETE', diagramRoute(drawing))).status, 400);
+  const moved = await api('DELETE', route(`${fixture.rootPath}-other`));
+  assert.equal(moved.status, 409);
+  assert.equal(moved.data.code, 'VAULT_CHANGED');
+  assert.equal((await api('DELETE', `${diagramRoute(mermaidNote)}?expectedRoot=${encodeURIComponent(fixture.rootPath)}`)).status, 400);
+  assert.equal(await readFile(fixturePath(drawing), 'utf8'), drawioContent);
+  assert.equal((await api('DELETE', route(fixture.rootPath))).status, 204);
+  assert.deepEqual((await readdir(fixturePath(folder))).sort(), ['Flux.md', 'Vue.sidecar.md']);
+  assert.equal((await api('DELETE', route(fixture.rootPath))).status, 404);
+  const after = await api('GET', diagramsRoute);
+  assert.deepEqual(after.data.filter((entry) => entry.relativePath.startsWith(`${folder}/`)).map((entry) => entry.relativePath),
+    [mermaidNote]);
 });

@@ -7,9 +7,13 @@ use comrak::{nodes::NodeValue, parse_document, Arena};
 use regex::Regex;
 use serde::Serialize;
 
-use super::note::{read_public_note, MAX_NOTE_BYTES};
+use super::attachments::attachment_mime;
+use super::note::{is_safe_relative, read_public_note, MAX_NOTE_BYTES};
 use super::render::{markdown_options, strip_frontmatter};
-use super::vault::{is_public_note_name, list_notes, normalize_public_note, public_note_path};
+use super::vault::{
+    is_native_diagram_name, is_public_component, is_public_note_name, list_linkable_files,
+    list_notes, normalize_public_note, public_note_path,
+};
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Backlink {
@@ -366,6 +370,102 @@ pub(crate) struct ResolvedNoteLink<'catalog, 'body> {
     alias: Option<&'body str>,
 }
 
+/// Notes plus linkable files (attachments and native diagrams), resolved like
+/// the renderer follows them: native diagram links by exact vault path, else
+/// `[[X.excalidraw]]` → note `X.excalidraw.md`; attachments with the note rules
+/// (sibling, root, basename); Markdown destinations source-relative only.
+pub(crate) struct LinkTargets {
+    pub notes: NoteCatalog,
+    pub files: NoteCatalog,
+}
+
+impl LinkTargets {
+    /// `paths` in the public listing order (notes and files mixed).
+    pub(crate) fn from_sorted_paths(paths: Vec<String>) -> Self {
+        let (notes, files): (Vec<String>, Vec<String>) = paths
+            .into_iter()
+            .partition(|path| is_public_note_name(path));
+        Self {
+            notes: NoteCatalog::from_sorted_paths(notes),
+            files: NoteCatalog::from_sorted_paths(files),
+        }
+    }
+
+    pub(crate) fn build(root: &Path) -> Result<Self, &'static str> {
+        let paths = list_linkable_files(root)
+            .map_err(|_| "vault_unavailable")?
+            .into_iter()
+            .map(|meta| meta.relative_path)
+            .collect();
+        Ok(Self::from_sorted_paths(paths))
+    }
+
+    fn resolve_wiki(&self, source: &str, link: &Link) -> Option<&str> {
+        let (name, _) = split_fragment(link.target);
+        if name.is_empty() {
+            return self.notes.path(source);
+        }
+        let normalized = name.replace('\\', "/");
+        if link.is_diagram() {
+            if let Some(path) = self.files.path(&normalized) {
+                return Some(path);
+            }
+            if !normalized.to_ascii_lowercase().ends_with(".excalidraw") {
+                return None;
+            }
+            return self
+                .notes
+                .resolve(source, &format!("{name}.md"))
+                .ok()
+                .flatten();
+        }
+        if attachment_mime(&normalized).is_some() {
+            if let Some(path) = self.files.resolve_file(source, name) {
+                return Some(path);
+            }
+        }
+        if link.is_image() {
+            return None;
+        }
+        self.notes.resolve(source, link.target).ok().flatten()
+    }
+
+    fn resolve_markdown(&self, source: &str, link: &MarkdownLink) -> Option<&str> {
+        let path = markdown_relative(source, &link.url)?;
+        if is_public_note_name(&path) {
+            if link.image {
+                return None;
+            }
+            return self.notes.path(&normalize_public_note(&path).ok()?);
+        }
+        self.files.path(&path)
+    }
+
+    /// Every resolved occurrence (notes, attachments and diagrams), in source order per kind.
+    pub(crate) fn resolved<'catalog: 'body, 'body>(
+        &'catalog self,
+        source: &'body str,
+        body: &'body str,
+    ) -> impl Iterator<Item = ResolvedNoteLink<'catalog, 'body>> + 'body {
+        let (wiki, markdown) = scan_links(body, true);
+        wiki.into_iter()
+            .filter_map(move |link| {
+                Some(ResolvedNoteLink {
+                    target: self.resolve_wiki(source, &link)?,
+                    line: link.line,
+                    alias: link.alias,
+                })
+            })
+            .chain(markdown.into_iter().filter_map(move |link| {
+                Some(ResolvedNoteLink {
+                    target: self.resolve_markdown(source, &link)?,
+                    line: link.line,
+                    alias: None,
+                })
+            }))
+    }
+}
+
 /// Vault path of a source-relative, percent-encoded Markdown destination,
 /// without checking that it exists. External URLs, schemes, absolute paths,
 /// anchors only, `.`/`..` leaves and paths escaping the vault give `None`.
@@ -406,18 +506,39 @@ pub(crate) fn split_fragment(target: &str) -> (&str, Option<&str>) {
         })
 }
 
-/// `target` is an explicit public path like the one returned by `list_notes`.
+/// `target` is an explicit public path like the one returned by `list_notes`,
+/// or an attachment / native diagram path (`Images/a.png`, `Plans/x.drawio`).
 pub fn backlinks(root: &Path, target: &str) -> Result<Vec<Backlink>, &'static str> {
-    let requested = markdown_path(target)?;
-    // Detect forbidden entries even when list_notes deliberately omitted them.
-    public_note_path(root, &requested)?;
-    let catalog = NoteCatalog::build(root)?;
-    let target = catalog.path(&requested).ok_or("note_not_found")?;
-    if public_note_path(root, target)?.is_none() {
-        return Err("note_not_found");
-    }
+    let normalized = target.replace('\\', "/");
+    let file_like = !normalized.to_ascii_lowercase().ends_with(".md")
+        && (attachment_mime(&normalized).is_some() || is_native_diagram_name(&normalized))
+        && is_safe_relative(&normalized)
+        && normalized.split('/').all(is_public_component);
+    let targets;
+    let target: String = if file_like {
+        targets = LinkTargets::build(root)?;
+        match targets.files.path(&normalized) {
+            Some(path) => path.to_owned(),
+            // `[[X.excalidraw]]` may name the Obsidian note `X.excalidraw.md`.
+            None if is_native_diagram_name(&normalized) => {
+                return backlinks(root, &format!("{normalized}.md"));
+            }
+            None => return Err("note_not_found"),
+        }
+    } else {
+        let requested = markdown_path(target)?;
+        // Detect forbidden entries even when list_notes deliberately omitted them.
+        public_note_path(root, &requested)?;
+        targets = LinkTargets::build(root)?;
+        let found = targets.notes.path(&requested).ok_or("note_not_found")?;
+        if public_note_path(root, found)?.is_none() {
+            return Err("note_not_found");
+        }
+        found.to_owned()
+    };
+    let target = target.as_str();
     let mut results = Vec::new();
-    for source in &catalog.paths {
+    for source in targets.notes.paths() {
         let Ok(Some(note)) = read_public_note(root, source, MAX_NOTE_BYTES) else {
             continue;
         };
@@ -429,8 +550,8 @@ pub fn backlinks(root: &Path, target: &str) -> Result<Vec<Backlink>, &'static st
             .count();
         let start = results.len();
         results.extend(
-            catalog
-                .resolved_links(source, body)
+            targets
+                .resolved(source, body)
                 .filter(|link| link.target == target)
                 .map(|link| Backlink {
                     source: source.clone(),
@@ -479,10 +600,20 @@ fn relative_url(source: &str, target: &str) -> String {
 
 /// The shortest wiki target in the original style (bare name, `./` or vault
 /// path; with or without `.md`) that resolves to `new` from `source`.
-pub(crate) fn wiki_target(after: &NoteCatalog, source: &str, original: &str, new: &str) -> Option<String> {
-    target_candidates(source, original, new, original.to_ascii_lowercase().ends_with(".md"))
-        .into_iter()
-        .find(|candidate| after.resolve(source, candidate).ok().flatten() == Some(new))
+pub(crate) fn wiki_target(
+    after: &NoteCatalog,
+    source: &str,
+    original: &str,
+    new: &str,
+) -> Option<String> {
+    target_candidates(
+        source,
+        original,
+        new,
+        original.to_ascii_lowercase().ends_with(".md"),
+    )
+    .into_iter()
+    .find(|candidate| after.resolve(source, candidate).ok().flatten() == Some(new))
 }
 
 /// Same as [`wiki_target`] for an attachment (the extension is always kept).
@@ -507,7 +638,8 @@ fn target_candidates(source: &str, original: &str, new: &str, keep_md: bool) -> 
         let relative = if dir.is_empty() {
             Some(new)
         } else {
-            new.strip_prefix(dir).and_then(|rest| rest.strip_prefix('/'))
+            new.strip_prefix(dir)
+                .and_then(|rest| rest.strip_prefix('/'))
         };
         if let Some(relative) = relative {
             candidates.push(format!("./{}", style(relative)));
@@ -532,7 +664,14 @@ pub(crate) fn rewrite_links(
     (old, new): (&str, &str),
     content: &str,
 ) -> Option<String> {
-    rewrite_targets(before, after, (source_old, source_new), (old, new), content, false)
+    rewrite_targets(
+        before,
+        after,
+        (source_old, source_new),
+        (old, new),
+        content,
+        false,
+    )
 }
 
 /// [`rewrite_links`] for an attachment renamed from `old` to `new`: wiki links,
@@ -565,7 +704,11 @@ fn rewrite_targets(
         if name.is_empty() || (!file && (link.is_image() || link.is_diagram())) {
             continue;
         }
-        let resolved = if file {
+        // The renderer opens diagram links by exact vault path (no basename search).
+        let diagram = file && link.is_diagram();
+        let resolved = if diagram {
+            before.path(&name.replace('\\', "/"))
+        } else if file {
             before.resolve_file(source_old, name)
         } else {
             before.resolve(source_old, link.target).ok().flatten()
@@ -577,7 +720,9 @@ fn rewrite_targets(
         let inner = &raw[if link.embed { 3 } else { 2 }..raw.len() - 2];
         let (target, rest) = inner.split_at(inner.find('|').unwrap_or(inner.len()));
         let (name, fragment) = target.split_at(target.find('#').unwrap_or(target.len()));
-        let replacement = if file {
+        let replacement = if diagram {
+            Some(new.to_owned())
+        } else if file {
             file_target(after, source_new, name.trim(), new)
         } else {
             wiki_target(after, source_new, name.trim(), new)
@@ -609,7 +754,9 @@ fn rewrite_targets(
         let (path, fragment) = link
             .url
             .split_once('#')
-            .map_or((link.url.as_str(), None), |(path, fragment)| (path, Some(fragment)));
+            .map_or((link.url.as_str(), None), |(path, fragment)| {
+                (path, Some(fragment))
+            });
         let mut url = relative_url(source_new, new);
         if path.starts_with("./") && !url.starts_with("../") {
             url = format!("./{url}");
@@ -716,6 +863,61 @@ mod tests {
     }
 
     #[test]
+    fn backlinks_reach_diagrams_attachments_and_excalidraw_notes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir(root.join("Plans")).unwrap();
+        for path in [
+            "Plans/Net.drawio",
+            "Plans/C.drawio.svg",
+            "Sketch.excalidraw.md",
+            "Plans/Other.md",
+        ] {
+            fs::write(root.join(path), "").unwrap();
+        }
+        fs::write(
+            root.join("Uses.md"),
+            "---\na: 1\n---\n![[Plans/Net.drawio]]\n[[Plans/Net.drawio|alias]] [[Net.drawio]]\n![[C.drawio.svg]] `![[C.drawio.svg]]`\n[[Sketch.excalidraw]]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Plans/Other.md"),
+            "![svg](C.drawio.svg) [md](Net.drawio)",
+        )
+        .unwrap();
+        assert_eq!(
+            lines(&backlinks(root, "Plans/Net.drawio").unwrap()),
+            [
+                ("Plans/Other.md", 1, None),
+                ("Uses.md", 4, None),
+                ("Uses.md", 5, Some("alias"))
+            ]
+        );
+        assert_eq!(
+            lines(&backlinks(root, "Plans\\C.drawio.svg").unwrap()),
+            [("Plans/Other.md", 1, None), ("Uses.md", 6, None)]
+        );
+        // Obsidian names `X.excalidraw.md` without `.md`; both spellings resolve.
+        assert_eq!(
+            lines(&backlinks(root, "Sketch.excalidraw.md").unwrap()),
+            [("Uses.md", 7, None)]
+        );
+        assert_eq!(
+            lines(&backlinks(root, "Sketch.excalidraw").unwrap()),
+            [("Uses.md", 7, None)]
+        );
+        assert_eq!(backlinks(root, "Plans/Gone.drawio"), Err("note_not_found"));
+        for path in [
+            "../Plans/Net.drawio",
+            "/Plans/Net.drawio",
+            "C:/Net.drawio",
+            ".hidden/x.drawio",
+        ] {
+            assert!(backlinks(root, path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
     fn markdown_links_count_as_source_relative_backlinks() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path();
@@ -725,11 +927,7 @@ mod tests {
         for path in ["Target note.md", "A/Same.md", "B/Same.md", "pic.png"] {
             fs::write(root.join(path), "").unwrap();
         }
-        fs::write(
-            root.join(".obsidian/Hidden.md"),
-            "[x](../Target%20note.md)",
-        )
-        .unwrap();
+        fs::write(root.join(".obsidian/Hidden.md"), "[x](../Target%20note.md)").unwrap();
         fs::write(root.join("B/Source.md"), "[s](Same.md)\n").unwrap();
         fs::write(
             root.join("Root.md"),

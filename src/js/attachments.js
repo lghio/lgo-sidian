@@ -79,12 +79,25 @@ export function initAttachmentViewer({ title, body, status, controls, previous, 
   previous.addEventListener('click', () => { if (active?.document) void renderPage(active, active.page - 1); });
   next.addEventListener('click', () => { if (active?.document) void renderPage(active, active.page + 1); });
 
+  // Page demandée par un résultat de recherche PDF, consommée au prochain chargement du fichier.
+  let pendingPage;
+
   return {
     close: dispose,
     snapshot: () => ({ page: active?.page ?? 1, top: body.scrollTop, left: body.scrollLeft }),
+    /** Affiche la page `page` du PDF `path`, tout de suite s'il est déjà ouvert, sinon à son ouverture. */
+    requestPage(path, page) {
+      if (!Number.isInteger(page) || page < 1) return;
+      if (active?.path === path && active.document) {
+        pendingPage = undefined;
+        void renderPage(active, Math.min(active.document.numPages, page));
+        return;
+      }
+      pendingPage = { path, page };
+    },
     async open(path, root, { snapshot, focus = true } = {}) {
       dispose();
-      const view = { abort: new AbortController(), page: 1 };
+      const view = { abort: new AbortController(), page: 1, path };
       active = view;
       title.textContent = path;
       controls.hidden = true;
@@ -111,8 +124,10 @@ export function initAttachmentViewer({ title, body, status, controls, previous, 
         view.pdf = loadPdf(bytes);
         view.document = await view.pdf.promise;
         if (current(view)) {
-          await renderPage(view, Math.min(view.document.numPages, snapshot?.page ?? 1));
-          if (current(view)) {
+          const requested = pendingPage?.path === path ? pendingPage.page : undefined;
+          pendingPage = undefined;
+          await renderPage(view, Math.min(view.document.numPages, requested ?? snapshot?.page ?? 1));
+          if (current(view) && !requested) {
             body.scrollTop = snapshot?.top ?? 0;
             body.scrollLeft = snapshot?.left ?? 0;
           }

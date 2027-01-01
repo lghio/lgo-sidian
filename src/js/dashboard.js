@@ -3,8 +3,12 @@ import {
   filterDashboard, invalidDashboardDateRange, prepareDashboardCatalog, sortDashboard,
 } from './dashboardCatalog.js';
 import { DASHBOARD_MESSAGES } from './dashboardMessages.js';
+import { canThumbnail, createThumbnailLoader, thumbnailKey } from './thumbnails.js';
 
 const QUICK_LIMIT = 5;
+/** Miniatures d'images de la vue d'ensemble : par paquets (« Afficher plus »). */
+export const DASHBOARD_IMAGE_STEP = 12;
+const IMAGE_ICON = '\u25A3';
 const DEFAULTS = {
   query: '', category: '', source: '', sort: 'modifiedAt', direction: 'desc',
   includeTags: '', excludeTags: '', dateField: 'modifiedAt', dateFrom: '', dateTo: '',
@@ -22,8 +26,12 @@ let nextPanelId = 0;
  * first for recentOpened). The parent owns visibility policy, history, file
  * opening/errors and calls invalidate() after catalog-changing events.
  * onOpen receives the original catalog file and a boolean newTab.
+ * readImage(relativePath) → Promise<Blob|null> (optional): image thumbnails,
+ * read lazily (IntersectionObserver) through the usual attachment transport.
  */
-export function createDashboard({ panel, listDashboard, onOpen, getLang = () => 'fr' }) {
+export function createDashboard({
+  panel, listDashboard, onOpen, getLang = () => 'fr', canOpenDiagrams = () => false, readImage = null,
+}) {
   const doc = panel.ownerDocument;
   const id = `lgo-dashboard-${++nextPanelId}`;
   const labels = [];
@@ -44,6 +52,12 @@ export function createDashboard({ panel, listDashboard, onOpen, getLang = () => 
   let view = 'overview';
   let page = 1;
   let sorted = [];
+  let imageLimit = DASHBOARD_IMAGE_STEP;
+  // Lecture paresseuse et séquentielle, bornée en mémoire ; jamais au chargement.
+  const thumbs = readImage ? createThumbnailLoader({
+    doc, getScope: () => root, maxEntries: 120,
+    load: (source) => readImage(source.path),
+  }) : null;
 
   function tr(key, values = {}) {
     return DASHBOARD_MESSAGES[key][language === 'en' ? 1 : 0]
@@ -146,6 +160,20 @@ export function createDashboard({ panel, listDashboard, onOpen, getLang = () => 
   });
   overview.append(quickGrid);
 
+  const imageSection = el('section', 'dashboard-quick dashboard-images');
+  const imageCount = el('p', 'dashboard-status');
+  const imageGrid = el('ul', 'dashboard-list dashboard-image-grid');
+  const imageActions = el('div', 'dashboard-actions');
+  const imageMore = button('showMoreImages', () => {
+    imageLimit += DASHBOARD_IMAGE_STEP;
+    renderImages();
+  });
+  const imageAll = button('showAll', () => browse({ category: 'images' }));
+  labels.push(() => { imageAll.setAttribute('aria-label', `${tr('showAll')} — ${tr('images')}`); });
+  imageActions.append(imageMore, imageAll);
+  imageSection.append(label('h3', 'imageGallery'), imageCount, imageGrid, imageActions);
+  overview.append(imageSection);
+
   const controls = {};
   function field(key, options, type = 'text', labelKey = key) {
     const wrapper = el('label', `dashboard-field dashboard-field-${key}`);
@@ -244,21 +272,67 @@ export function createDashboard({ panel, listDashboard, onOpen, getLang = () => 
     return time;
   }
 
+  function openAction(file) {
+    return (event) => onOpen(file, Boolean(event.ctrlKey || event.metaKey));
+  }
+
+  // Vignette (icône de repli tant que l'image n'est pas lue, ou si elle ne peut pas l'être).
+  function thumbnail(file) {
+    const host = el('span', 'dashboard-thumb');
+    host.setAttribute('aria-hidden', 'true');
+    host.append(el('span', 'dashboard-thumb-icon', IMAGE_ICON));
+    if (!thumbs || !canThumbnail(file)) {
+      host.setAttribute('data-state', 'fallback');
+      return host;
+    }
+    return thumbs.attach(host, { type: 'image', key: thumbnailKey(file), path: file.relativePath });
+  }
+
+  function imageTile(entry) {
+    const { file } = entry;
+    const item = el('li', 'dashboard-image');
+    const openable = canOpenDashboardFile(file, { diagrams: canOpenDiagrams() });
+    const tile = el(openable ? 'button' : 'div', 'dashboard-image-tile');
+    tile.title = file.relativePath;
+    if (openable) {
+      tile.type = 'button';
+      tile.setAttribute('aria-label', `${tr('open')} ${file.name} — ${file.relativePath}`);
+      tile.addEventListener('click', openAction(file));
+    }
+    tile.append(thumbnail(file), el('span', 'dashboard-image-name', file.name));
+    item.append(tile);
+    return item;
+  }
+
+  function renderImages() {
+    const images = sortDashboard(catalog.entries.filter((entry) => entry.category === 'images'), 'modifiedAt', 'desc', collator);
+    const shown = images.slice(0, imageLimit);
+    thumbs?.detach(imageGrid);
+    imageGrid.replaceChildren(...shown.map(imageTile));
+    imageSection.hidden = images.length === 0;
+    imageCount.textContent = tr('imageCount', { shown: number.format(shown.length), total: number.format(images.length) });
+    imageMore.hidden = images.length <= shown.length;
+  }
+
   function fileRow(entry, compact = false, showModified = false) {
     const { file, category } = entry;
     const row = el('li', 'dashboard-file');
     const head = el('div', 'dashboard-file-head');
-    const openable = canOpenDashboardFile(file);
+    const openable = canOpenDashboardFile(file, { diagrams: canOpenDiagrams() });
     if (openable) {
       const open = el('button', 'dashboard-button dashboard-open', file.name);
       open.type = 'button';
       open.setAttribute('aria-label', `${tr('open')} ${file.name} — ${file.relativePath}`);
-      open.addEventListener('click', (event) => onOpen(file, Boolean(event.ctrlKey || event.metaKey)));
-      const newTab = el('button', 'dashboard-button', tr('newTab'));
-      newTab.type = 'button';
-      newTab.setAttribute('aria-label', `${tr('newTab')} — ${file.relativePath}`);
-      newTab.addEventListener('click', () => onOpen(file, true));
-      head.append(open, newTab);
+      open.addEventListener('click', openAction(file));
+      head.append(open);
+      // Un diagramme natif s'ouvre dans la fenêtre Diagrammes : pas d'onglet.
+      if (file.kind !== 'diagram') {
+        const newTab = el('button', 'dashboard-button', tr('newTab'));
+        newTab.type = 'button';
+        newTab.setAttribute('aria-label', `${tr('newTab')} — ${file.relativePath}`);
+        newTab.addEventListener('click', () => onOpen(file, true));
+        head.append(newTab);
+      }
     } else {
       head.append(el('strong', '', file.name));
     }
@@ -268,6 +342,13 @@ export function createDashboard({ panel, listDashboard, onOpen, getLang = () => 
     line.append(type);
     if (!openable) line.append(el('span', '', tr('listOnly')));
     row.append(head, path, line);
+    if (!compact && category === 'images') {
+      // Le bouton « Ouvrir » reste la cible clavier ; la vignette est un raccourci souris.
+      const thumb = thumbnail(file);
+      if (openable) thumb.addEventListener('click', openAction(file));
+      row.className += ' has-thumb';
+      row.replaceChildren(thumb, ...row.children);
+    }
     if (compact && !showModified) return row;
 
     const facts = el('dl', 'dashboard-meta');
@@ -321,11 +402,13 @@ export function createDashboard({ panel, listDashboard, onOpen, getLang = () => 
       empty.hidden = entries.length > 0;
       all.hidden = entries.length <= QUICK_LIMIT;
     }
+    renderImages();
   }
 
   function renderPage() {
     const current = dashboardPage(sorted, page);
     page = current.page;
+    thumbs?.detach(resultList);
     resultList.replaceChildren(...current.entries.map((entry) => fileRow(entry)));
     const invalid = invalidDashboardDateRange({ dateFrom: controls.dateFrom.value, dateTo: controls.dateTo.value });
     controls.dateFrom.setAttribute('aria-invalid', String(invalid));
@@ -413,6 +496,7 @@ export function createDashboard({ panel, listDashboard, onOpen, getLang = () => 
       const result = await listDashboard(expectedRoot);
       if (pending !== request || dirty) return;
       catalog = prepareDashboardCatalog(result);
+      thumbs?.prune(catalog.entries.filter((entry) => entry.category === 'images').map((entry) => thumbnailKey(entry.file)));
       refreshShortcuts();
       updated = true;
     } catch {
@@ -455,7 +539,14 @@ export function createDashboard({ panel, listDashboard, onOpen, getLang = () => 
     root = rootPath;
     visible = shown;
     panel.hidden = !visible;
+    if (!visible) {
+      thumbs?.detach(imageGrid);
+      thumbs?.detach(resultList);
+    }
     if (rootChanged) {
+      thumbs?.reset();
+      imageLimit = DASHBOARD_IMAGE_STEP;
+      imageGrid.replaceChildren();
       pending = catalog = null;
       failed = false;
       dirty = true;

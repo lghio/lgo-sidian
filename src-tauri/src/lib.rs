@@ -16,17 +16,18 @@ mod desktop {
     use tauri::{AppHandle, Emitter, Manager, State};
 
     use crate::core::attachments::{
-        list_folder_images, read_attachment, save_attachment, export_drawing, GalleryImage, SavedAttachment,
-        MAX_UPLOAD_BYTES,
+        export_drawing, list_folder_images, read_attachment, save_attachment, GalleryImage,
+        SavedAttachment, MAX_UPLOAD_BYTES,
     };
-    use percent_encoding::percent_decode_str;
     use crate::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
     use crate::core::dashboard::{list_dashboard, DashboardCatalog};
+    use crate::core::diagram_catalog::list_diagram_catalog;
+    use crate::core::diagrams::{
+        create_diagram, delete_diagram, diagram_file_path, read_diagram, save_diagram,
+        DiagramContent, DiagramEntry,
+    };
     use crate::core::file_styles::{
         file_styles_from_value, load_file_styles, save_file_styles, FileStyles,
-    };
-    use crate::core::diagrams::{
-        create_diagram, list_diagrams, read_diagram, save_diagram, DiagramContent, DiagramEntry,
     };
     use crate::core::indexes::VaultIndexes;
     use crate::core::links::{backlinks, Backlink};
@@ -40,6 +41,7 @@ mod desktop {
         RenameFolderRequest, RenamedAttachment, RenamedFolder,
     };
     use crate::core::note::{create_note, read_note, resolve_note_path, save_note_revised};
+    use crate::core::ocr::{ocr_status, OcrConfig, OcrStatus};
     use crate::core::preferences::{
         load_preferences as load_preferences_file, save_preferences as save_preferences_file,
         Preferences,
@@ -57,6 +59,7 @@ mod desktop {
     };
     use crate::core::watch::VaultWatcher;
     use crate::core::{AppState, VaultSession};
+    use percent_encoding::percent_decode_str;
 
     async fn blocking<T: Send + 'static>(
         operation: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -117,7 +120,7 @@ mod desktop {
                 .app_data_dir()
                 .ok()
                 .and_then(|dir| SearchIndex::index_path_for_vault(&dir, &root).ok());
-            let mut indexes = VaultIndexes::new(index_path);
+            let mut indexes = VaultIndexes::new(index_path).with_ocr(OcrConfig::from_env());
             let _ = indexes.search(&root);
             Ok((
                 VaultSession {
@@ -233,7 +236,41 @@ mod desktop {
         state: State<'_, Arc<AppState>>,
     ) -> Result<Vec<DiagramEntry>, String> {
         vault_read(&state, Some(expected_root), |root| {
-            list_diagrams(root).map_err(|error| error.to_string())
+            list_diagram_catalog(root).map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    /// Recycle Bin only (`trash`); `.excalidraw`, `.drawio`, `.drawio.svg`, `.drawio.png`.
+    #[tauri::command]
+    async fn delete_diagram_cmd(
+        relative_path: String,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<(), String> {
+        vault_operation(&state, Some(expected_root), move |root, indexes| {
+            delete_diagram(root, &relative_path).map_err(|error| error.to_string())?;
+            // `.drawio.svg|png` are also searchable image attachments.
+            if crate::core::attachments::attachment_mime(&relative_path).is_some() {
+                indexes.remove_search_entry(&relative_path.replace('\\', "/"));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Desktop only: selects the diagram file in the OS file manager.
+    #[tauri::command]
+    async fn reveal_diagram_cmd(
+        relative_path: String,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<(), String> {
+        vault_read(&state, Some(expected_root), move |root| {
+            let path =
+                diagram_file_path(root, &relative_path).map_err(|error| error.to_string())?;
+            tauri_plugin_opener::reveal_item_in_dir(&path)
+                .map_err(|e| format!("Ouverture de l’explorateur impossible : {e}"))
         })
         .await
     }
@@ -703,6 +740,26 @@ mod desktop {
         vault_operation(&state, expected_root, |root, indexes| indexes.reindex(root)).await
     }
 
+    /// Read-only OCR status (same payload as `GET /api/ocr/status`).
+    #[tauri::command]
+    async fn get_ocr_status_cmd() -> Result<OcrStatus, String> {
+        blocking(|| Ok(ocr_status(&OcrConfig::from_env()))).await
+    }
+
+    /// Advances PDF/OCR extraction in the background without waiting for a search.
+    fn spawn_attachment_pump(state: &Arc<AppState>) {
+        let state = Arc::downgrade(state);
+        let _ = std::thread::Builder::new()
+            .name("attachment-pump".into())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let _ = state.with_vault(None, |root, indexes| indexes.poll_attachment_text(root));
+            });
+    }
+
     fn preferences_file(app: &AppHandle) -> Result<PathBuf, String> {
         let dir = app
             .path()
@@ -777,6 +834,8 @@ mod desktop {
                 delete_note_cmd,
                 reveal_note_cmd,
                 list_diagrams_cmd,
+                delete_diagram_cmd,
+                reveal_diagram_cmd,
                 read_diagram_cmd,
                 create_diagram_cmd,
                 save_diagram_cmd,
@@ -797,13 +856,22 @@ mod desktop {
                 search_notes_cmd,
                 query_tasks_cmd,
                 reindex_vault_cmd,
+                get_ocr_status_cmd,
                 set_menu_state_cmd,
                 quit_app_cmd
             ])
             .build(tauri::generate_context!())
             .expect("error while building tauri application")
             .run(|app, event| {
+                if matches!(event, tauri::RunEvent::Ready) {
+                    spawn_attachment_pump(app.state::<Arc<AppState>>().inner());
+                }
                 if matches!(event, tauri::RunEvent::Exit) {
+                    // Kill a running OCR child before the process ends.
+                    let _ = app.state::<Arc<AppState>>().with_vault(None, |_, indexes| {
+                        indexes.cancel_background();
+                        Ok(())
+                    });
                     app.state::<Arc<AppState>>().stop_watcher();
                 }
             });

@@ -22,6 +22,18 @@ export function appendSnippet(container, segments, documentRef = document) {
   }
 }
 
+/** Badges d'un résultat : type (PDF/Image), OCR et page PDF. Textes traduits, jamais du HTML. */
+export function resultBadges(result) {
+  const badges = [];
+  if (result?.kind === 'pdf') badges.push({ kind: 'pdf', text: t('searchBadgePdf') });
+  else if (result?.kind === 'image') badges.push({ kind: 'image', text: t('searchBadgeImage') });
+  if (result?.ocr) badges.push({ kind: 'ocr', text: t('searchBadgeOcr') });
+  if (result?.kind === 'pdf' && Number.isInteger(result.page) && result.page > 0) {
+    badges.push({ kind: 'page', text: `${t('searchBadgePage')} ${result.page}` });
+  }
+  return badges;
+}
+
 export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment } = {}) {
   const dialog = document.getElementById('searchDialog');
   const button = document.getElementById('searchBtn');
@@ -70,7 +82,8 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
     try {
       if (result.kind === 'pdf' || result.kind === 'image') {
         dialog.close('attachment');
-        await onOpenAttachment(result.relativePath);
+        const page = result.kind === 'pdf' && Number.isInteger(result.page) ? result.page : undefined;
+        await (page ? onOpenAttachment(result.relativePath, { page }) : onOpenAttachment(result.relativePath));
         return;
       }
       await onOpen?.(result.relativePath);
@@ -109,7 +122,20 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
       const snippet = document.createElement('span');
       snippet.className = 'search-result-snippet';
       appendSnippet(snippet, result.snippet);
-      item.append(title, path, snippet);
+      const badges = resultBadges(result);
+      if (badges.length) {
+        const meta = document.createElement('span');
+        meta.className = 'search-result-badges';
+        for (const badge of badges) {
+          const label = document.createElement('span');
+          label.className = `search-result-badge search-result-badge-${badge.kind}`;
+          label.textContent = badge.text;
+          meta.appendChild(label);
+        }
+        item.append(title, meta, path, snippet);
+      } else {
+        item.append(title, path, snippet);
+      }
       item.addEventListener('click', () => openResult(result));
       item.addEventListener('keydown', (event) => {
         const buttons = resultButtons();

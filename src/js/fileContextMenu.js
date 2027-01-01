@@ -102,5 +102,11 @@ export function createFileContextMenu(menu, translate, allowed) {
     row.append(button);
   }
 
-  return { bind, close };
+  /** Menu déroulant d'un bouton d'outil (ex. « + » de la vue Diagrammes). */
+  function toggleFor(button, action) {
+    if (!menu.hidden && anchor === button) close(true);
+    else open(button, button, button, action);
+  }
+
+  return { bind, close, toggleFor };
 }

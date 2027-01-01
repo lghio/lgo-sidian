@@ -259,7 +259,7 @@ But : appliquer la **même logique que voidtools Everything** aux fichiers **du 
 | **Notebook `.ipynb`** | Cellules Markdown + code en lecture seule | Texte/code | Moyen |
 | **`.canvas` / drawio** | Rendu graphique ou source | Texte JSON | Spécifique Obsidian |
 | **Archives `.zip`** | Liste du contenu uniquement | Noms | Faible/Moyen |
-| **OCR des PDF scannés / images** | — | Tesseract (dépendance native, optionnelle) | Plus tard |
+| **OCR des PDF scannés / images** | — | OCR local ONNX (lot B, voir [ocr.md](./ocr.md)) ; Windows.Media.Ocr déjà utilisé sous Windows | Plus tard |
 
 **Ordre conseillé** : PDF → CSV → Audio (périmètre validé v1) → Texte/code + Images (rapides, valident le socle) → DOCX/XLSX → EPUB/Vidéo. Les scans/OCR restent une option ultérieure à part.
 

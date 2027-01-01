@@ -188,6 +188,37 @@ pub fn read_attachment(
     Ok((mime, bytes))
 }
 
+/// Revalidates a public attachment revision after background OCR work.
+pub fn attachment_revision(root: &Path, relative: &str) -> Result<(String, u64), &'static str> {
+    if relative.len() > 4096 || !relative.split('/').all(is_public_component) {
+        return Err("invalid_attachment");
+    }
+    let (parent, name) = relative.rsplit_once('/').unwrap_or(("", relative));
+    let directory = public_folder_path(root, parent).map_err(|_| "invalid_attachment")?;
+    let path = directory.join(name);
+    let metadata = fs::symlink_metadata(&path).map_err(read_error)?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err("invalid_attachment");
+    }
+    let actual = fs::canonicalize(&path).map_err(read_error)?;
+    let canonical_name = actual
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid_attachment")?;
+    if actual.parent() != Some(directory.as_path())
+        || (canonical_name != name
+            && (!cfg!(windows) || canonical_name.to_lowercase() != name.to_lowercase()))
+    {
+        return Err("invalid_attachment");
+    }
+    let modified = metadata.modified().map_err(read_error)?;
+    Ok((
+        chrono::DateTime::<chrono::Utc>::from(modified)
+            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        metadata.len(),
+    ))
+}
+
 /// The content must match the image type announced by the extension and stay
 /// within the decoding limits used by the preview.
 fn validate_image(bytes: &[u8], mime: &str) -> Result<(), &'static str> {

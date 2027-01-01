@@ -17,17 +17,19 @@ use axum::{
     Json, Router,
 };
 use lgo_sidian_lib::core::attachments::{
-    list_folder_images, read_attachment, save_attachment, export_drawing, MAX_UPLOAD_BYTES,
+    attachment_mime, export_drawing, list_folder_images, read_attachment, save_attachment,
+    MAX_UPLOAD_BYTES,
 };
 use lgo_sidian_lib::core::bookmarks::{delete_note_and_bookmark, load_bookmarks, toggle_bookmark};
 use lgo_sidian_lib::core::dashboard::{list_dashboard, DASHBOARD_UNAVAILABLE};
+use lgo_sidian_lib::core::diagram_catalog::list_diagram_catalog;
+use lgo_sidian_lib::core::diagrams::{
+    create_diagram, delete_diagram, read_diagram, save_diagram, DiagramError, MAX_DIAGRAM_BYTES,
+    MAX_DIAGRAM_PATH_BYTES,
+};
 use lgo_sidian_lib::core::file_styles::{
     file_styles_from_value, load_file_styles, save_file_styles, FILE_STYLES_CORRUPT,
     FILE_STYLES_UNAVAILABLE, INVALID_FILE_STYLES,
-};
-use lgo_sidian_lib::core::diagrams::{
-    create_diagram, list_diagrams, read_diagram, save_diagram, DiagramError, MAX_DIAGRAM_BYTES,
-    MAX_DIAGRAM_PATH_BYTES,
 };
 use lgo_sidian_lib::core::indexes::VaultIndexes;
 use lgo_sidian_lib::core::links::backlinks;
@@ -39,6 +41,7 @@ use lgo_sidian_lib::core::move_note::{
     LinkUpdateRequest, MoveRequest, RenameAttachmentRequest, RenameFolderRequest,
 };
 use lgo_sidian_lib::core::note::{create_note, read_note, save_note_revised};
+use lgo_sidian_lib::core::ocr::{ocr_status, OcrConfig};
 use lgo_sidian_lib::core::preferences::{
     ensure_config_dir, load_preferences, save_preferences, PreferenceIdentity, Preferences,
 };
@@ -579,8 +582,14 @@ async fn post_attachment(
         }
         (Ok(Query(query)), Ok(bytes)) => {
             match indexed_mutation(st, move |_, root| {
-                save_attachment(root, &query.folder, &query.name, &bytes, &query.expected_root)
-                    .map_err(str::to_owned)
+                save_attachment(
+                    root,
+                    &query.folder,
+                    &query.name,
+                    &bytes,
+                    &query.expected_root,
+                )
+                .map_err(str::to_owned)
             })
             .await
             {
@@ -632,16 +641,26 @@ async fn put_drawing_export(
         }
         (Ok(Query(query)), Ok(bytes)) => {
             match indexed_mutation(st, move |_, root| {
-                export_drawing(root, &query.note_path, &query.format, &bytes, &query.expected_root)
-                    .map_err(str::to_owned)
+                export_drawing(
+                    root,
+                    &query.note_path,
+                    &query.format,
+                    &bytes,
+                    &query.expected_root,
+                )
+                .map_err(str::to_owned)
             })
             .await
             {
-                Ok(relative_path) => Json(serde_json::json!({ "relativePath": relative_path })).into_response(),
+                Ok(relative_path) => {
+                    Json(serde_json::json!({ "relativePath": relative_path })).into_response()
+                }
                 Err(code) => {
                     let (status, code) = match code.as_str() {
                         code @ "invalid_drawing_export" => (StatusCode::BAD_REQUEST, code),
-                        code @ "invalid_attachment_format" => (StatusCode::UNSUPPORTED_MEDIA_TYPE, code),
+                        code @ "invalid_attachment_format" => {
+                            (StatusCode::UNSUPPORTED_MEDIA_TYPE, code)
+                        }
                         code @ "attachment_too_large" => (StatusCode::PAYLOAD_TOO_LARGE, code),
                         code @ "VAULT_CHANGED" => (StatusCode::CONFLICT, code),
                         _ => (StatusCode::INTERNAL_SERVER_ERROR, "attachment_unavailable"),
@@ -717,7 +736,11 @@ async fn post_update_links(
         Ok(plan) => plan,
         Err(e) => return api_error(e),
     };
-    match indexed_mutation(st, move |indexes, root| Ok(apply_link_updates(root, indexes, plan))).await {
+    match indexed_mutation(st, move |indexes, root| {
+        Ok(apply_link_updates(root, indexes, plan))
+    })
+    .await
+    {
         Ok(links) => Json(links).into_response(),
         Err(e) => api_error(e),
     }
@@ -802,7 +825,48 @@ async fn diagram_operation<T: serde::Serialize + Send + 'static>(
 }
 
 async fn get_diagrams(State(st): State<Arc<ServerState>>) -> Response {
-    diagram_operation(st, StatusCode::OK, list_diagrams).await
+    diagram_operation(st, StatusCode::OK, list_diagram_catalog).await
+}
+
+/// Recycle Bin only (`trash`). `?expectedRoot=` is mandatory like every mutation.
+async fn delete_diagram_route(
+    State(st): State<Arc<ServerState>>,
+    path: Result<Path<String>, PathRejection>,
+    query: Result<Query<ExpectedVault>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Ok(Path(relative_path)) = path else {
+        return diagram_error(DiagramError::InvalidPath);
+    };
+    let Ok(Query(query)) = query else {
+        return diagram_error(DiagramError::InvalidPath);
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        check_root(&st.root, &query.expected_root).map_err(|_| None)?;
+        // Same serialization as `indexed_mutation`: hold the index lock while mutating.
+        let mut indexes = st
+            .indexes
+            .lock()
+            .map_err(|_| Some(DiagramError::Unavailable))?;
+        delete_diagram(&st.root, &relative_path).map_err(Some)?;
+        if attachment_mime(&relative_path).is_some() {
+            indexes.remove_search_entry(&relative_path.replace('\\', "/"));
+        }
+        Ok::<(), Option<DiagramError>>(())
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(None)) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "VAULT_CHANGED: L'opération appartient à un autre vault.",
+                "code": "VAULT_CHANGED",
+            })),
+        )
+            .into_response(),
+        Ok(Err(Some(error))) => diagram_error(error),
+        Err(_) => diagram_error(DiagramError::Unavailable),
+    }
 }
 
 async fn get_attachments(State(st): State<Arc<ServerState>>) -> Response {
@@ -827,7 +891,10 @@ async fn get_attachment(
                 (header::CACHE_CONTROL, "no-store"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 // SVG attachments: never run scripts even if opened directly.
-                (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+                ),
             ],
             bytes,
         )
@@ -1051,6 +1118,30 @@ async fn reindex(State(st): State<Arc<ServerState>>) -> Response {
     }
 }
 
+/// Read-only OCR status (same payload as `get_ocr_status_cmd`). ONNX is available
+/// only in explicit `ocr-onnx` builds with verified local models and a runtime;
+/// the size limit comes from `LGO_SIDIAN_OCR_MAX_FILE_MB`, never from HTTP.
+async fn get_ocr_status() -> Response {
+    match tokio::task::spawn_blocking(|| ocr_status(&OcrConfig::from_env())).await {
+        Ok(status) => Json(status).into_response(),
+        Err(_) => search_error("ocr_status_unavailable".into()),
+    }
+}
+
+/// Advances PDF/OCR extraction in the background without waiting for a search.
+fn spawn_attachment_pump(st: Arc<ServerState>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+        loop {
+            interval.tick().await;
+            let _ = indexed_mutation(st.clone(), |indexes, root| {
+                indexes.poll_attachment_text(root)
+            })
+            .await;
+        }
+    });
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TasksQueryBody {
@@ -1224,13 +1315,17 @@ fn build_app(st: Arc<ServerState>) -> Router {
             "/api/diagrams/{*path}",
             get(get_diagram)
                 .put(put_diagram)
+                .delete(delete_diagram_route)
                 .layer(DefaultBodyLimit::max(DIAGRAM_BODY_LIMIT)),
         )
         .route("/api/bookmarks", get(get_bookmarks))
         .route("/api/bookmarks/toggle", post(post_bookmark_toggle))
         .route("/api/tags", get(get_tags))
         .route("/api/tag-tree", get(get_tag_tree).put(put_tag_tree))
-        .route("/api/file-styles", get(get_file_styles).put(put_file_styles))
+        .route(
+            "/api/file-styles",
+            get(get_file_styles).put(put_file_styles),
+        )
         .route(
             "/api/drawings/export",
             put(put_drawing_export).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
@@ -1249,6 +1344,7 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/search", post(search))
         .route("/api/tasks/query", post(tasks_query))
         .route("/api/reindex", post(reindex))
+        .route("/api/ocr/status", get(get_ocr_status))
         .route(
             "/api/preferences",
             get(get_preferences).put(put_preferences),
@@ -1302,7 +1398,7 @@ async fn main() {
     let st = Arc::new(ServerState {
         root,
         config_dir,
-        indexes: Mutex::new(VaultIndexes::new(index_path)),
+        indexes: Mutex::new(VaultIndexes::new(index_path).with_ocr(OcrConfig::from_env())),
         events: EventStream::default(),
         identities,
     });
@@ -1331,6 +1427,7 @@ async fn main() {
             eprintln!("Index de recherche indisponible ; édition des notes conservée");
         }
     });
+    spawn_attachment_pump(st.clone());
     axum::serve(listener, app).await.expect("Erreur du serveur");
 }
 
@@ -1484,7 +1581,10 @@ mod tests {
         )
         .await;
         assert_eq!(stale.status(), StatusCode::CONFLICT);
-        assert_eq!(fs::read_to_string(root.join("Source.md")).unwrap(), "[[Ancien]] et [m](Ancien.md)");
+        assert_eq!(
+            fs::read_to_string(root.join("Source.md")).unwrap(),
+            "[[Ancien]] et [m](Ancien.md)"
+        );
 
         let uri = format!("/api/links/update?expectedRoot={expected}");
         let response = send_json(app, Method::POST, &uri, Some(IDENTITY), body).await;
@@ -1625,19 +1725,30 @@ mod tests {
             if let Some(token) = token {
                 builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
             }
-            app.clone().oneshot(builder.body(Body::from(bytes)).unwrap())
+            app.clone()
+                .oneshot(builder.body(Body::from(bytes)).unwrap())
         };
-        let response = put(uri("Map.excalidraw.md", "png"), None, png.clone()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        fs::write(root.join("Map.excalidraw.png"), b"old").unwrap();
-        let response = put(uri("Map.excalidraw.md", "png"), Some(IDENTITY), png.clone()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(fs::read(root.join("Map.excalidraw.png")).unwrap(), png);
-        let response = put(uri("Map.md", "png"), Some(IDENTITY), png.clone()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let response = put(uri("Map.excalidraw.md", "svg"), Some(IDENTITY), b"<svg><script/></svg>".to_vec())
+        let response = put(uri("Map.excalidraw.md", "png"), None, png.clone())
             .await
             .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        fs::write(root.join("Map.excalidraw.png"), b"old").unwrap();
+        let response = put(uri("Map.excalidraw.md", "png"), Some(IDENTITY), png.clone())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(fs::read(root.join("Map.excalidraw.png")).unwrap(), png);
+        let response = put(uri("Map.md", "png"), Some(IDENTITY), png.clone())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = put(
+            uri("Map.excalidraw.md", "svg"),
+            Some(IDENTITY),
+            b"<svg><script/></svg>".to_vec(),
+        )
+        .await
+        .unwrap();
         assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 
@@ -1679,8 +1790,18 @@ mod tests {
                 StatusCode::CONFLICT,
                 "VAULT_CHANGED",
             ),
-            (uri("../x", "a.png"), png.clone(), StatusCode::BAD_REQUEST, "invalid_attachment_folder"),
-            (uri("", "../a.png"), png.clone(), StatusCode::BAD_REQUEST, "invalid_attachment_name"),
+            (
+                uri("../x", "a.png"),
+                png.clone(),
+                StatusCode::BAD_REQUEST,
+                "invalid_attachment_folder",
+            ),
+            (
+                uri("", "../a.png"),
+                png.clone(),
+                StatusCode::BAD_REQUEST,
+                "invalid_attachment_name",
+            ),
             (
                 uri("", "a.svg"),
                 png.clone(),
@@ -1693,7 +1814,12 @@ mod tests {
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "invalid_attachment_format",
             ),
-            (uri("", "a.png"), large, StatusCode::PAYLOAD_TOO_LARGE, "attachment_too_large"),
+            (
+                uri("", "a.png"),
+                large,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "attachment_too_large",
+            ),
         ] {
             let response = send_bytes(app.clone(), &uri, Some(IDENTITY), bytes).await;
             assert_eq!(response.status(), status, "{uri}");
@@ -1714,10 +1840,18 @@ mod tests {
             json_body(response).await,
             serde_json::json!({"relativePath": "Notes/img/Pasted image.png", "name": "Pasted image.png"})
         );
-        let response =
-            send_bytes(app.clone(), &uri("", "Pasted image.png"), Some(IDENTITY), png.clone()).await;
+        let response = send_bytes(
+            app.clone(),
+            &uri("", "Pasted image.png"),
+            Some(IDENTITY),
+            png.clone(),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::CREATED);
-        assert_eq!(json_body(response).await["relativePath"], "Pasted image 1.png");
+        assert_eq!(
+            json_body(response).await["relativePath"],
+            "Pasted image 1.png"
+        );
         assert_eq!(fs::read(root.join("Pasted image.png")).unwrap(), b"keep");
         assert_eq!(fs::read(root.join("Pasted image 1.png")).unwrap(), png);
         let listed = send(app, Method::GET, "/api/attachments", Some(IDENTITY)).await;
@@ -1881,10 +2015,12 @@ mod tests {
         assert_eq!(created["relativePath"], "Notes FR/Schéma.drawio");
         assert_eq!(created["content"], "<mxfile/>");
         assert_eq!(json_body(read(FILE).await).await, created);
-        assert_eq!(
-            json_body(read(ROUTE).await).await,
-            serde_json::json!([{"relativePath": "Notes FR/Schéma.drawio"}])
-        );
+        let listed = json_body(read(ROUTE).await).await;
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+        assert_eq!(listed[0]["relativePath"], "Notes FR/Schéma.drawio");
+        assert_eq!(listed[0]["kind"], "drawio");
+        assert_eq!(listed[0]["referenceCount"], 0);
+        assert!(listed[0]["modifiedAt"].as_str().unwrap().ends_with('Z'));
         assert_eq!(create().await.status(), StatusCode::CONFLICT);
         let save = || {
             send_json(
@@ -1931,6 +2067,54 @@ mod tests {
             json_body(missing_revision).await["code"],
             "invalid_diagram_request"
         );
+    }
+
+    #[tokio::test]
+    async fn diagram_delete_requires_auth_expected_root_and_valid_path() {
+        const IDENTITY: &str = "test-diagram-delete-identity";
+        let (directory, app) = diagram_fixture(IDENTITY);
+        let root = &fs::canonicalize(directory.path()).unwrap();
+        fs::create_dir(root.join("Plans")).unwrap();
+        fs::write(root.join("Plans/Net.drawio"), "<mxfile/>").unwrap();
+        fs::write(root.join("Note.md"), "x").unwrap();
+        let expected = urlencoding_component(&display_path(root));
+        let uri =
+            |path: &str, expected: &str| format!("/api/diagrams/{path}?expectedRoot={expected}");
+        let delete = |uri: String, token: Option<&'static str>| {
+            let app = app.clone();
+            async move { send(app, Method::DELETE, &uri, token).await }
+        };
+        assert_eq!(
+            delete(uri("Plans/Net.drawio", &expected), None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            delete(uri("Plans/Net.drawio", "elsewhere"), Some(IDENTITY))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            delete("/api/diagrams/Plans/Net.drawio".into(), Some(IDENTITY))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        for (path, status) in [
+            ("%2e%2e%2fsecret.drawio", StatusCode::BAD_REQUEST),
+            ("Note.md", StatusCode::BAD_REQUEST),
+            ("Plans/Gone.drawio", StatusCode::NOT_FOUND),
+        ] {
+            assert_eq!(
+                delete(uri(path, &expected), Some(IDENTITY)).await.status(),
+                status,
+                "{path}"
+            );
+        }
+        assert!(root.join("Plans/Net.drawio").is_file());
+        // The real Recycle Bin is not exercised here: core tests cover `trash`.
     }
 
     #[tokio::test]
@@ -2122,18 +2306,50 @@ mod tests {
         };
         let root = display_path(&state.root);
         let link = "/api/links/mentions/link";
-        let wrong_root = send_json(app.clone(), Method::POST, link, Some(token), body(&mention["revision"], "elsewhere")).await;
+        let wrong_root = send_json(
+            app.clone(),
+            Method::POST,
+            link,
+            Some(token),
+            body(&mention["revision"], "elsewhere"),
+        )
+        .await;
         assert_eq!(wrong_root.status(), StatusCode::CONFLICT);
-        let stale = send_json(app.clone(), Method::POST, link, Some(token), body(&"0".into(), &root)).await;
+        let stale = send_json(
+            app.clone(),
+            Method::POST,
+            link,
+            Some(token),
+            body(&"0".into(), &root),
+        )
+        .await;
         assert_eq!(stale.status(), StatusCode::CONFLICT);
         assert_eq!(json_body(stale).await["code"], "mention_conflict");
-        let saved = send_json(app.clone(), Method::POST, link, Some(token), body(&mention["revision"], &root)).await;
+        let saved = send_json(
+            app.clone(),
+            Method::POST,
+            link,
+            Some(token),
+            body(&mention["revision"], &root),
+        )
+        .await;
         assert_eq!(saved.status(), StatusCode::OK);
         let saved = json_body(saved).await;
-        let expected = "[[Alpha]] ![[pic.png]] [[Missing]]\r\n[[Alpha|alpha]] encore, `Alpha` non.\r\n";
+        let expected =
+            "[[Alpha]] ![[pic.png]] [[Missing]]\r\n[[Alpha|alpha]] encore, `Alpha` non.\r\n";
         assert_eq!(saved["content"], expected);
-        assert_eq!(fs::read_to_string(state.root.join("Source.md")).unwrap(), expected);
-        let again = send_json(app.clone(), Method::POST, link, Some(token), body(&saved["revision"], &root)).await;
+        assert_eq!(
+            fs::read_to_string(state.root.join("Source.md")).unwrap(),
+            expected
+        );
+        let again = send_json(
+            app.clone(),
+            Method::POST,
+            link,
+            Some(token),
+            body(&saved["revision"], &root),
+        )
+        .await;
         assert_eq!(again.status(), StatusCode::CONFLICT);
         for route in [
             "/api/links/outgoing?source=..%2FAlpha.md",
@@ -2480,6 +2696,122 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    fn write_two_page_pdf(path: &FsPath, first: &str, second: &str) {
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut document = Document::with_version("1.7");
+        let parent = document.new_object_id();
+        let font = document.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        });
+        let mut kids = Vec::new();
+        for text in [first, second] {
+            let contents = document.add_object(Stream::new(
+                dictionary! {},
+                format!("BT /F1 14 Tf 50 100 Td ({text}) Tj ET").into_bytes(),
+            ));
+            kids.push(Object::from(document.add_object(dictionary! {
+                "Type" => "Page", "Parent" => parent, "Contents" => contents,
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+                "MediaBox" => vec![0.into(), 0.into(), 300.into(), 200.into()],
+            })));
+        }
+        document.objects.insert(
+            parent,
+            Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 2 }),
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => parent });
+        document.trailer.set("Root", catalog);
+        document.save(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn search_http_finds_pdf_pages_and_ocr_status_requires_auth() {
+        let token = "test-search-pdf-token";
+        let (state, app, base) = search_fixture(token);
+        write_two_page_pdf(
+            &base.join("vault/Conference.pdf"),
+            "Programme general",
+            "Keynote TDWI Munich",
+        );
+        let rebuilt = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/reindex",
+            Some(token),
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(rebuilt.status(), StatusCode::OK);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let payload = loop {
+            let response = send_json(
+                app.clone(),
+                Method::POST,
+                "/api/search",
+                Some(token),
+                serde_json::json!({"query": "TDWI"}),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let payload = json_body(response).await;
+            if payload["pdfPending"] == 0 {
+                break payload;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PDF indexing timed out"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        let result = &payload["results"][0];
+        assert_eq!(result["relativePath"], "Conference.pdf");
+        assert_eq!(result["kind"], "pdf");
+        assert_eq!(result["page"], 2);
+        assert_eq!(result["ocr"], false);
+
+        let anonymous = send(app.clone(), Method::GET, "/api/ocr/status", None).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let status = send(app.clone(), Method::GET, "/api/ocr/status", Some(token)).await;
+        assert_eq!(status.status(), StatusCode::OK);
+        let status = json_body(status).await;
+        assert!(matches!(
+            status["engine"].as_str(),
+            Some("onnx" | "windows" | "none")
+        ));
+        if status["engine"] == "none" {
+            assert!(matches!(
+                status["reason"].as_str(),
+                Some(
+                    "ocr_unsupported_platform"
+                        | "ocr_engine_unavailable"
+                        | "ocr_models_missing"
+                        | "ocr_models_invalid"
+                        | "ocr_runtime_missing"
+                )
+            ));
+        }
+        if !cfg!(windows) && status["engine"] != "onnx" {
+            assert_eq!(status["engine"], "none", "no configured ONNX engine");
+        }
+        assert!(status.get("configurable").is_none());
+        assert!(status.get("modelsDir").is_none(), "model paths are private");
+        assert!(status["maxFileMb"].as_u64().unwrap() >= 1);
+
+        let anonymous = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/search",
+            None,
+            serde_json::json!({"query": "TDWI"}),
+        )
+        .await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        drop(app);
+        drop(state);
+        let _ = fs::remove_dir_all(base);
+    }
+
     #[test]
     fn duplicate_tokens_are_rejected() {
         assert!(parse_identities(Some("same-test-token"), Some("same-test-token")).is_err());
@@ -2656,9 +2988,17 @@ mod tests {
         use lgo_sidian_lib::core::tags::tag_tree_path;
         let token = "test-tag-tree-http-token";
         let (state, app, base) = tasks_fixture(token);
-        fs::write(state.root.join("Work/Beta.md"), "---\ntags: [Orga/Codir]\n---\n# Beta #orga\n").unwrap();
+        fs::write(
+            state.root.join("Work/Beta.md"),
+            "---\ntags: [Orga/Codir]\n---\n# Beta #orga\n",
+        )
+        .unwrap();
 
-        for (method, uri) in [(Method::GET, "/api/tags"), (Method::GET, "/api/tag-tree"), (Method::PUT, "/api/tag-tree")] {
+        for (method, uri) in [
+            (Method::GET, "/api/tags"),
+            (Method::GET, "/api/tag-tree"),
+            (Method::PUT, "/api/tag-tree"),
+        ] {
             let response = send_json(app.clone(), method, uri, None, serde_json::json!({})).await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
         }
@@ -2666,7 +3006,10 @@ mod tests {
         // Fichier absent → arbre vide ; tags du vault avec leurs comptes.
         let response = send(app.clone(), Method::GET, "/api/tag-tree", Some(token)).await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(json_body(response).await, serde_json::json!({"version": 1, "nodes": []}));
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!({"version": 1, "nodes": []})
+        );
         let response = send(app.clone(), Method::GET, "/api/tags", Some(token)).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -2684,18 +3027,25 @@ mod tests {
             "id": "orga", "label": " Orga ", "tag": "#Orga",
             "children": [{"id": "codir", "label": "Codir", "tag": "orga/codir", "children": []}]
         }]});
-        let response = send_json(app.clone(), Method::PUT, "/api/tag-tree", Some(token), tree).await;
+        let response =
+            send_json(app.clone(), Method::PUT, "/api/tag-tree", Some(token), tree).await;
         assert_eq!(response.status(), StatusCode::OK);
         let resolved = json_body(response).await;
         assert_eq!(resolved["nodes"][0]["label"], "Orga");
         assert_eq!(resolved["nodes"][0]["tag"], "orga");
         assert_eq!(resolved["nodes"][0]["count"], 1);
-        assert_eq!(resolved["nodes"][0]["notes"][0], serde_json::json!({"relativePath": "Work/Beta.md", "name": "Beta"}));
+        assert_eq!(
+            resolved["nodes"][0]["notes"][0],
+            serde_json::json!({"relativePath": "Work/Beta.md", "name": "Beta"})
+        );
         assert_eq!(resolved["nodes"][0]["children"][0]["count"], 1);
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(tag_tree_path(&state.root)).unwrap()).unwrap();
         assert_eq!(saved["nodes"][0]["children"][0]["id"], "codir");
-        assert!(saved["nodes"][0].get("count").is_none(), "seule la config est écrite");
+        assert!(
+            saved["nodes"][0].get("count").is_none(),
+            "seule la config est écrite"
+        );
 
         // Le CRUD de note met à jour l'arbre résolu.
         let response = send_json(
@@ -2710,7 +3060,10 @@ mod tests {
         let response = send(app.clone(), Method::GET, "/api/tag-tree", Some(token)).await;
         let resolved = json_body(response).await;
         assert_eq!(resolved["nodes"][0]["count"], 2);
-        assert_eq!(resolved["nodes"][0]["notes"][0]["relativePath"], "Work/Alpha.md");
+        assert_eq!(
+            resolved["nodes"][0]["notes"][0]["relativePath"],
+            "Work/Alpha.md"
+        );
 
         // Entrées invalides → 400 sans toucher au fichier.
         let before = fs::read(tag_tree_path(&state.root)).unwrap();
@@ -2721,7 +3074,14 @@ mod tests {
             serde_json::json!({"version": 1, "nodes": [], "extra": true}),
             serde_json::json!("pas un arbre"),
         ] {
-            let response = send_json(app.clone(), Method::PUT, "/api/tag-tree", Some(token), payload).await;
+            let response = send_json(
+                app.clone(),
+                Method::PUT,
+                "/api/tag-tree",
+                Some(token),
+                payload,
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert_eq!(json_body(response).await["code"], "invalid_tag_tree");
         }
@@ -2741,7 +3101,10 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
-        assert_eq!(fs::read_to_string(tag_tree_path(&state.root)).unwrap(), "{ corrompu");
+        assert_eq!(
+            fs::read_to_string(tag_tree_path(&state.root)).unwrap(),
+            "{ corrompu"
+        );
 
         drop(app);
         drop(state);
@@ -2765,7 +3128,14 @@ mod tests {
             "items": { "Work": { "icon": "lucide:briefcase", "color": "blue" } },
             "folderLevelColors": true
         });
-        let response = send_json(app.clone(), Method::PUT, "/api/file-styles", Some(token), styles).await;
+        let response = send_json(
+            app.clone(),
+            Method::PUT,
+            "/api/file-styles",
+            Some(token),
+            styles,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(json_body(response).await["items"]["Work"]["color"], "blue");
         assert!(file_styles_path(&state.root).is_file());

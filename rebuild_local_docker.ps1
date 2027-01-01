@@ -16,6 +16,50 @@ function Invoke-DockerCommand {
     }
 }
 
+function Assert-OnnxOcrStatus {
+    param([Parameter(Mandatory)][string]$Port)
+
+    $token = $env:LGO_SIDIAN_TOKEN
+    if ([string]::IsNullOrWhiteSpace($token) -and -not [string]::IsNullOrWhiteSpace($env:LGO_SIDIAN_TOKENS)) {
+        $token = ($env:LGO_SIDIAN_TOKENS -split ',')[0].Trim()
+    }
+    $headers = @{}
+    if (-not [string]::IsNullOrWhiteSpace($token)) {
+        $headers.Authorization = "Bearer $($token.Trim())"
+    }
+
+    try {
+        $status = Invoke-RestMethod -Uri "http://localhost:$Port/api/ocr/status" -Headers $headers -TimeoutSec 15 -ErrorAction Stop
+    } catch {
+        $response = $_.Exception.Response
+        $statusCode = $null
+        if ($null -ne $response -and $null -ne $response.PSObject.Properties['StatusCode']) {
+            $statusCode = $response.StatusCode
+        } elseif ($null -ne $_.Exception.PSObject.Properties['StatusCode']) {
+            $statusCode = $_.Exception.StatusCode
+        }
+        if ($null -ne $statusCode -and [int]$statusCode -eq 401 -and [string]::IsNullOrWhiteSpace($token)) {
+            throw 'OCR status requires authentication. Set a disposable LGO_SIDIAN_TOKEN or LGO_SIDIAN_TOKENS in this process environment, then retry; no token was read from a file or logged.'
+        }
+        throw 'OCR ONNX was requested, but GET /api/ocr/status failed. Check the local service, authentication and OCR configuration.'
+    }
+
+    $engineProperty = if ($null -ne $status) { $status.PSObject.Properties['engine'] } else { $null }
+    $engine = if ($null -ne $engineProperty) { $engineProperty.Value } else { $null }
+    $hasReason = $null -ne $status -and $null -ne $status.PSObject.Properties['reason']
+    if ($engine -cne 'onnx' -or $hasReason) {
+        throw "OCR ONNX validation failed: engine must be 'onnx' and 'reason' must be absent. Check the local models and runtime."
+    }
+    $languagesProperty = $status.PSObject.Properties['languages']
+    if ($null -ne $languagesProperty) {
+        $languages = @($languagesProperty.Value)
+        if ($languages -notcontains 'en' -or $languages -notcontains 'fr') {
+            throw "OCR ONNX validation failed: languages must include 'en' and 'fr' when provided."
+        }
+    }
+    Write-Host 'OCR ONNX status ok (engine=onnx, reason absent; languages validated when provided).'
+}
+
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $composeFile = Join-Path $PSScriptRoot 'docker-compose.yml'
@@ -86,6 +130,9 @@ try {
     }
     if (-not $ready) {
         throw "LGO Sidian did not become ready at http://localhost:$port. Last error: $lastError"
+    }
+    if (-not $FrontendOnly -and [string]::Equals($env:LGO_SIDIAN_OCR_ONNX, 'true', [System.StringComparison]::Ordinal)) {
+        Assert-OnnxOcrStatus -Port $port
     }
 
     Write-Host ''

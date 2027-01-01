@@ -5,12 +5,15 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
-use super::attachment_text::{self, Job, Outcome};
+use super::attachment_text::{self, Extracted, Job, Outcome, Page, OCR_MISSING_ENGINE};
 use super::note::{read_public_note, MAX_NOTE_BYTES};
+use super::ocr::OcrConfig;
 use super::types::{NoteContent, NoteMeta};
 use super::vault::{is_public_note_name, list_searchable_files};
 
@@ -42,6 +45,12 @@ pub struct SearchResult {
     pub matched_term_count: usize,
     pub total_term_count: usize,
     pub snippet: Vec<SnippetSegment>,
+    /// 1-based PDF page holding the snippet (absent for notes, images and name matches).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    /// The snippet comes from local OCR (image or scanned PDF page).
+    #[serde(default)]
+    pub ocr: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,12 +96,25 @@ pub struct SearchIndex {
     dirty: bool,
     attachment_worker: Option<Receiver<Outcome>>,
     ocr_unavailable: bool,
+    /// Raised to stop the running worker (rebuild, vault change, exit).
+    cancel: Arc<AtomicBool>,
+    ocr: OcrConfig,
+}
+
+/// Cached extraction usable without running the worker again.
+const MAX_CACHED_PER_POLL: usize = 512;
+
+impl Drop for SearchIndex {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
 }
 
 #[derive(Clone, Copy)]
 struct TermMatch {
     distance: usize,
     in_title: bool,
+    ocr: bool,
 }
 
 struct Candidate {
@@ -348,21 +370,90 @@ impl SearchIndex {
                 COMMIT;",
             )
             .map_err(|error| error.to_string())?;
-        } else if version != 2 {
+        }
+        if version <= 2 {
+            // v3: PDF text page by page, OCR flags and an extraction cache keyed by
+            // path + mtime + size that survives « Reconstruire l'index ».
+            conn.execute_batch(
+                "BEGIN;
+                ALTER TABLE notes ADD COLUMN attachment_ocr_missing INTEGER NOT NULL DEFAULT 0;
+                CREATE TABLE attachment_pages (
+                    note_id INTEGER NOT NULL,
+                    page INTEGER NOT NULL,
+                    ocr INTEGER NOT NULL,
+                    text TEXT NOT NULL,
+                    PRIMARY KEY(note_id, page)
+                );
+                CREATE TABLE attachment_cache (
+                    relative_path TEXT PRIMARY KEY,
+                    modified_at TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    failed INTEGER NOT NULL,
+                    ocr_missing INTEGER NOT NULL,
+                    pages TEXT NOT NULL
+                );
+                UPDATE notes SET attachment_text = NULL, attachment_failed = 0 WHERE extension = 'pdf';
+                PRAGMA user_version = 3;
+                COMMIT;",
+            )
+            .map_err(|error| error.to_string())?;
+        } else if version > 4 {
             return Err("unsupported_search_index_version".into());
         }
+        if version <= 3 {
+            // v4 keeps native PDF text and OCR text separate. Existing v3 cache
+            // entries are re-extracted so they cannot be misclassified as native.
+            conn.execute_batch(
+                "BEGIN;
+                ALTER TABLE attachment_pages ADD COLUMN native_text TEXT NOT NULL DEFAULT '';
+                ALTER TABLE attachment_pages ADD COLUMN ocr_text TEXT NOT NULL DEFAULT '';
+                ALTER TABLE attachment_pages ADD COLUMN source_type TEXT NOT NULL DEFAULT 'pdf_text';
+                ALTER TABLE attachment_pages ADD COLUMN confidence REAL;
+                ALTER TABLE attachment_pages ADD COLUMN bbox TEXT;
+                CREATE TABLE ocr_terms (
+                    term TEXT NOT NULL,
+                    note_id INTEGER NOT NULL,
+                    PRIMARY KEY(term, note_id)
+                );
+                CREATE INDEX ocr_terms_length_idx ON ocr_terms(length(term));
+                CREATE VIRTUAL TABLE ocr_fts USING fts5(content_norm, note_id UNINDEXED);
+                UPDATE notes SET attachment_text = NULL, attachment_failed = 0;
+                DELETE FROM attachment_cache;
+                PRAGMA user_version = 4;
+                COMMIT;",
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        // Pages skipped for lack of an OCR engine are retried once per session.
+        conn.execute(
+            "UPDATE notes SET attachment_text = NULL, attachment_failed = 0
+             WHERE attachment_ocr_missing = ?1",
+            [OCR_MISSING_ENGINE],
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Self {
             conn,
             dirty: false,
             attachment_worker: None,
             ocr_unavailable: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            ocr: OcrConfig::default(),
         })
     }
 
     pub fn open_or_reconcile(path: &Path, root: &Path) -> Result<(Self, ReindexStatus), String> {
+        Self::open_or_reconcile_with(path, root, OcrConfig::default())
+    }
+
+    pub fn open_or_reconcile_with(
+        path: &Path,
+        root: &Path,
+        ocr: OcrConfig,
+    ) -> Result<(Self, ReindexStatus), String> {
         ensure_index_location(path, root)?;
         match Self::open(path) {
             Ok(mut index) => {
+                index.ocr = ocr.clone();
                 if let Ok(status) = index.reconcile(root) {
                     return Ok((index, status));
                 }
@@ -372,6 +463,7 @@ impl SearchIndex {
         // Le fichier est dérivé : le conserver en quarantaine puis reconstruire ne touche jamais aux sources.
         quarantine_index(path)?;
         let mut index = Self::open(path)?;
+        index.ocr = ocr;
         let status = index.rebuild(root)?;
         Ok((index, status))
     }
@@ -394,11 +486,11 @@ impl SearchIndex {
 
     pub fn rebuild(&mut self, root: &Path) -> Result<ReindexStatus, String> {
         let files = list_searchable_files(root)?;
-        self.attachment_worker = None;
+        self.stop_worker();
         self.ocr_unavailable = false;
         let result = (|| {
             let tx = self.conn.transaction().map_err(|error| error.to_string())?;
-            tx.execute_batch("DELETE FROM terms; DELETE FROM notes_fts; DELETE FROM notes;")
+            tx.execute_batch("DELETE FROM terms; DELETE FROM ocr_terms; DELETE FROM ocr_fts; DELETE FROM notes_fts; DELETE FROM attachment_pages; DELETE FROM notes;")
                 .map_err(|error| error.to_string())?;
             for meta in &files {
                 if !is_public_note_name(&meta.relative_path) {
@@ -415,6 +507,7 @@ impl SearchIndex {
         match result {
             Ok(()) => {
                 self.dirty = false;
+                self.prune_cache()?;
                 self.poll_attachment_text(root)?;
                 Ok(status(&files))
             }
@@ -479,8 +572,35 @@ impl SearchIndex {
             }
         }
         self.dirty = false;
+        self.prune_cache()?;
         self.poll_attachment_text(root)?;
         Ok(status(&files))
+    }
+
+    /// Drops cache entries of files that left the vault (bounded growth).
+    fn prune_cache(&mut self) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM attachment_cache WHERE relative_path NOT IN (SELECT relative_path FROM notes)",
+                [],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Stops the background worker and waits briefly for its OCR child to be killed.
+    pub fn stop_worker(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        if let Some(worker) = self.attachment_worker.take() {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                match worker.recv_timeout(left) {
+                    Ok(_) => {}
+                    Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => break,
+                }
+            }
+        }
+        self.cancel = Arc::new(AtomicBool::new(false));
     }
 
     pub fn upsert_attachment(&mut self, meta: &NoteMeta) -> Result<(), String> {
@@ -492,13 +612,73 @@ impl SearchIndex {
     pub fn poll_attachment_text(&mut self, root: &Path) -> Result<(), String> {
         while let Some(worker) = &self.attachment_worker {
             match worker.try_recv() {
-                Ok(Outcome::Text(job, result)) => self.store_attachment_text(job, result)?,
+                Ok(Outcome::Text(job, result)) => self.store_attachment_text(root, job, result)?,
                 Ok(Outcome::OcrUnavailable) => {
                     self.ocr_unavailable = true;
                     eprintln!("Image OCR unavailable: no local OCR engine or language installed");
                 }
                 Err(TryRecvError::Disconnected) => self.attachment_worker = None,
                 Err(TryRecvError::Empty) => return Ok(()),
+            }
+        }
+        // Cache hits (same path + mtime + size) never run extraction/OCR again, even
+        // after « Reconstruire l'index ». Entries that lacked an OCR engine are reused
+        // only once the engine is known to be still missing this session.
+        let cached = {
+            let mut statement = self
+                .conn
+                .prepare(
+                    "SELECT notes.id, notes.relative_path, notes.modified_at, notes.size_bytes,
+                            cache.failed, cache.ocr_missing, cache.pages
+                     FROM notes JOIN attachment_cache AS cache
+                       ON cache.relative_path = notes.relative_path
+                      AND cache.modified_at = notes.modified_at
+                      AND cache.size_bytes = notes.size_bytes
+                     WHERE notes.extension != 'md' AND notes.attachment_text IS NULL
+                       AND (cache.ocr_missing != ?1 OR ?2)
+                     ORDER BY notes.id LIMIT ?3",
+                )
+                .map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map(
+                    rusqlite::params![
+                        OCR_MISSING_ENGINE,
+                        self.ocr_unavailable,
+                        MAX_CACHED_PER_POLL
+                    ],
+                    |row| {
+                        let job = Job {
+                            id: row.get(0)?,
+                            path: row.get(1)?,
+                            modified_at: row.get(2)?,
+                            size: row.get(3)?,
+                        };
+                        let failed: bool = row.get(4)?;
+                        let ocr_missing: u8 = row.get(5)?;
+                        let pages: String = row.get(6)?;
+                        Ok((job, failed, ocr_missing, pages))
+                    },
+                )
+                .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                .map_err(|error| error.to_string())?;
+            rows
+        };
+        let cached_count = cached.len();
+        if cached_count != 0 {
+            let tx = self.conn.transaction().map_err(|error| error.to_string())?;
+            for (job, failed, ocr_missing, pages) in cached {
+                let result = if failed {
+                    Err("cached_failure")
+                } else {
+                    serde_json::from_str::<Vec<Page>>(&pages)
+                        .map(|pages| Extracted { pages, ocr_missing })
+                        .map_err(|_| "cached_failure")
+                };
+                store_extraction(&tx, &job, &result)?;
+            }
+            tx.commit().map_err(|error| error.to_string())?;
+            if cached_count == MAX_CACHED_PER_POLL {
+                return Ok(());
             }
         }
         let mut statement = self
@@ -523,32 +703,51 @@ impl SearchIndex {
             )
             .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
             .map_err(|error| error.to_string())?;
+        drop(statement);
         if !jobs.is_empty() {
-            self.attachment_worker = Some(attachment_text::start(root.to_path_buf(), jobs)?);
+            self.cancel = Arc::new(AtomicBool::new(false));
+            self.attachment_worker = Some(attachment_text::start(
+                root.to_path_buf(),
+                jobs,
+                self.ocr.clone(),
+                Arc::clone(&self.cancel),
+            )?);
         }
         Ok(())
     }
 
     fn store_attachment_text(
         &mut self,
+        root: &Path,
         job: Job,
-        result: Result<String, &'static str>,
+        result: Result<Extracted, &'static str>,
     ) -> Result<(), String> {
+        // OCR can outlive a file replacement or rename; verify the public path and
+        // current mtime/size again before applying either the index or its cache.
+        if !super::attachments::attachment_revision(root, &job.path)
+            .is_ok_and(|(modified, size)| modified == job.modified_at && size == job.size)
+        {
+            return Ok(());
+        }
+        if let Err(code) = &result {
+            eprintln!("Could not index attachment text: {code}");
+        }
         let tx = self.conn.transaction().map_err(|error| error.to_string())?;
-        let (text, failed) = match result {
-            Ok(text) => (text, false),
-            Err(code) => {
-                eprintln!("Could not index attachment text: {code}");
-                (String::new(), true)
-            }
-        };
-        let updated = tx.execute(
-            "UPDATE notes SET attachment_text = ?1, attachment_failed = ?2
-             WHERE id = ?3 AND relative_path = ?4 AND modified_at = ?5 AND size_bytes = ?6 AND attachment_text IS NULL",
-            rusqlite::params![text, failed, job.id, job.path, job.modified_at, job.size],
-        ).map_err(|error| error.to_string())?;
-        if updated != 0 && !text.is_empty() {
-            index_content(&tx, job.id, &text)?;
+        if store_extraction(&tx, &job, &result)? {
+            let (failed, ocr_missing, pages) = match &result {
+                Ok(extracted) => (
+                    false,
+                    extracted.ocr_missing,
+                    serde_json::to_string(&extracted.pages).map_err(|error| error.to_string())?,
+                ),
+                Err(_) => (true, 0, "[]".to_owned()),
+            };
+            tx.execute(
+                "INSERT OR REPLACE INTO attachment_cache(relative_path, modified_at, size_bytes, failed, ocr_missing, pages)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![job.path, job.modified_at, job.size, failed, ocr_missing, pages],
+            )
+            .map_err(|error| error.to_string())?;
         }
         tx.commit().map_err(|error| error.to_string())
     }
@@ -619,8 +818,13 @@ impl SearchIndex {
                 let mut accepted = Vec::new();
                 let mut statement = self
                     .conn
-                    .prepare("SELECT DISTINCT term FROM terms WHERE length(term) BETWEEN ?1 AND ?2
-                              AND (?3 IS NULL OR note_id IN (SELECT id FROM notes WHERE extension = ?3))")
+                    .prepare(
+                        "SELECT term FROM (
+                        SELECT term, note_id FROM terms
+                        UNION SELECT term, note_id FROM ocr_terms
+                     ) WHERE length(term) BETWEEN ?1 AND ?2
+                      AND (?3 IS NULL OR note_id IN (SELECT id FROM notes WHERE extension = ?3))",
+                    )
                     .map_err(|error| error.to_string())?;
                 let rows = statement
                     .query_map(
@@ -659,12 +863,19 @@ impl SearchIndex {
             'variants: for (variant, distance) in variants {
                 let mut statement = self
                     .conn
-                    .prepare("SELECT note_id, in_title FROM terms WHERE term = ?1
-                              AND (?2 IS NULL OR note_id IN (SELECT id FROM notes WHERE extension = ?2))")
+                    .prepare("SELECT note_id, in_title, is_ocr FROM (
+                                SELECT note_id, in_title, 0 AS is_ocr FROM terms WHERE term = ?1
+                                UNION ALL
+                                SELECT note_id, 0 AS in_title, 1 AS is_ocr FROM ocr_terms WHERE term = ?1
+                              ) WHERE (?2 IS NULL OR note_id IN (SELECT id FROM notes WHERE extension = ?2))")
                     .map_err(|error| error.to_string())?;
                 let rows = statement
                     .query_map(rusqlite::params![variant, extension], |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, i32>(1)? != 0))
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i32>(1)? != 0,
+                            row.get::<_, bool>(2)?,
+                        ))
                     })
                     .map_err(|error| error.to_string())?;
                 for row in rows {
@@ -673,7 +884,7 @@ impl SearchIndex {
                         truncated = true;
                         break 'variants;
                     }
-                    let (id, in_title) = row.map_err(|error| error.to_string())?;
+                    let (id, in_title, ocr) = row.map_err(|error| error.to_string())?;
                     if !matches.contains_key(&id) && matches.len() >= MAX_CANDIDATE_NOTES {
                         truncated = true;
                         continue;
@@ -681,12 +892,18 @@ impl SearchIndex {
                     let entry = matches.entry(id).or_insert_with(|| vec![None; terms.len()]);
                     let replace = entry[term_index]
                         .map(|old| {
-                            distance < old.distance
-                                || (distance == old.distance && in_title && !old.in_title)
+                            (!ocr && old.ocr)
+                                || (ocr == old.ocr
+                                    && (distance < old.distance
+                                        || (distance == old.distance && in_title && !old.in_title)))
                         })
                         .unwrap_or(true);
                     if replace {
-                        entry[term_index] = Some(TermMatch { distance, in_title });
+                        entry[term_index] = Some(TermMatch {
+                            distance,
+                            in_title,
+                            ocr,
+                        });
                     }
                 }
             }
@@ -713,6 +930,7 @@ impl SearchIndex {
                         Some(TermMatch {
                             distance: 0,
                             in_title: true,
+                            ocr: false,
                         });
                 }
             }
@@ -735,12 +953,13 @@ impl SearchIndex {
             }
         }
         let phrase = terms.join(" ");
-        let (title_phrases, content_phrases) = if terms.is_empty() {
-            (HashSet::new(), HashSet::new())
+        let (title_phrases, content_phrases, ocr_phrases) = if terms.is_empty() {
+            (HashSet::new(), HashSet::new(), HashSet::new())
         } else {
             (
                 self.phrase_matches(&phrase, "title_norm")?,
                 self.phrase_matches(&phrase, "content_norm")?,
+                self.phrase_matches_ocr(&phrase)?,
             )
         };
         let mut candidates = Vec::new();
@@ -765,12 +984,23 @@ impl SearchIndex {
                 .filter_map(|value| *value)
                 .map(|value| value.distance as i32)
                 .sum::<i32>();
-            let mut score = matched as i32 * 1_000 + exact * 100 + in_title * 40 - distance * 10;
+            let native_matched = found
+                .iter()
+                .filter_map(|value| *value)
+                .filter(|value| !value.ocr)
+                .count() as i32;
+            let ocr_matched = matched as i32 - native_matched;
+            let mut score =
+                native_matched * 1_000 + ocr_matched * 600 + exact * 100 + in_title * 40
+                    - distance * 10;
             if title_phrases.contains(id) {
                 score += 500;
             }
             if content_phrases.contains(id) {
                 score += 200;
+            }
+            if ocr_phrases.contains(id) {
+                score += 100;
             }
             let (relative_path, title, ext) = self
                 .conn
@@ -811,25 +1041,54 @@ impl SearchIndex {
 
         let mut results = Vec::new();
         for candidate in candidates {
-            let content = match candidate.kind {
+            let mut page = None;
+            let mut ocr = false;
+            let mut snippet = Vec::new();
+            match candidate.kind {
                 SearchKind::Markdown => {
                     let Ok(Some(note)) =
                         read_public_note(root, &candidate.relative_path, MAX_NOTE_BYTES)
                     else {
                         continue;
                     };
-                    note.content
+                    snippet = build_snippet(&note.content, &terms, SNIPPET_CHARS);
                 }
-                SearchKind::Image | SearchKind::Pdf => self
-                    .conn
-                    .query_row(
-                        "SELECT coalesce(attachment_text, '') FROM notes WHERE id = ?1",
-                        [candidate.id],
-                        |row| row.get(0),
-                    )
-                    .map_err(|error| error.to_string())?,
-            };
-            let mut snippet = build_snippet(&content, &terms, SNIPPET_CHARS);
+                SearchKind::Image | SearchKind::Pdf => {
+                    let mut statement = self
+                        .conn
+                        .prepare_cached(
+                            "SELECT page, native_text, ocr_text FROM attachment_pages
+                             WHERE note_id = ?1 ORDER BY ocr, page",
+                        )
+                        .map_err(|error| error.to_string())?;
+                    let pages = statement
+                        .query_map([candidate.id], |row| {
+                            Ok((
+                                row.get::<_, u32>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
+                        })
+                        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                        .map_err(|error| error.to_string())?;
+                    for (number, native_text, ocr_text) in pages {
+                        let native_segments = build_snippet(&native_text, &terms, SNIPPET_CHARS);
+                        if native_segments.iter().any(|segment| segment.matched) {
+                            page = (number > 0).then_some(number);
+                            ocr = false;
+                            snippet = native_segments;
+                            break;
+                        }
+                        let ocr_segments = build_snippet(&ocr_text, &terms, SNIPPET_CHARS);
+                        if ocr_segments.iter().any(|segment| segment.matched) {
+                            page = (number > 0).then_some(number);
+                            ocr = true;
+                            snippet = ocr_segments;
+                            break;
+                        }
+                    }
+                }
+            }
             if snippet.iter().all(|segment| !segment.matched) {
                 snippet = build_snippet(&candidate.title, &terms, SNIPPET_CHARS);
             }
@@ -841,23 +1100,27 @@ impl SearchIndex {
                 matched_term_count: candidate.matched,
                 total_term_count: candidate.total,
                 snippet,
+                page,
+                ocr,
             });
         }
-        let (ocr_pending, ocr_failed, pdf_pending, pdf_failed) = self
+        let (ocr_pending, ocr_failed, pdf_pending, pdf_failed, pdf_ocr_missing) = self
             .conn
             .query_row(
                 "SELECT count(*) FILTER (WHERE extension != 'pdf' AND attachment_text IS NULL),
                     count(*) FILTER (WHERE extension != 'pdf' AND attachment_failed),
                     count(*) FILTER (WHERE extension = 'pdf' AND attachment_text IS NULL),
-                    count(*) FILTER (WHERE extension = 'pdf' AND attachment_failed)
+                    count(*) FILTER (WHERE extension = 'pdf' AND attachment_failed),
+                    count(*) FILTER (WHERE extension = 'pdf' AND attachment_ocr_missing = ?2)
              FROM notes WHERE extension != 'md' AND (?1 IS NULL OR extension = ?1)",
-                [extension],
+                rusqlite::params![extension, OCR_MISSING_ENGINE],
                 |row| {
                     Ok((
                         row.get::<_, usize>(0)?,
                         row.get::<_, usize>(1)?,
                         row.get(2)?,
                         row.get(3)?,
+                        row.get::<_, usize>(4)?,
                     ))
                 },
             )
@@ -867,7 +1130,7 @@ impl SearchIndex {
             truncated,
             ocr_pending,
             ocr_failed,
-            ocr_unavailable: self.ocr_unavailable && ocr_pending > 0,
+            ocr_unavailable: self.ocr_unavailable && (ocr_pending > 0 || pdf_ocr_missing > 0),
             pdf_pending,
             pdf_failed,
         })
@@ -889,6 +1152,90 @@ impl SearchIndex {
         }
         Ok(ids)
     }
+
+    fn phrase_matches_ocr(&self, phrase: &str) -> Result<HashSet<i64>, String> {
+        let escaped = phrase.replace('"', "\"\"");
+        let match_query = format!("content_norm : \"{escaped}\"");
+        let mut statement = self
+            .conn
+            .prepare("SELECT rowid FROM ocr_fts WHERE ocr_fts MATCH ?1")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([match_query], |row| row.get::<_, i64>(0))
+            .map_err(|error| error.to_string())?;
+        let mut ids = HashSet::new();
+        for row in rows {
+            ids.insert(row.map_err(|error| error.to_string())?);
+        }
+        Ok(ids)
+    }
+}
+
+/// Writes an extraction result if the row still describes the same file revision.
+/// Returns whether it was applied (stale results from an older revision are dropped).
+fn store_extraction(
+    tx: &Transaction,
+    job: &Job,
+    result: &Result<Extracted, &'static str>,
+) -> Result<bool, String> {
+    let (pages, ocr_missing, failed): (&[Page], u8, bool) = match result {
+        Ok(extracted) => (&extracted.pages, extracted.ocr_missing, false),
+        Err(_) => (&[], 0, true),
+    };
+    let text = pages
+        .iter()
+        .map(|page| page.text.as_str())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let native_text = pages
+        .iter()
+        .map(|page| page.native_text.as_str())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let ocr_text = pages
+        .iter()
+        .map(|page| page.ocr_text.as_str())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let updated = tx
+        .execute(
+            "UPDATE notes SET attachment_text = ?1, attachment_failed = ?2, attachment_ocr_missing = ?3
+             WHERE id = ?4 AND relative_path = ?5 AND modified_at = ?6 AND size_bytes = ?7 AND attachment_text IS NULL",
+            rusqlite::params![text, failed, ocr_missing, job.id, job.path, job.modified_at, job.size],
+        )
+        .map_err(|error| error.to_string())?;
+    if updated == 0 {
+        return Ok(false);
+    }
+    tx.execute("DELETE FROM attachment_pages WHERE note_id = ?1", [job.id])
+        .map_err(|error| error.to_string())?;
+    for page in pages.iter().filter(|page| !page.text.is_empty()) {
+        tx.execute(
+            "INSERT OR REPLACE INTO attachment_pages(
+                note_id, page, ocr, text, native_text, ocr_text, source_type, confidence, bbox
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                job.id,
+                page.number,
+                page.ocr,
+                page.text,
+                page.native_text,
+                page.ocr_text,
+                page.source_type,
+                page.confidence,
+                page.bbox
+                    .map(|bbox| serde_json::to_string(&bbox))
+                    .transpose()
+                    .map_err(|error| error.to_string())?,
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    index_attachment_content(tx, job.id, &native_text, &ocr_text)?;
+    Ok(true)
 }
 
 fn upsert_tx(tx: &Transaction, note: &NoteContent) -> Result<(), String> {
@@ -935,10 +1282,17 @@ fn upsert_document(
     let id = tx.query_row(
         "INSERT INTO notes(relative_path, title, modified_at, extension, size_bytes) VALUES(?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(relative_path) DO UPDATE SET title = excluded.title, modified_at = excluded.modified_at,
-         extension = excluded.extension, size_bytes = excluded.size_bytes, attachment_text = NULL, attachment_failed = 0 RETURNING id",
+         extension = excluded.extension, size_bytes = excluded.size_bytes, attachment_text = NULL, attachment_failed = 0,
+         attachment_ocr_missing = 0 RETURNING id",
         rusqlite::params![path, title, modified_at, ext, size], |row| row.get::<_, i64>(0),
     ).map_err(|error| error.to_string())?;
     tx.execute("DELETE FROM terms WHERE note_id = ?1", [id])
+        .map_err(|error| error.to_string())?;
+    tx.execute("DELETE FROM ocr_terms WHERE note_id = ?1", [id])
+        .map_err(|error| error.to_string())?;
+    tx.execute("DELETE FROM ocr_fts WHERE rowid = ?1", [id])
+        .map_err(|error| error.to_string())?;
+    tx.execute("DELETE FROM attachment_pages WHERE note_id = ?1", [id])
         .map_err(|error| error.to_string())?;
     tx.execute("DELETE FROM notes_fts WHERE rowid = ?1", [id])
         .map_err(|error| error.to_string())?;
@@ -964,6 +1318,46 @@ fn index_content(tx: &Transaction, id: i64, content: &str) -> Result<(), String>
     index_terms(tx, id, &normalized, false)
 }
 
+fn index_attachment_content(
+    tx: &Transaction,
+    id: i64,
+    native_text: &str,
+    ocr_text: &str,
+) -> Result<(), String> {
+    tx.execute(
+        "DELETE FROM terms WHERE note_id = ?1 AND in_title = 0",
+        [id],
+    )
+    .map_err(|error| error.to_string())?;
+    tx.execute("DELETE FROM ocr_terms WHERE note_id = ?1", [id])
+        .map_err(|error| error.to_string())?;
+    tx.execute("DELETE FROM ocr_fts WHERE rowid = ?1", [id])
+        .map_err(|error| error.to_string())?;
+    let native = normalize_text(native_text);
+    tx.execute(
+        "UPDATE notes_fts SET content_norm = ?1 WHERE rowid = ?2",
+        rusqlite::params![native, id],
+    )
+    .map_err(|error| error.to_string())?;
+    index_terms(tx, id, &native, false)?;
+    let ocr = normalize_text(ocr_text);
+    if !ocr.is_empty() {
+        for term in tokenize(&ocr).into_iter().collect::<HashSet<_>>() {
+            tx.execute(
+                "INSERT OR REPLACE INTO ocr_terms(term, note_id) VALUES(?1, ?2)",
+                rusqlite::params![term, id],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        tx.execute(
+            "INSERT INTO ocr_fts(rowid, content_norm, note_id) VALUES(?1, ?2, ?1)",
+            rusqlite::params![id, ocr],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 fn index_terms(tx: &Transaction, id: i64, text: &str, in_title: bool) -> Result<(), String> {
     for term in tokenize(text).into_iter().collect::<HashSet<_>>() {
         tx.execute(
@@ -987,7 +1381,13 @@ fn remove_tx(tx: &Transaction, relative_path: &str) -> Result<(), String> {
     if let Some(id) = id {
         tx.execute("DELETE FROM terms WHERE note_id = ?1", [id])
             .map_err(|error| error.to_string())?;
+        tx.execute("DELETE FROM ocr_terms WHERE note_id = ?1", [id])
+            .map_err(|error| error.to_string())?;
+        tx.execute("DELETE FROM ocr_fts WHERE rowid = ?1", [id])
+            .map_err(|error| error.to_string())?;
         tx.execute("DELETE FROM notes_fts WHERE rowid = ?1", [id])
+            .map_err(|error| error.to_string())?;
+        tx.execute("DELETE FROM attachment_pages WHERE note_id = ?1", [id])
             .map_err(|error| error.to_string())?;
         tx.execute("DELETE FROM notes WHERE id = ?1", [id])
             .map_err(|error| error.to_string())?;
@@ -1259,6 +1659,11 @@ mod tests {
             .execute_batch(
                 "ALTER TABLE notes RENAME COLUMN attachment_text TO ocr_text;
              ALTER TABLE notes RENAME COLUMN attachment_failed TO ocr_failed;
+             ALTER TABLE notes DROP COLUMN attachment_ocr_missing;
+             DROP TABLE attachment_pages;
+             DROP TABLE attachment_cache;
+             DROP TABLE ocr_terms;
+             DROP TABLE ocr_fts;
              PRAGMA user_version = 1;",
             )
             .unwrap();
@@ -1321,7 +1726,7 @@ mod tests {
     fn persists_image_text_and_discards_results_from_an_older_revision() {
         let (base, root) = fixture("image-text");
         let path = "scan.png";
-        write_note(&root, path, "fixture");
+        write_png(&root, path, &tdwi_image(12));
         let mut index = open_index(&root);
         index.attachment_worker = None;
         index.ocr_unavailable = true;
@@ -1334,7 +1739,11 @@ mod tests {
         };
         let initial_job = job(&index);
         index
-            .store_attachment_text(job(&index), Ok("Récépissé turquoise".into()))
+            .store_attachment_text(
+                &root,
+                job(&index),
+                Ok(Extracted::image("Récépissé turquoise")),
+            )
             .unwrap();
         drop(index);
         let mut index = open_index(&root);
@@ -1349,7 +1758,11 @@ mod tests {
         index.ocr_unavailable = true;
         index.reconcile(&root).unwrap();
         index
-            .store_attachment_text(initial_job, Ok("Récépissé turquoise".into()))
+            .store_attachment_text(
+                &root,
+                initial_job,
+                Ok(Extracted::image("Récépissé turquoise")),
+            )
             .unwrap();
         assert!(index
             .search(&root, ".png recepisse", None)
@@ -1357,7 +1770,7 @@ mod tests {
             .results
             .is_empty());
         index
-            .store_attachment_text(job(&index), Ok("Montgolfière".into()))
+            .store_attachment_text(&root, job(&index), Ok(Extracted::image("Montgolfière")))
             .unwrap();
         assert_eq!(
             index.search(&root, "montgolfiere", None).unwrap().results[0].relative_path,
@@ -1453,5 +1866,485 @@ mod tests {
         assert!(!name.contains("path-a"));
         let _ = fs::remove_dir_all(first_base);
         let _ = fs::remove_dir_all(second_base);
+    }
+
+    // ---- PDF pages and OCR (fixtures generated in a temp dir, never a real vault) ----
+
+    /// 5×7 block glyphs for « TDWI », dark on white (scanned-page fixture).
+    fn tdwi_image(scale: u32) -> image::GrayImage {
+        const GLYPHS: [[&str; 7]; 4] = [
+            [
+                "11111", "00100", "00100", "00100", "00100", "00100", "00100",
+            ],
+            [
+                "11100", "10010", "10001", "10001", "10001", "10010", "11100",
+            ],
+            [
+                "10001", "10001", "10001", "10101", "10101", "10101", "01010",
+            ],
+            [
+                "01110", "00100", "00100", "00100", "00100", "00100", "01110",
+            ],
+        ];
+        let margin = 4 * scale;
+        let width = (GLYPHS.len() as u32 * 6 - 1) * scale + 2 * margin;
+        let height = 7 * scale + 2 * margin;
+        image::GrayImage::from_fn(width, height, |x, y| {
+            let ink = x >= margin && y >= margin && {
+                let (col, row) = ((x - margin) / scale, (y - margin) / scale);
+                let (glyph, column) = ((col / 6) as usize, (col % 6) as usize);
+                row < 7
+                    && glyph < GLYPHS.len()
+                    && column < 5
+                    && GLYPHS[glyph][row as usize].as_bytes()[column] == b'1'
+            };
+            image::Luma([if ink { 0 } else { 255 }])
+        })
+    }
+
+    fn write_png(root: &Path, path: &str, image: &image::GrayImage) {
+        image
+            .save_with_format(root.join(path), image::ImageFormat::Png)
+            .unwrap();
+    }
+
+    /// Pages are either text (`Some`) or a scanned page holding `scan` as a Flate image.
+    fn write_pdf_pages(root: &Path, path: &str, pages: &[Option<&str>], scan: &image::GrayImage) {
+        use lopdf::{dictionary, Document, Object, Stream};
+
+        let mut document = Document::with_version("1.7");
+        let parent = document.new_object_id();
+        let font = document.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        });
+        let mut kids = Vec::new();
+        for page in pages {
+            let (content, resources) = match page {
+                Some(text) => (
+                    format!("BT /F1 14 Tf 50 100 Td ({text}) Tj ET"),
+                    dictionary! { "Font" => dictionary! { "F1" => font } },
+                ),
+                None => {
+                    let mut image = Stream::new(
+                        dictionary! {
+                            "Type" => "XObject", "Subtype" => "Image",
+                            "Width" => scan.width() as i64, "Height" => scan.height() as i64,
+                            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+                        },
+                        scan.as_raw().clone(),
+                    );
+                    image.compress().unwrap();
+                    let image = document.add_object(image);
+                    (
+                        format!("q {} 0 0 {} 0 0 cm /Im1 Do Q", scan.width(), scan.height()),
+                        dictionary! { "XObject" => dictionary! { "Im1" => image } },
+                    )
+                }
+            };
+            let mut content = Stream::new(dictionary! {}, content.into_bytes());
+            content.compress().unwrap();
+            let contents = document.add_object(content);
+            kids.push(Object::from(document.add_object(dictionary! {
+                "Type" => "Page", "Parent" => parent, "Contents" => contents,
+                "Resources" => resources,
+                "MediaBox" => vec![0.into(), 0.into(), 400.into(), 300.into()],
+            })));
+        }
+        let count = kids.len() as i64;
+        document.objects.insert(
+            parent,
+            Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count }),
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => parent });
+        document.trailer.set("Root", catalog);
+        document.save(root.join(path)).unwrap();
+    }
+
+    fn fake_ocr(calls: &Arc<AtomicUsize>, delay: Duration) -> OcrConfig {
+        let calls = Arc::clone(calls);
+        OcrConfig {
+            max_file_bytes: 25 * 1024 * 1024,
+            system_engine: false,
+            models_dir: None,
+            mock_provider: Some(Arc::new(move |input, _cancel, _deadline| {
+                assert!(input.image.width() >= 200 || input.image.height() >= 100);
+                assert!(matches!(input.source_type, "image" | "pdf_image"));
+                assert_eq!(
+                    input.page.is_some(),
+                    input.source_type == "pdf_image",
+                    "provider receives page metadata only for PDF image XObjects"
+                );
+                calls.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(delay);
+                Ok(crate::core::ocr::OcrResult {
+                    blocks: vec![crate::core::ocr::OcrBlock {
+                        text: "Rapport TDWI trimestriel".to_owned(),
+                        confidence: Some(0.42),
+                        bbox: None,
+                    }],
+                })
+            })),
+        }
+    }
+
+    /// No OCR engine at all (Linux/Docker behaviour, whatever the test host).
+    fn no_ocr_engine() -> OcrConfig {
+        OcrConfig {
+            max_file_bytes: 25 * 1024 * 1024,
+            system_engine: false,
+            models_dir: None,
+            mock_provider: None,
+        }
+    }
+
+    fn search_settled(index: &mut SearchIndex, root: &Path, query: &str) -> SearchResponse {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let response = index.search(root, query, None).unwrap();
+            let images_done = response.ocr_pending == 0 || response.ocr_unavailable;
+            if response.pdf_pending == 0 && images_done && index.attachment_worker.is_none() {
+                return response;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "attachment indexing timed out"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn open_with(root: &Path, config: OcrConfig) -> SearchIndex {
+        let path = root.parent().unwrap().join("data/index.sqlite3");
+        SearchIndex::open_or_reconcile_with(&path, root, config)
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn finds_pdf_text_on_the_matching_page() {
+        let (base, root) = fixture("pdf-pages");
+        let scan = tdwi_image(12);
+        write_pdf_pages(
+            &root,
+            "Rapport.pdf",
+            &[
+                Some("Introduction generale"),
+                Some("Conference TDWI Munich"),
+                Some("Annexes"),
+            ],
+            &scan,
+        );
+        write_pdf_pages(&root, "Autre.pdf", &[Some("Budget annuel")], &scan);
+        write_note(&root, "Note.md", "# Note\n\nSans rapport.");
+        // Native text needs no OCR engine (default build, Linux/Docker included).
+        let mut index = open_with(&root, no_ocr_engine());
+        let found = search_settled(&mut index, &root, "TDWI");
+        assert_eq!(found.results.len(), 1, "{:?}", found.results);
+        let result = &found.results[0];
+        assert_eq!(result.relative_path, "Rapport.pdf");
+        assert_eq!(result.kind, SearchKind::Pdf);
+        assert_eq!(result.page, Some(2));
+        assert!(!result.ocr);
+        assert!(!found.ocr_unavailable, "no scanned page: OCR is not needed");
+        assert_eq!((found.pdf_pending, found.pdf_failed), (0, 0));
+        assert!(result
+            .snippet
+            .iter()
+            .any(|segment| segment.matched && segment.text == "TDWI"));
+        let json = serde_json::to_value(result).unwrap();
+        assert_eq!(json["page"], 2);
+        assert_eq!(json["ocr"], false);
+        assert_eq!(json["kind"], "pdf");
+        assert_eq!(
+            index.search(&root, "annexes", None).unwrap().results[0].page,
+            Some(3)
+        );
+        drop(index);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn text_pdf_pages_are_never_sent_to_ocr() {
+        let (base, root) = fixture("pdf-no-ocr");
+        let scan = tdwi_image(12);
+        write_pdf_pages(
+            &root,
+            "Rapport.pdf",
+            &[Some("Conference TDWI Munich")],
+            &scan,
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut index = open_with(&root, fake_ocr(&calls, Duration::ZERO));
+        assert_eq!(
+            search_settled(&mut index, &root, "tdwi").results[0].page,
+            Some(1)
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "text pages are never OCR'd"
+        );
+        drop(index);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ocrs_scanned_pdf_pages_and_images_once_thanks_to_the_cache() {
+        let (base, root) = fixture("ocr-cache");
+        let scan = tdwi_image(12);
+        write_pdf_pages(
+            &root,
+            "Scan.pdf",
+            &[Some("Couverture du dossier"), None],
+            &scan,
+        );
+        write_pdf(&root, "Native.pdf", "Rapport TDWI trimestriel");
+        write_png(&root, "photo.png", &scan);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let config = fake_ocr(&calls, Duration::ZERO);
+        let mut index = open_with(&root, config.clone());
+        let found = search_settled(&mut index, &root, "tdwi");
+        assert_eq!(found.results.len(), 3, "{:?}", found.results);
+        assert_eq!(
+            found.results[0].relative_path, "Native.pdf",
+            "native PDF text should rank above an OCR-only match"
+        );
+        let pdf = found
+            .results
+            .iter()
+            .find(|r| r.relative_path == "Scan.pdf")
+            .unwrap();
+        assert_eq!((pdf.page, pdf.ocr), (Some(2), true));
+        let image = found
+            .results
+            .iter()
+            .find(|r| r.kind == SearchKind::Image)
+            .unwrap();
+        assert_eq!((image.page, image.ocr), (None, true));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let ocr_terms: i64 = index
+            .conn
+            .query_row(
+                "SELECT count(*) FROM ocr_terms WHERE term = 'tdwi'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            ocr_terms, 2,
+            "OCR text is stored in its own lower-weight index"
+        );
+        let native_terms: i64 = index
+            .conn
+            .query_row(
+                "SELECT count(*) FROM terms WHERE term = 'tdwi' AND in_title = 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            native_terms, 1,
+            "native PDF text remains separately indexed"
+        );
+        let (source_type, confidence): (String, Option<f32>) = index
+            .conn
+            .query_row(
+                "SELECT source_type, confidence FROM attachment_pages
+                 WHERE note_id = (SELECT id FROM notes WHERE relative_path = 'Scan.pdf')
+                   AND page = 2",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(source_type, "pdf_image");
+        assert_eq!(confidence, Some(0.42));
+
+        // « Reconstruire l'index » and reopening reuse the path + mtime + size cache.
+        index.rebuild(&root).unwrap();
+        assert_eq!(search_settled(&mut index, &root, "tdwi").results.len(), 3);
+        drop(index);
+        let mut index = open_with(&root, config);
+        assert_eq!(search_settled(&mut index, &root, "tdwi").results.len(), 3);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "no OCR while the cache is valid"
+        );
+
+        // A modified file (size/mtime) is OCR'd again.
+        write_png(&root, "photo.png", &tdwi_image(14));
+        index.reconcile(&root).unwrap();
+        assert_eq!(search_settled(&mut index, &root, "tdwi").results.len(), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        let cached: i64 = index
+            .conn
+            .query_row("SELECT count(*) FROM attachment_cache", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(cached, 3);
+        drop(index);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn mock_ocr_pipeline_returns_a_nonempty_search_snippet_without_failures() {
+        // Mock only: this proves extraction/index/search plumbing, not ONNX inference.
+        let (base, root) = fixture("ocr-mock-pipeline");
+        let image = image::GrayImage::from_pixel(240, 160, image::Luma([255]));
+        write_png(&root, "mock.png", &image);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut index = open_with(&root, fake_ocr(&calls, Duration::ZERO));
+
+        let found = search_settled(&mut index, &root, ".png trimestriel");
+        assert_eq!(found.results.len(), 1, "{:?}", found.results);
+        let result = &found.results[0];
+        assert_eq!(result.relative_path, "mock.png");
+        assert!(result.ocr);
+        assert!(!result.snippet.is_empty());
+        assert!(result
+            .snippet
+            .iter()
+            .any(|segment| segment.matched && !segment.text.trim().is_empty()));
+        assert_eq!(
+            (
+                found.ocr_pending,
+                found.ocr_failed,
+                found.pdf_pending,
+                found.pdf_failed
+            ),
+            (0, 0, 0, 0)
+        );
+        drop(index);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn repeated_pdf_images_are_ocr_ed_once_but_indexed_on_each_page() {
+        let (base, root) = fixture("ocr-image-dedup");
+        let scan = tdwi_image(12);
+        write_pdf_pages(&root, "Repeated.pdf", &[None, None], &scan);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut index = open_with(&root, fake_ocr(&calls, Duration::ZERO));
+
+        let found = search_settled(&mut index, &root, "tdwi");
+        assert_eq!(found.results.len(), 1);
+        assert_eq!(found.results[0].relative_path, "Repeated.pdf");
+        assert!(found.results[0].ocr);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "identical pixels are recognized once"
+        );
+
+        let pages: i64 = index
+            .conn
+            .query_row(
+                "SELECT count(*) FROM attachment_pages
+             WHERE note_id = (SELECT id FROM notes WHERE relative_path = 'Repeated.pdf')
+               AND ocr = 1 AND ocr_text LIKE '%TDWI%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            pages, 2,
+            "cached recognition is associated with both PDF pages"
+        );
+        drop(index);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn respects_the_max_ocr_file_size() {
+        let (base, root) = fixture("ocr-size");
+        let scan = tdwi_image(12);
+        write_pdf_pages(
+            &root,
+            "Scan.pdf",
+            &[Some("Couverture du dossier"), None],
+            &scan,
+        );
+        write_png(&root, "photo.png", &scan);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut config = fake_ocr(&calls, Duration::ZERO);
+        config.max_file_bytes = 64;
+        let mut index = open_with(&root, config);
+        let found = search_settled(&mut index, &root, "tdwi");
+        assert!(found.results.is_empty());
+        assert_eq!(found.ocr_failed, 1, "the image is skipped as too large");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // The text layer of a large PDF stays searchable.
+        let cover = index.search(&root, "couverture", None).unwrap();
+        assert_eq!(cover.results[0].page, Some(1));
+        let missing: u8 = index
+            .conn
+            .query_row(
+                "SELECT attachment_ocr_missing FROM notes WHERE relative_path = 'Scan.pdf'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(missing, attachment_text::OCR_MISSING_TOO_LARGE);
+        drop(index);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn reports_a_missing_engine_then_retries_at_the_next_session() {
+        let (base, root) = fixture("ocr-missing");
+        let scan = tdwi_image(12);
+        write_pdf_pages(&root, "Scan.pdf", &[None], &scan);
+        let mut index = open_with(&root, no_ocr_engine());
+        let found = search_settled(&mut index, &root, "tdwi");
+        assert!(found.results.is_empty());
+        assert!(found.ocr_unavailable, "visible status, not an error");
+        assert_eq!(found.pdf_failed, 0);
+        drop(index);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut index = open_with(&root, fake_ocr(&calls, Duration::ZERO));
+        let found = search_settled(&mut index, &root, "tdwi");
+        assert_eq!(found.results.len(), 1);
+        assert_eq!(found.results[0].page, Some(1));
+        assert!(!found.ocr_unavailable);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        drop(index);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn background_ocr_is_cancellable() {
+        let (base, root) = fixture("ocr-cancel");
+        let scan = tdwi_image(12);
+        for number in 0..8 {
+            write_png(&root, &format!("scan-{number}.png"), &scan);
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut index = open_with(&root, fake_ocr(&calls, Duration::from_millis(300)));
+        assert!(index.attachment_worker.is_some());
+        std::thread::sleep(Duration::from_millis(100));
+        let started = std::time::Instant::now();
+        index.stop_worker();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(index.attachment_worker.is_none());
+        std::thread::sleep(Duration::from_millis(700));
+        let after_stop = calls.load(Ordering::SeqCst);
+        assert!(after_stop <= 1, "{after_stop} OCR calls after cancellation");
+        let pending = index.search(&root, ".png", None).unwrap();
+        assert_eq!(
+            pending.ocr_failed, 0,
+            "cancelled work is not recorded as failed"
+        );
+
+        // Dropping the index (vault switch, exit) cancels as well.
+        drop(index);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let index = open_with(&root, fake_ocr(&calls, Duration::from_millis(300)));
+        std::thread::sleep(Duration::from_millis(100));
+        drop(index);
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(calls.load(Ordering::SeqCst) <= 1);
+        fs::remove_dir_all(base).unwrap();
     }
 }

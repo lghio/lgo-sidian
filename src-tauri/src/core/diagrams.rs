@@ -19,10 +19,29 @@ pub const MAX_DIAGRAM_PATH_BYTES: usize = 4096;
 // Serialize the revision check and commit across calls, independently of note indexes.
 static MUTATIONS: Mutex<()> = Mutex::new(());
 
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagramKind {
+    Excalidraw,
+    Drawio,
+    DrawioSvg,
+    DrawioPng,
+    ExcalidrawMd,
+    Mermaid,
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagramEntry {
     pub relative_path: String,
+    pub kind: DiagramKind,
+    pub modified_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mermaid_blocks: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mermaid_line: Option<u32>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -115,6 +134,60 @@ fn path_format(relative: &str) -> Result<Format, DiagramError> {
 
 pub(crate) fn is_diagram_path(relative: &str) -> bool {
     path_format(relative).is_ok()
+}
+
+pub fn diagram_kind(name: &str) -> Option<DiagramKind> {
+    let name = name.to_ascii_lowercase();
+    if name.ends_with(".excalidraw.md") {
+        Some(DiagramKind::ExcalidrawMd)
+    } else if name.ends_with(".excalidraw") {
+        Some(DiagramKind::Excalidraw)
+    } else if name.ends_with(".drawio.svg") {
+        Some(DiagramKind::DrawioSvg)
+    } else if name.ends_with(".drawio.png") {
+        Some(DiagramKind::DrawioPng)
+    } else if name.ends_with(".drawio") {
+        Some(DiagramKind::Drawio)
+    } else {
+        None
+    }
+}
+
+/// Counts Mermaid fenced blocks outside other code fences and returns the first
+/// opening line (1-based).
+pub fn mermaid_blocks(content: &str) -> Option<(usize, u32)> {
+    let mut fence: Option<(char, usize)> = None;
+    let mut count = 0usize;
+    let mut first_line = None;
+    for (line_index, line) in content.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if let Some((marker, minimum)) = fence {
+            let run = trimmed.chars().take_while(|c| *c == marker).count();
+            if run >= minimum && trimmed[run..].trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        let marker = trimmed.chars().next().unwrap_or_default();
+        if marker != '`' && marker != '~' {
+            continue;
+        }
+        let run = trimmed.chars().take_while(|c| *c == marker).count();
+        if run < 3 {
+            continue;
+        }
+        let info = trimmed[run..].trim();
+        fence = Some((marker, run));
+        if info
+            .split_whitespace()
+            .next()
+            .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"))
+        {
+            count += 1;
+            first_line.get_or_insert((line_index + 1) as u32);
+        }
+    }
+    first_line.map(|line| (count, line))
 }
 
 fn forbidden_entry(meta: &Metadata) -> bool {
@@ -224,11 +297,48 @@ pub fn list_diagrams(root: &Path) -> Result<Vec<DiagramEntry>, DiagramError> {
                 .map_err(|_| DiagramError::Unavailable)?,
         );
         if is_diagram_path(&relative_path) {
-            diagrams.push(DiagramEntry { relative_path });
+            let metadata = entry.metadata().map_err(|_| DiagramError::Unavailable)?;
+            let modified_at = metadata
+                .modified()
+                .map(|modified| {
+                    chrono::DateTime::<chrono::Utc>::from(modified)
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                })
+                .map_err(|_| DiagramError::Unavailable)?;
+            let name = relative_path.rsplit('/').next().unwrap_or(&relative_path);
+            let kind = diagram_kind(name).ok_or(DiagramError::InvalidPath)?;
+            diagrams.push(DiagramEntry {
+                relative_path,
+                kind,
+                modified_at,
+                reference_count: None,
+                mermaid_blocks: None,
+                mermaid_line: None,
+            });
         }
     }
     diagrams.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
     Ok(diagrams)
+}
+
+pub fn diagram_file_path(root: &Path, relative_path: &str) -> Result<PathBuf, DiagramError> {
+    path_format(relative_path)?;
+    let target = resolve_target(root, relative_path)?;
+    if !target.exists {
+        return Err(DiagramError::NotFound);
+    }
+    Ok(target.path)
+}
+
+/// Moves a native diagram to the OS Recycle Bin/Trash; never permanently unlinks it.
+pub fn delete_diagram(root: &Path, relative_path: &str) -> Result<(), DiagramError> {
+    let _guard = MUTATIONS.lock().map_err(|_| DiagramError::Unavailable)?;
+    path_format(relative_path)?;
+    let target = resolve_target(root, relative_path)?;
+    if !target.exists {
+        return Err(DiagramError::NotFound);
+    }
+    trash::delete(target.path).map_err(|_| DiagramError::Unavailable)
 }
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>, DiagramError> {
@@ -633,6 +743,43 @@ mod tests {
                 "{content}"
             );
         }
+    }
+
+    #[test]
+    fn diagram_kinds_recognize_native_files_exports_and_notes() {
+        assert_eq!(diagram_kind("A.EXCALIDRAW"), Some(DiagramKind::Excalidraw));
+        assert_eq!(diagram_kind("A.drawio"), Some(DiagramKind::Drawio));
+        assert_eq!(diagram_kind("A.drawio.svg"), Some(DiagramKind::DrawioSvg));
+        assert_eq!(diagram_kind("A.drawio.png"), Some(DiagramKind::DrawioPng));
+        assert_eq!(
+            diagram_kind("A.excalidraw.md"),
+            Some(DiagramKind::ExcalidrawMd)
+        );
+        assert_eq!(diagram_kind("A.sidecar.md"), None);
+        assert_eq!(diagram_kind("A.md"), None);
+    }
+
+    #[test]
+    fn mermaid_fences_skip_nested_code_and_return_first_line() {
+        let content = "```js\n```mermaid\nignored\n```\n\n~~~mermaid\ngraph TD\n~~~\n";
+        assert_eq!(mermaid_blocks(content), Some((1, 6)));
+        assert_eq!(mermaid_blocks("```js\nx\n```\n"), None);
+    }
+
+    #[test]
+    fn delete_diagram_validates_and_uses_the_recycle_bin() {
+        let (_temp, root) = fixture();
+        fs::write(root.join("to-delete.drawio"), DRAWIO).unwrap();
+        assert_eq!(
+            delete_diagram(&root, "../to-delete.drawio"),
+            Err(DiagramError::InvalidPath)
+        );
+        assert_eq!(
+            delete_diagram(&root, "missing.drawio"),
+            Err(DiagramError::NotFound)
+        );
+        delete_diagram(&root, "to-delete.drawio").unwrap();
+        assert!(!root.join("to-delete.drawio").exists());
     }
 
     #[test]

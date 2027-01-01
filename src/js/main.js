@@ -10,7 +10,10 @@ import {
   listFolders, moveNote, renameFolder, renameAttachment, updateLinks, createFolder, listDashboard,
   listTags, getTagTree, saveTagTree, getFileStyles, saveFileStyles,
   listAttachments, readAttachment, listGalleryImages, saveAttachment, revealNote, exportDrawing,
+  listDiagrams, deleteDiagram, revealDiagram,
 } from './transport.js';
+import { getOcrStatus } from './transport.js';
+import { initOcrSettings } from './ocrSettings.js';
 import {
   MAX_ATTACHMENT_UPLOAD_BYTES, attachmentFolder, attachmentLinksText, attachmentSaveErrorKey,
   createAttachmentSettings, pickImageFiles, createPasteNameSettings, expandPasteName, frontmatterImageNameKey,
@@ -51,9 +54,15 @@ import {
   prepareExcalidrawNotePreview, hydrateExcalidrawNotePreview,
 } from './diagrams/previews.js';
 import { decodeDiagramLink } from './diagrams/paths.js';
+import { createDiagramSidebar } from './diagrams/sidebarView.js';
+import {
+  diagramFileKind, diagramLinkText, diagramRenameSuffix, diagramTitle, isDiagramFileKind, onlyNativeDiagrams,
+  suggestDiagramPath, touchesDiagramView,
+} from './diagrams/sidebarModel.js';
 import { filterFolders, initMovePicker, moveErrorKey, moveNoteSafely, normalizeRenameInput } from './moveNote.js';
 import { absoluteVaultPath, copyText } from './filePath.js';
-import { setupFormatToolbar } from './formatToolbar.js';
+import { iconMarkup, setupFormatToolbar } from './formatToolbar.js';
+import { setupTableToolbar } from './tableToolbar.js';
 import {
   applyFileStyle, buildFileMeta, emptyFileStyles, normalizeFileStyles, relocateFileStyles, resolveFileStyle,
   rulesNeedMeta, withItemStyle,
@@ -63,22 +72,25 @@ import { historyTarget, renameInHistory, stepTabHistory } from './tabHistory.js'
 import { attachmentMime, initAttachmentViewer, matchesAttachment } from './attachments.js';
 import { createGalleryHydrator, initGalleryLightbox } from './gallery.js';
 import { createVaultImageHydrator } from './vaultImages.js';
-import { hydrateRich } from './richRender.js';
+import { hydrateRich, renderMermaidThumbnail } from './richRender.js';
 import { initSettings } from './settings.js';
 import { createThemeController } from './theme.js';
 import { createBuiltinModules } from './builtinModules.js';
 import { copyMarkdownAsHtml } from './copyAsHtml.js';
+import { highlightHtmlForExport } from './codeHighlight.js';
 import { createDashboard } from './dashboard.js';
 import { createFileContextMenu, opensInNewTab } from './fileContextMenu.js';
 import { externalMarkdownLink } from './externalLink.js';
 import { createSpellcheckSettings } from './spellcheckSettings.js';
 import { createOutlineView } from './outlineView.js';
+import { createDetailPanel, DETAIL_BLOCKS, migrateSidebarView } from './detailPanel.js';
 import { formatNoteStats, noteStats } from './wordCount.js';
 import { createFrontmatter, parseProperties } from './properties.js';
 import { openAddProperty, renderProperties, requestAddProperty } from './propertiesView.js';
 import '../css/dashboard.css';
 import '../css/fileWorkspace.css';
 import '../css/tagTreeView.css';
+import '../css/diagramSidebar.css';
 
 const $ = (id) => document.getElementById(id);
 const drawingButtons = document.querySelectorAll('.format-bar button[data-create-diagram]');
@@ -88,7 +100,9 @@ const attachmentSettings = createAttachmentSettings();
 const pasteNameSettings = createPasteNameSettings();
 const drawingExportSettings = createDrawingExportSettings();
 const diagramsEnabled = () => modules.isEnabled('diagrams');
-const SIDEBAR_VIEWS = ['files', 'recent', 'bookmarks', 'tags', 'outline'];
+// « outline » a rejoint le panneau de détails (detailPanel.js) ; ancienne préférence migrée.
+const SIDEBAR_VIEWS = ['files', 'recent', 'bookmarks', 'tags', 'diagrams'];
+migrateSidebarView(localStorage);
 
 const state = {
   notes: [],
@@ -187,7 +201,42 @@ const isLocked = () => state.vaultTransition || state.quitting || state.moving;
 const contextMenu = createFileContextMenu($('fileContextMenu'), t, () => !isLocked() && !hasModal());
 const dashboard = createDashboard({
   panel: $('dashboard-panel'), listDashboard, getLang: getLanguage,
-  onOpen: (file) => void activateFile(file.relativePath, file.kind, { newTab: true }),
+  onOpen: (file) => {
+    // Diagrammes natifs : fenêtre Diagrammes (si le module est actif).
+    if (file.kind === 'diagram') {
+      if (diagramsEnabled()) diagrams?.open(file.relativePath);
+      return;
+    }
+    void activateFile(file.relativePath, file.kind, { newTab: true });
+  },
+  canOpenDiagrams: diagramsEnabled,
+  // Miniatures : lecture paresseuse via le transport habituel (token côté web).
+  readImage: async (path) => {
+    const { type, bytes } = await readAttachment(path, state.rootPath);
+    return new Blob([bytes], { type });
+  },
+});
+
+// Vue « Diagrammes » : un item par fichier diagramme et par note Mermaid.
+const diagramSidebar = createDiagramSidebar({
+  list: $('noteList'),
+  bar: $('diagramViewBar'),
+  t,
+  listDiagrams,
+  readNote,
+  readAttachment,
+  renderMermaid: renderMermaidThumbnail,
+  getRoot: () => state.rootPath,
+  getFilter: () => state.filter,
+  getImageFiles: () => new Map(state.attachments.map((file) => [file.relativePath, file.modifiedAt])),
+  isActive: () => state.view === 'diagrams' && Boolean(state.rootPath),
+  isCurrentPath: (path) => (state.attachment ?? state.current?.relativePath) === path,
+  open: openDiagramEntry,
+  menuEntries: diagramMenuEntries,
+  bindMenu: (...args) => contextMenu.bind(...args),
+  dragMime: VAULT_PATH_MIME,
+  formatDate,
+  renameField: diagramRenameField,
 });
 
 // Vue « Tags » : arborescence configurable (fichier .lgo-sidian/tag-tree.json).
@@ -265,18 +314,27 @@ function showUnsaved() {
   setStatus(state.noteMissing ? 'noteDeletedDirty' : 'unsaved', state.noteMissing ? 'error' : 'dirty');
 }
 
-// ---- Plan de la note (vue latérale) et compteur de mots (en-tête) ----
+// ---- Plan de la note (panneau de détails) et compteur de mots (en-tête) ----
 // Calculés hors du chemin de saisie : délai + requestIdleCallback quand disponible.
 const hasOutlineNote = () => Boolean(state.current) && !state.dashboard && !state.attachment;
 const outlineView = createOutlineView({
-  list: $('noteList'), preview: $('preview'), previewPane: $('previewPane'), editor, t, getLanguage,
+  list: $('detailOutlineList'), preview: $('preview'), previewPane: $('previewPane'), editor, t, getLanguage,
   getText: () => editor.getValue(),
   hasNote: hasOutlineNote,
   getNoteKey: () => (hasOutlineNote() ? `${state.activeTab?.id ?? ''}:${state.current.relativePath}` : ''),
-  getFilter: () => state.filter,
+  getFilter: () => '',
   getMode: () => state.mode,
   canNavigate: () => hasOutlineNote() && !isLocked() && !hasModal() && !inlineDiagram?.redirectToSession(),
 });
+// Panneau de détails : registre de blocs (ordre/activation persistés), bouton d'en-tête.
+const detailBlockElement = (id) => document.querySelector(`#detailBlocks [data-detail-block="${id}"]`);
+const detailPanel = createDetailPanel({
+  panel: $('detailPanel'), container: $('detailBlocks'), toggleButton: $('detailPanelBtn'),
+  closeButton: $('detailCloseBtn'), settingsButton: $('detailSettingsBtn'), settings: $('detailSettings'),
+  blocks: DETAIL_BLOCKS.map((block) => ({ ...block, element: detailBlockElement(block.id) })), t,
+  onChange: ({ visible }) => { if (visible.includes('outline')) outlineView.render(); },
+});
+const outlineShown = () => detailPanel.isBlockVisible('outline');
 let noteInfoTimer;
 let noteInfoIdle;
 let statsCache = { text: null, stats: null };
@@ -307,7 +365,7 @@ function updateNoteInfo() {
   if (noteInfoIdle !== undefined) window.cancelIdleCallback?.(noteInfoIdle);
   noteInfoIdle = undefined;
   renderWordCount();
-  if (state.view === 'outline') outlineView.render();
+  if (outlineShown()) outlineView.render();
 }
 
 function scheduleNoteInfo(delay = 250) {
@@ -479,7 +537,7 @@ function renderBookmarkButton(note) {
   return btn;
 }
 
-// Item de note commun aux 3 vues : bouton d'ouverture + favori au survol.
+// Ligne commune aux vues Fichiers, Récents, Favoris et Tags.
 function renderNoteItem(note, subText) {
   const isAttachment = Boolean(attachmentMime(note.relativePath));
   const li = document.createElement('li');
@@ -510,7 +568,8 @@ function renderNoteItem(note, subText) {
   });
   li.appendChild(btn);
   if (!isAttachment) li.appendChild(renderBookmarkButton(note));
-  const renamable = /\.md$/i.test(note.relativePath);
+  const path = note.relativePath;
+  const renamable = /\.md$/i.test(path);
   const rename = () => (isAttachment ? startAttachmentRename : startTreeRename)(note.relativePath);
   if (renamable || isAttachment) btn.addEventListener('keydown', (event) => {
     if (event.key !== 'F2' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -521,13 +580,14 @@ function renderNoteItem(note, subText) {
     { key: 'openFileInNewTab', run: () => openFile(true) },
     (renamable || isAttachment) && { key: 'renameFile', run: rename },
     renamable && { key: 'moveFile', run: () => void moveFileTo(note.relativePath) },
-    renamable && { key: 'copyFile', run: () => void copyFile(note.relativePath) },
+    renamable && { key: 'copyFile', run: () => void openMovePicker?.(note.relativePath) },
     renamable && IS_TAURI && {
       key: 'revealInExplorer',
       run: () => void revealNote(note.relativePath, state.rootPath).catch((err) => showToast(String(err))),
     },
     { key: 'fileStyleMenu', run: () => void editFileStyle(note.relativePath) },
     ...pathMenuEntries(note.relativePath),
+    !isAttachment && renamable && { key: 'deleteNoteMenu', run: () => askDelete(path) },
   ]);
   if (treeRename?.path === note.relativePath) {
     btn.hidden = true;
@@ -543,6 +603,163 @@ function renderNoteItem(note, subText) {
 
 function renderTreeItem(note) {
   return renderNoteItem(note, formatDate(note.modifiedAt));
+}
+
+// ---- Vue « Diagrammes » : ouverture, menu contextuel, renommage, corbeille ----
+
+function openDiagramEntry(entry, { newTab = false } = {}) {
+  const path = entry.relativePath;
+  if (entry.kind === 'excalidraw' || entry.kind === 'drawio') {
+    if (diagramsEnabled()) diagrams?.open(path);
+  } else if (entry.kind === 'drawioSvg' || entry.kind === 'drawioPng') {
+    void activateFile(path, 'attachment', { newTab });
+  } else if (entry.kind === 'mermaid' && !newTab) {
+    void openNoteAtLine(path, entry.mermaidLine);
+  } else {
+    void selectNote(path, newTab);
+  }
+}
+
+function diagramMenuEntries(entry) {
+  const path = entry.relativePath;
+  const file = isDiagramFileKind(entry.kind);
+  const tabbable = !['excalidraw', 'drawio'].includes(entry.kind);
+  return [
+    { key: 'diagramMenuOpen', run: () => openDiagramEntry(entry) },
+    tabbable && { key: 'openFileInNewTab', run: () => openDiagramEntry(entry, { newTab: true }) },
+    { key: 'renameFile', run: () => diagramSidebar.startRename(path) },
+    { key: 'diagramMenuDelete', run: () => askDelete(path, { diagram: file }) },
+    IS_TAURI && {
+      key: 'revealInExplorer',
+      run: () => void (file ? revealDiagram : revealNote)(path, state.rootPath).catch((err) => showToast(String(err))),
+    },
+    { key: 'diagramMenuReferences', run: () => void showDiagramReferences(entry) },
+    { key: 'diagramMenuCopyLink', run: () => void copyDiagramLink(entry) },
+    ...pathMenuEntries(path),
+  ];
+}
+
+async function copyDiagramLink(entry) {
+  const text = diagramLinkText(entry);
+  showToast(await copyText(text) ? `${t('diagramLinkCopied')} ${text}` : t('pathCopyFailed'));
+}
+
+let diagramRename = null;
+
+function diagramRenameField(entry, done) {
+  if (diagramRename?.path !== entry.relativePath) {
+    const value = isDiagramFileKind(entry.kind) ? diagramTitle(entry) : fileName(entry.relativePath).replace(/\.md$/i, '');
+    diagramRename = { path: entry.relativePath, value };
+  }
+  const commit = isDiagramFileKind(entry.kind) ? renameDiagramFileTo : commitNoteRename;
+  return renameInput(entry.relativePath, diagramRename, () => {
+    diagramRename = null;
+    done();
+  }, commit);
+}
+
+// `.excalidraw`, `.drawio`, `.drawio.svg|png` gardent leur type complet ; les exports
+// voisins `.excalidraw.svg|png` suivent (renvoyés par le cœur dans `companions`).
+async function renameDiagramFileTo(path, value) {
+  const suffix = diagramRenameSuffix({ relativePath: path, kind: diagramFileKind(path) });
+  let name = value.trim();
+  if (name.toLowerCase().endsWith(suffix.toLowerCase())) name = name.slice(0, -suffix.length).trimEnd();
+  if (!name || `${name}${suffix}` === fileName(path)) return {};
+  if (/[\\/]/.test(name)) return { message: 'renameInvalid' };
+  return runPathRename(async (rootPath) => {
+    const renamed = await renameAttachment({ relativePath: path, name: `${name}${suffix}` }, rootPath);
+    const moves = [{ from: path, to: renamed.relativePath }, ...(renamed.companions ?? [])];
+    const map = (p) => moves.find((move) => move.from === p)?.to ?? p;
+    return { map, moves, attachment: true, notice: 'renameAttachmentDone' };
+  });
+}
+
+async function showDiagramReferences(entry) {
+  if (hasModal() || isLocked() || !state.rootPath) return;
+  const dialog = $('diagramRefsDialog');
+  const list = $('diagramRefsList');
+  const status = $('diagramRefsStatus');
+  const { rootPath, vaultEpoch } = state;
+  $('diagramRefsTarget').textContent = entry.relativePath;
+  list.replaceChildren();
+  status.textContent = t('diagramLoadingList');
+  dialog.showModal();
+  try {
+    const links = await getBacklinks(entry.relativePath, rootPath);
+    if (!dialog.open || rootPath !== state.rootPath || vaultEpoch !== state.vaultEpoch) return;
+    status.textContent = links.length ? '' : t('diagramNoReferences');
+    for (const link of links) {
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn diagram-ref';
+      button.textContent = `${link.source.replace(/\.md$/i, '')} · ${t('diagramLineShort')} ${link.line}`;
+      button.title = link.source;
+      button.addEventListener('click', () => {
+        dialog.close();
+        void openNoteAtLine(link.source, link.line);
+      });
+      li.append(button);
+      list.append(li);
+    }
+  } catch (error) {
+    if (dialog.open) status.textContent = String(error?.message || error);
+  }
+}
+
+// « + » de la vue : nouvel Excalidraw, nouveau draw.io, importer (fenêtre Diagrammes).
+function toggleDiagramAddMenu() {
+  const button = $('diagramAddBtn');
+  const folder = state.current?.relativePath.includes('/')
+    ? state.current.relativePath.slice(0, state.current.relativePath.lastIndexOf('/'))
+    : '';
+  const existing = [...state.notes, ...state.attachments, ...diagramSidebar.entries()].map((file) => file.relativePath);
+  const create = (format) => diagrams?.create(suggestDiagramPath(existing, { folder, base: t('diagramDefaultName'), format }));
+  contextMenu.toggleFor(button, [
+    { key: 'diagramNewExcalidraw', run: () => create('excalidraw') },
+    { key: 'diagramNewDrawio', run: () => create('drawio') },
+    { key: 'diagramImport', run: () => diagrams?.importDiagram() },
+  ]);
+}
+
+let deleteTarget = null;
+const pendingNoteDeletes = new Map();
+
+function deleteCurrentNote() {
+  if (isLocked() || state.dashboard || !state.current || state.noteMissing) return;
+  if ($('settingsDialog').open) $('settingsDialog').close();
+  askDelete(state.current.relativePath);
+}
+
+// Confirmation commune aux menus contextuels, aux Paramètres et à la palette.
+function askDelete(path, { diagram = false } = {}) {
+  if (isLocked() || hasModal() || !path || !state.rootPath ||
+      (!diagram && sameDialogVault(pendingNoteDeletes.get(path))) || inlineDiagram?.redirectToSession()) return;
+  deleteTarget = { path, diagram, rootPath: state.rootPath, epoch: state.vaultEpoch };
+  const dialog = $('deleteDialog');
+  dialog.returnValue = '';
+  const title = $('deleteTitle');
+  title.dataset.i18n = diagram ? 'deleteDiagramTitle' : 'deleteNoteTitle';
+  title.textContent = t(title.dataset.i18n);
+  $('deleteNoteName').textContent = path;
+  dialog.showModal();
+}
+
+async function deleteDiagramFile({ path, rootPath, epoch }) {
+  pendingCrud += 1;
+  try {
+    await deleteDiagram(path, rootPath);
+    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    state.recentOpened = state.recentOpened.filter((item) => item !== path);
+    if (attachmentMime(path)) await refreshAttachments();
+    diagramSidebar.invalidate();
+    refreshDerivedViews();
+    showToast(t('deleted'));
+  } catch (err) {
+    showToast(t(errorKey(err, 'delete')));
+  } finally {
+    pendingCrud -= 1;
+  }
 }
 
 // Obsidian "Copy path": vault-relative everywhere, absolute only on desktop where
@@ -572,33 +789,31 @@ function canRenameNote() {
 
 // The folder picker works on the active note, so open the target first (Obsidian "Move file to…").
 async function moveFileTo(path) {
+  const { vaultEpoch, rootPath } = state;
   if (state.dashboard || state.current?.relativePath !== path) await activateFile(path, 'note');
-  if (!state.dashboard && state.current?.relativePath === path) void openMovePicker?.();
+  if (sameDestinationVault({ vaultEpoch, rootPath }) && !state.dashboard &&
+      state.current?.relativePath === path) void openMovePicker?.();
 }
 
-// Obsidian "Make a copy": `Name 1.md` next to the source; createNote never overwrites
+// Obsidian "Make a copy": `Name 1.md` in the chosen folder; createNote never overwrites
 // (falls back to `Name 1 (2).md`), then the source bytes replace the stub body.
-async function copyFile(path) {
-  if (!canRenameNote()) return;
-  if (state.current?.relativePath === path && !(await saveCurrent(false))) return;
-  const epoch = state.vaultEpoch;
-  const rootPath = state.rootPath;
-  const slash = path.lastIndexOf('/');
-  const folder = slash < 0 ? '' : path.slice(0, slash);
-  pendingCrud += 1;
+async function commitCopyNote(context, folder) {
+  const { path, rootPath } = context;
+  if (!isDestinationCurrent(context)) return { message: 'moveConflict' };
+  if (state.current?.relativePath === path &&
+      (!await saveCurrent(false, true) || state.dirty)) return { message: 'copySaveRequired' };
+  if (!isDestinationCurrent(context)) return { message: 'moveConflict' };
   try {
     const source = await readNote(path, rootPath);
+    if (!isDestinationCurrent(context)) return { message: 'moveConflict' };
     const created = await createNote(folder, `${fileName(path).replace(/\.md$/i, '')} 1`, rootPath);
+    if (!isDestinationCurrent(context)) return { message: 'moveConflict' };
     await saveNote(created.relativePath, source.content, created.modifiedAt, rootPath, created.revision);
-    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+    if (!isDestinationCurrent(context)) return { message: 'moveConflict' };
     await refreshList();
-    if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
-    refreshDerivedViews();
-    if (!isLocked()) await selectNote(created.relativePath);
+    return isDestinationCurrent(context) ? { copiedPath: created.relativePath } : { message: 'moveConflict' };
   } catch (err) {
-    showToast(String(err));
-  } finally {
-    pendingCrud -= 1;
+    return { message: moveErrorKey(err) === 'moveConflict' ? 'moveConflict' : 'copyFailed' };
   }
 }
 
@@ -669,6 +884,7 @@ async function runPathRename(rename) {
     if (vaultEpoch !== state.vaultEpoch || rootPath !== state.rootPath) return { message: 'moveConflict' };
     applyRenamedPaths(map);
     await Promise.all([refreshList(), refreshAttachments(), refreshFolders(), loadBookmarksForVault(), loadFileStylesForVault()]);
+    diagramSidebar.invalidate();
     rewriteLinksLater(moves, { attachment });
     return { notice };
   } catch (error) {
@@ -869,7 +1085,7 @@ async function renameNote(path, name) {
   const slash = path.lastIndexOf('/');
   const folder = slash < 0 ? '' : path.slice(0, slash);
   if (path === state.current?.relativePath) {
-    const context = beginMoveNote();
+    const context = beginNoteDestination();
     if (!context) return { message: 'moveConflict' };
     try { return await commitMoveNote(context, folder, name); }
     catch { return { message: 'moveFailed' }; }
@@ -1052,11 +1268,11 @@ function renderNoteList() {
   const q = state.filter.trim().toLowerCase();
   const filterActive = Boolean(q);
   const visible = notes.filter((n) => !filterActive || n.relativePath.toLowerCase().includes(q));
-  if (state.view !== 'outline') outlineView.release();
+  if (state.view !== 'diagrams') diagramSidebar.release();
   if (state.view === 'recent') renderRecentList(visible);
   else if (state.view === 'bookmarks') renderBookmarkList(visible);
   else if (state.view === 'tags') tagTreeView.render($('noteList'), state.filter);
-  else if (state.view === 'outline') outlineView.render();
+  else if (state.view === 'diagrams') diagramSidebar.render();
   else renderTreeList([...visible, ...state.attachments.filter((file) => !filterActive ||
     matchesAttachment(file.relativePath, q))], q);
   $('deleteNoteBtn').disabled = isLocked() || state.dashboard || !state.current || state.noteMissing;
@@ -1067,8 +1283,7 @@ function renderNoteList() {
 }
 
 function revealSelectedFile() {
-  // Le plan suit la note active : pas de retour forcé vers l'explorateur.
-  if (state.view === 'outline') return void renderWordCount();
+
   const path = state.attachment ?? state.current?.relativePath;
   const attachment = Boolean(state.attachment);
   const files = attachment ? state.attachments : listedNotes();
@@ -1147,12 +1362,21 @@ function renderBookmarkList(visible) {
 
 function applySidebarView(view) {
   state.view = SIDEBAR_VIEWS.includes(view) ? view : 'files';
+  // Module Diagrammes désactivé : la vue est masquée, retour à l'explorateur.
+  if (state.view === 'diagrams' && !diagramsEnabled()) state.view = 'files';
   localStorage.setItem('sidebarView', state.view);
   $('viewFilesBtn').setAttribute('aria-pressed', String(state.view === 'files'));
   $('viewRecentBtn').setAttribute('aria-pressed', String(state.view === 'recent'));
   $('viewBookmarksBtn').setAttribute('aria-pressed', String(state.view === 'bookmarks'));
   $('viewTagsBtn').setAttribute('aria-pressed', String(state.view === 'tags'));
-  $('viewOutlineBtn').setAttribute('aria-pressed', String(state.view === 'outline'));
+  $('viewDiagramsBtn').setAttribute('aria-pressed', String(state.view === 'diagrams'));
+  $('viewDiagramsBtn').hidden = !diagramsEnabled();
+  // Le filtre unique #noteFilter garde sa valeur ; seul son libellé suit la vue.
+  const filter = $('noteFilter');
+  filter.dataset.i18nPlaceholder = state.view === 'diagrams' ? 'filterDiagrams' : 'filterNotes';
+  filter.dataset.i18nAriaLabel = filter.dataset.i18nPlaceholder;
+  filter.placeholder = t(filter.dataset.i18nPlaceholder);
+  filter.setAttribute('aria-label', filter.placeholder);
   updateWorkspace();
   renderTabs();
   renderNoteList();
@@ -1339,6 +1563,7 @@ function setVault(info) {
   state.vaultEpoch += 1;
   selectToken += 1;
   state.rootPath = info.rootPath;
+  diagramSidebar.reset();
   state.notes = info.notes;
   state.attachments = [];
   state.folders = [];
@@ -1591,7 +1816,7 @@ function schedulePreview() {
       pane.scrollTop = previewRestore?.top ?? scrollTop;
       pane.scrollLeft = previewRestore?.left ?? scrollLeft;
       previewRestore = undefined;
-      if (state.view === 'outline') outlineView.highlight();
+      if (outlineShown()) outlineView.highlight();
       if (!wasSyncing) requestAnimationFrame(() => { syncingScroll = false; });
     } catch (e) {
       if (isCurrent()) showToast(String(e));
@@ -1713,6 +1938,8 @@ async function refreshFolders() {
 function refreshDerivedViews() {
   if (state.vaultTransition) return;
   dashboard.invalidate();
+  // Vue Diagrammes : pas d'invalidation ici (appelé à chaque autosave) ; le watcher
+  // remonte aussi les écritures de l'app (touchesDiagramView, debounce).
   if (state.fileMeta) scheduleFileMeta();
   refreshBacklinks();
   searchController?.refreshActive();
@@ -1744,6 +1971,18 @@ function watchVault() {
   const receive = batchVaultEvents({
     rootPath, signal,
     reconcile: async ({ paths, resync }) => {
+      // Vue Diagrammes : rafraîchissement différé (debounce) et miniatures invalidées.
+      if (resync || touchesDiagramView(paths)) diagramSidebar.invalidate();
+      // Diagrammes natifs seuls : ni notes ni pièces jointes à relire.
+      if (!resync && onlyNativeDiagrams(paths)) {
+        dashboard.invalidate();
+        if (state.current?.content.includes('![[')) {
+          diagramPreviewReads = undefined;
+          refreshLiveEmbeds();
+          if (['split', 'view'].includes(state.mode)) schedulePreview();
+        }
+        return;
+      }
       if (resync || [...paths].some(attachmentMime)) {
         await refreshAttachments();
         if (!sameVault()) return;
@@ -1754,7 +1993,7 @@ function watchVault() {
         }
       }
       // Wait for a preexisting selection rather than applying a reload to its predecessor.
-      if (pendingSelection) await pendingSelection;
+      if (pendingSelection) await pendingSelection.promise;
       if (!sameVault()) return;
       const { current } = state;
       const token = selectToken;
@@ -1837,9 +2076,9 @@ async function selectFile(relativePath, { readFile, onSelected, onReadError }) {
     onReadError,
     onSelected: (file) => onSelected(file, rootPath),
   });
-  pendingSelection = selection;
+  pendingSelection = { relativePath, promise: selection };
   try { return await selection; }
-  finally { if (pendingSelection === selection) pendingSelection = undefined; }
+  finally { if (pendingSelection?.promise === selection) pendingSelection = undefined; }
 }
 
 function focusWorkspaceTab(tab) {
@@ -1850,6 +2089,7 @@ function focusWorkspaceTab(tab) {
 
 function activateFile(path, kind, { newTab = false, targetTab, closing, focusTab = false, historyStep = 0 } = {}) {
   if (!['note', 'attachment'].includes(kind) || hasModal() || isLocked() || !state.rootPath) return 'stale';
+  if (kind === 'note' && sameDialogVault(pendingNoteDeletes.get(path))) return 'stale';
   const existing = targetTab ?? state.tabs.find((tab) => tab.path === path && tab.kind === kind);
   if (existing && existing === state.activeTab && !closing) {
     if (inlineDiagram?.redirectToSession()) return 'stale';
@@ -2123,8 +2363,8 @@ function updateDrawingButtons() {
   const disabled = !enabled || creatingDrawing || isLocked() || !state.current || state.noteMissing || state.mode === 'view';
   drawingButtons.forEach((button) => { button.hidden = !enabled; button.disabled = disabled; });
   $('diagramMenu').hidden = !enabled;
-  $('diagramsBtn').hidden = !enabled;
-  $('diagramsBtn').disabled = !enabled || isLocked() || !state.rootPath;
+  $('viewDiagramsBtn').hidden = !enabled;
+  $('diagramAddBtn').disabled = !enabled || isLocked() || !state.rootPath;
 }
 
 function updateInlineDiagramTools() {
@@ -2232,15 +2472,29 @@ function canMoveNote() {
   return !isLocked() && !state.dashboard && !pendingCrud && !state.noteMissing && /\.md$/i.test(state.current?.relativePath || '');
 }
 
-function beginMoveNote() {
-  if (!canMoveNote() || inlineDiagram?.redirectToSession()) return null;
+function beginNoteDestination(copyPath) {
+  const copy = typeof copyPath === 'string';
+  if (!(copy ? canRenameNote() : canMoveNote()) || inlineDiagram?.redirectToSession()) return null;
   const { current, vaultEpoch, rootPath } = state;
+  const path = copy ? copyPath : current.relativePath;
+  if (copy && state.noteMissing && current?.relativePath === path) return null;
   selectToken += 1; // Invalidate a read/navigation that started before the modal.
   stopWatchingVault();
   state.moving = true;
   updateInputLock();
-  const slash = current.relativePath.lastIndexOf('/');
-  return { current, vaultEpoch, rootPath, sourceFolder: slash < 0 ? '' : current.relativePath.slice(0, slash) };
+  const slash = path.lastIndexOf('/');
+  return { copy, path, current, vaultEpoch, rootPath, sourceFolder: slash < 0 ? '' : path.slice(0, slash) };
+}
+
+const sameDestinationVault = ({ vaultEpoch, rootPath }) =>
+  !state.vaultTransition && vaultEpoch === state.vaultEpoch && rootPath === state.rootPath;
+const isDestinationCurrent = (context) => state.moving && sameDestinationVault(context);
+
+function addDestinationFolder(path) {
+  ++folderListToken;
+  state.folders = [...new Set([...state.folders, path])].sort((a, b) => a.localeCompare(b));
+  renderNoteList();
+  dashboard.invalidate();
 }
 
 function endMoveNote() {
@@ -2537,6 +2791,9 @@ function changeBuiltinModule(id, enabled) {
     updateInlineDiagramTools();
     updateDiagramLinks(preview);
     updateDiagramLinks($('cmHost'));
+    dashboard.invalidate();
+    // Vue masquée ; si elle était active, retour à Fichiers (applySidebarView).
+    applySidebarView(state.view);
   }
 }
 
@@ -2564,7 +2821,7 @@ async function copyHtml(snapshot) {
     markdown,
     isCurrent: () => canCopyHtml() && !hasModal() && state.current === current &&
       current.relativePath === relativePath && current.content === content && state.vaultEpoch === vaultEpoch,
-    render: (selected) => renderMarkdown(selected, relativePath, rootPath),
+    render: async (selected) => highlightHtmlForExport(await renderMarkdown(selected, relativePath, rootPath)),
   });
   const messages = {
     empty: 'copyHtmlEmpty', render: 'copyHtmlRenderFailed', stale: 'copyHtmlStale',
@@ -2573,12 +2830,15 @@ async function copyHtml(snapshot) {
   showToast(t(result.ok ? 'copyHtmlDone' : messages[result.reason] || 'copyHtmlUnavailable'));
 }
 
+let tableStrip = null;
+
 function updateTableTools() {
   const enabled = modules.isEnabled('tables');
   $('tableToolsBtn').hidden = !enabled;
   $('tableToolsBtn').disabled = !enabled || !canUseEditor();
   $('simpleTableBtn').hidden = enabled;
   $('simpleTableBtn').disabled = enabled || !canUseEditor();
+  if (tableStrip && ($('tableToolsBtn').hidden || $('tableToolsBtn').disabled)) tableStrip.setExpanded(false);
   editor.setTableEditing(enabled && canUseEditor());
 }
 
@@ -2643,7 +2903,9 @@ const actions = [
   ...MODES.map((mode) => ({ id: `mode-${mode}`, labelKey: modeLabelKey(mode), run: () => applyMode(mode), available: () => !state.attachment })),
   { id: 'next-mode', labelKey: 'switcherNextMode', run: () => applyMode(nextMode(state.mode)), available: () => !state.attachment },
   { id: 'new-note', labelKey: 'newNote', run: showNewNoteDialog, available: () => Boolean(state.rootPath) },
-  { id: 'diagrams', labelKey: 'diagrams', run: () => diagrams?.open(), available: () => diagramsEnabled() && Boolean(state.rootPath) },
+  { id: 'delete-note', labelKey: 'deleteNote', run: deleteCurrentNote,
+    available: () => !isLocked() && !state.dashboard && Boolean(state.current) && !state.noteMissing },
+  { id: 'diagrams', labelKey: 'diagrams', run: () => applySidebarView('diagrams'), available: () => diagramsEnabled() && Boolean(state.rootPath) },
   { id: 'table-tools', labelKey: 'tableTools', run: showTableTools, available: () => canUseEditor() && modules.isEnabled('tables') },
   { id: 'table-insert', labelKey: 'tableInsert', run: () => applyTableCommand('insert'), available: canUseEditor },
   { id: 'copy-html', labelKey: 'copyAsHtml', run: copyHtml, available: canCopyHtml },
@@ -2662,7 +2924,8 @@ const actions = [
   { id: 'view-recent', labelKey: 'viewRecentTooltip', run: () => applySidebarView('recent') },
   { id: 'view-bookmarks', labelKey: 'viewBookmarksTooltip', run: () => applySidebarView('bookmarks') },
   { id: 'view-tags', labelKey: 'viewTagsTooltip', run: () => applySidebarView('tags') },
-  { id: 'view-outline', labelKey: 'viewOutlineTooltip', run: () => applySidebarView('outline') },
+  { id: 'view-outline', labelKey: 'viewOutlineTooltip', run: () => detailPanel.reveal('outline') },
+  { id: 'detail-panel', labelKey: 'detailPanelToggle', run: () => detailPanel.setOpen(!detailPanel.open) },
   { id: 'dashboard', labelKey: 'dashboardNavigator', run: () => showDashboard(), available: () => Boolean(state.rootPath) },
 ];
 
@@ -2768,8 +3031,13 @@ async function init() {
     searchNotes: searchCurrentVault,
     reindexVault: reindexCurrentVault,
     onOpen: selectNote,
-    onOpenAttachment: openAttachment,
+    // Résultat PDF : la page trouvée s'affiche à l'ouverture (ou tout de suite si déjà ouvert).
+    onOpenAttachment: (path, options) => {
+      if (options?.page) attachmentViewer?.requestPage?.(path, options.page);
+      return openAttachment(path);
+    },
   });
+  initOcrSettings({ getOcrStatus, t })?.refresh();
   tasksController = initTasks({
     queryTasks: queryTasksForVault,
     onOpenNote: openNoteAtLine,
@@ -2778,6 +3046,7 @@ async function init() {
   const diagramsSaved = () => {
     diagramPreviewReads = undefined;
     dashboard.invalidate();
+    diagramSidebar.invalidate();
     refreshLiveEmbeds();
     schedulePreview();
   };
@@ -2836,8 +3105,16 @@ async function init() {
   const movePicker = initMovePicker({
     dialog: $('moveDialog'), input: $('moveInput'), list: $('moveFolders'), status: $('moveStatus'),
     source: $('moveSource'), closeButton: $('moveCloseBtn'), submitButton: $('moveSubmitBtn'),
-    begin: beginMoveNote, end: endMoveNote, getFolders: listFolders, onMove: commitMoveNote,
-    focusNote: () => state.mode === 'view' ? $('previewPane').focus() : editor.focus(),
+    title: $('moveTitle'), createButton: $('moveCreateFolderBtn'),
+    begin: beginNoteDestination, end: endMoveNote, getFolders: listFolders,
+    createFolder, onFolderCreated: addDestinationFolder, isCurrent: isDestinationCurrent,
+    onMove: commitMoveNote, onCopy: commitCopyNote,
+    openCopy: (context, path) => { if (sameDestinationVault(context)) void selectNote(path); },
+    focusNote: () => {
+      if (state.dashboard || state.attachment || !state.current) $('noteFilter').focus();
+      else if (state.mode === 'view') $('previewPane').focus();
+      else editor.focus();
+    },
     notify: showToast,
   });
   openMovePicker = movePicker.open;
@@ -2941,7 +3218,18 @@ async function init() {
       editor.focus();
     });
   });
-  $('tableToolsBtn').addEventListener('click', showTableTools);
+  // Table icon: expands a second toolbar row with direct table actions; re-click or Escape folds it.
+  tableStrip = setupTableToolbar({
+    strip: $('tableToolbar'), toggle: $('tableToolsBtn'), icon: iconMarkup, label: t,
+    run: (action) => applyTableCommand(action), more: showTableTools,
+  });
+  $('tableToolsBtn').addEventListener('click', () => {
+    if (canUseEditor() && modules.isEnabled('tables')) tableStrip.toggle();
+  });
+  document.querySelector('.editor-view')?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !tableStrip.expanded || event.defaultPrevented || hasModal()) return;
+    tableStrip.setExpanded(false);
+  });
   $('insertImageBtn').addEventListener('click', () => {
     if (canUseEditor() && !hasModal()) $('insertImageInput').click();
   });
@@ -3008,6 +3296,7 @@ async function init() {
     backlinks?.refreshLanguage();
     outgoingLinks?.refreshLanguage();
     unlinkedMentions?.refreshLanguage();
+  detailPanel.refreshLanguage();
     switcher?.refresh();
     inlineDiagram.refreshLanguage();
     editor.redrawInlineDiagrams();
@@ -3029,7 +3318,9 @@ async function init() {
   $('viewRecentBtn').addEventListener('click', () => applySidebarView('recent'));
   $('viewBookmarksBtn').addEventListener('click', () => applySidebarView('bookmarks'));
   $('viewTagsBtn').addEventListener('click', () => applySidebarView('tags'));
-  $('viewOutlineBtn').addEventListener('click', () => applySidebarView('outline'));
+  $('viewDiagramsBtn').addEventListener('click', () => applySidebarView('diagrams'));
+  $('diagramAddBtn').addEventListener('click', toggleDiagramAddMenu);
+  $('diagramRefsClose').addEventListener('click', () => $('diagramRefsDialog').close());
   $('dashboardBtn').addEventListener('click', () => showDashboard());
   applySidebarView(state.view);
   $('newNoteBtn').addEventListener('click', showNewNoteDialog);
@@ -3061,48 +3352,55 @@ async function init() {
       pendingCrud -= 1;
     }
   });
-  $('deleteNoteBtn').addEventListener('click', () => {
-    if (isLocked() || state.dashboard || !state.current || inlineDiagram.redirectToSession()) return;
-    const dialog = $('deleteDialog');
-    dialog.returnValue = '';
-    $('deleteNoteName').textContent = state.current.relativePath;
-    dialog.showModal();
-  });
+  // Paramètres > Corbeille : ferme les paramètres puis demande la confirmation habituelle.
+  $('deleteNoteBtn').addEventListener('click', deleteCurrentNote);
+  const deleteDialog = $('deleteDialog');
   $('deleteForm').addEventListener('submit', async (e) => {
+    const action = e.submitter?.value;
+    if (action === 'cancel') return; // Let the native method="dialog" close the dialog.
     e.preventDefault();
-    const dialog = $('deleteDialog');
-    const action = e.submitter?.value || dialog.returnValue;
-    if (action !== 'delete' || !state.current || isLocked()) return;
-    dialog.close(action);
-    const current = state.current;
-    const rel = current.relativePath;
+    const target = deleteTarget;
+    if (action !== 'delete' || !deleteDialog.open || !sameDialogVault(target)) return;
+    deleteTarget = null;
+    deleteDialog.close(action);
+    if (target.diagram) return void deleteDiagramFile(target);
+    const { path: rel, rootPath, epoch } = target;
+    const current = state.current?.relativePath === rel ? state.current : null;
     const revision = editRevision;
-    const epoch = state.vaultEpoch;
-    const rootPath = state.rootPath;
+    // Cancel only a selection of this note, and block new reads of it during deletion.
+    if (pendingSelection?.relativePath === rel) selectToken += 1;
+    pendingNoteDeletes.set(rel, target);
     pendingCrud += 1;
     try {
       await deleteNote(rel, rootPath);
       if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
       // Le backend a déjà retiré la note du fichier de favoris.
       state.bookmarks = state.bookmarks.filter((p) => p.toLowerCase() !== rel.toLowerCase());
-      if (current === state.current && !isLocked()) {
+      // The list refresh may win the watcher race, so close the matching inactive tab here.
+      const tabCount = state.tabs.length;
+      state.tabs = state.tabs.filter((tab) => tab === state.activeTab || tab.kind !== 'note' || tab.path !== rel);
+      if (state.tabs.length !== tabCount) renderTabs();
+      if (current && current === state.current && !isLocked()) {
         if (editRevision !== revision && state.dirty) markCurrentMissing();
         else dropMissingCurrent();
       }
       state.recentOpened = state.recentOpened.filter((path) => path !== rel);
       await refreshList();
       if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
+      diagramSidebar.invalidate();
       refreshDerivedViews();
       showToast(t('deleted'));
     } catch (err) {
       showToast(String(err));
     } finally {
+      if (pendingNoteDeletes.get(rel) === target) pendingNoteDeletes.delete(rel);
       pendingCrud -= 1;
     }
   });
+  deleteDialog.addEventListener('close', () => { if (!deleteDialog.open) deleteTarget = null; });
   let outlineScrollFrame = 0;
   $('previewPane').addEventListener('scroll', () => {
-    if (state.mode === 'view' && state.view === 'outline' && !outlineScrollFrame) {
+    if (state.mode === 'view' && outlineShown() && !outlineScrollFrame) {
       outlineScrollFrame = requestAnimationFrame(() => { outlineScrollFrame = 0; outlineView.highlight(); });
     }
   }, { passive: true });

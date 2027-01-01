@@ -138,7 +138,7 @@ Frontend Vite (src/)
 | Notebook .ipynb | Cellules Markdown + code lecture seule | Texte/code | Moyen |
 | Archives .zip | Liste du contenu uniquement | Noms | Faible/Moyen |
 
-Ordre conseillé : PDF → CSV → Audio → Texte/code + Images → Office/EPUB/Vidéo. Scans/OCR options ultérieures.
+Ordre conseillé : PDF → CSV → Audio → Texte/code + Images → Office/EPUB/Vidéo. Scans/OCR options ultérieures (OCR local ONNX planifié au lot B, voir [ocr.md](./ocr.md) ; le texte natif des PDF est déjà indexé page par page).
 
 ---
 

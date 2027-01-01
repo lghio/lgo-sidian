@@ -5,6 +5,28 @@
 
 export const WHATS_NEW = [
   {
+    version: 'unreleased',
+    items: [
+      { fr: 'Si l’OCR local est configuré, la recherche trouve aussi du texte dans les images et les PDF scannés compatibles, sans connexion Internet.', en: 'When local OCR is configured, search also finds text in images and supported scanned PDFs, without an internet connection.' },
+      { fr: 'Clic droit sur une note → « Supprimer la note… » : vérifiez son chemin, puis confirmez l’envoi à la Corbeille.', en: 'Right-click a note and choose “Delete note…”: check its path, then confirm to send it to the Recycle Bin.' },
+      { fr: 'Pour copier ou déplacer une note, recherchez le dossier de destination ou créez-le sans quitter le sélecteur.', en: 'When copying or moving a note, search for the destination folder or create it without leaving the picker.' },
+    ],
+  },
+  {
+    version: '0.9.0',
+    date: '2027-01-01',
+    items: [
+      { fr: 'Nouvelle vue « Diagrammes » dans le panneau de gauche : galerie de miniatures (ou liste, arborescence) de tous les dessins Excalidraw, draw.io et des notes contenant du Mermaid, avec filtre, tri, création, renommage, corbeille et notes qui les utilisent.', en: 'New “Diagrams” view in the left panel: a thumbnail gallery (or list, tree) of all Excalidraw and draw.io drawings and notes with Mermaid, with filter, sort, creation, rename, trash and the notes that use them.' },
+      { fr: 'Nouvelle zone de détail à droite de l’éditeur (bouton dans la barre du haut) : plan de la note, rétroliens, liens sortants et mentions, dans l’ordre de votre choix et désactivables.', en: 'New details panel to the right of the editor (button in the top bar): note outline, backlinks, outgoing links and mentions, in the order you choose and each can be turned off.' },
+      { fr: 'Fermer un dessin Excalidraw ou draw.io modifié propose Enregistrer, Ne pas enregistrer ou Annuler.', en: 'Closing a modified Excalidraw or draw.io drawing now offers Save, Don’t save or Cancel.' },
+      { fr: '« Supprimer la note (Corbeille) » est désormais dans Paramètres → Général (toujours avec confirmation et via la corbeille).', en: '“Delete note (Recycle Bin)” now lives in Settings → General (still confirmed and sent to the Recycle Bin).' },
+      { fr: 'Barre de formatage : H1, H2, H3 en accès direct ; le bouton tableau déplie les outils de tableau (lignes, colonnes, alignement…).', en: 'Formatting bar: H1, H2, H3 one click away; the table button expands the table tools (rows, columns, alignment…).' },
+      { fr: 'Le Dashboard affiche les images du coffre en miniatures, chargées seulement quand elles deviennent visibles.', en: 'The Dashboard shows vault images as thumbnails, loaded only when they scroll into view.' },
+      { fr: 'Le code Python est coloré partout (Live Preview, copie HTML compris) : décorateurs et fonctions intégrées, couleurs plus lisibles dans tous les thèmes.', en: 'Python code is highlighted everywhere (including Live Preview and HTML copy): decorators and built-ins, more readable colours in every theme.' },
+      { fr: 'La recherche trouve le texte des PDF page par page : le résultat indique la page et ouvre le PDF directement dessus.', en: 'Search finds text inside PDFs page by page: the result shows the page and opens the PDF right there.' },
+    ],
+  },
+  {
     version: '0.8.0',
     date: '2026-12-31',
     items: [

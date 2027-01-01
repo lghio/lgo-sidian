@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterFolders, initMovePicker, isMoveShortcut, moveErrorKey, moveNoteSafely, normalizeRenameInput } from '../src/js/moveNote.js';
+import { filterFolders, initMovePicker, isMoveShortcut, moveErrorKey, moveNoteSafely, normalizeRenameInput, planFolderCreation } from '../src/js/moveNote.js';
 import { MESSAGES } from '../src/js/messages.js';
 
 test('destination filters handle physical paths, accents, translated root and current folder', () => {
@@ -69,7 +69,7 @@ test('does not send a move after save failure, a late dirty edit, or a stale nav
   }), { message: 'movePartial' });
 });
 
-test('modal keyboard navigation, cancellation while loading, and focus restoration', async () => {
+function pickerFixture(overrides = {}) {
   const doc = { defaultView: new EventTarget(), querySelector: () => dialog.open ? dialog : null };
   const element = () => Object.assign(new EventTarget(), {
     ownerDocument: doc, children: [],
@@ -87,24 +87,44 @@ test('modal keyboard navigation, cancellation while loading, and focus restorati
   doc.body = element();
   doc.createElement = element;
   const trigger = element();
-  const [input, list, status, source, closeButton, submitButton] = Array.from({ length: 6 }, element);
+  const [input, list, status, source, closeButton, submitButton, title, createButton] = Array.from({ length: 8 }, element);
   const emitKey = (target, key, props) => target.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key, ...props }));
   const cancel = () => dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+  const click = (node) => node.dispatchEvent(new Event('click'));
+  const type = (value) => {
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  };
+  const picker = initMovePicker({
+    dialog, input, list, status, source, closeButton, submitButton, title, createButton,
+    begin: (copyPath) => {
+      const path = copyPath ?? 'Notes/A.md';
+      return { copy: copyPath != null, path, sourceFolder: path.slice(0, Math.max(0, path.lastIndexOf('/'))), rootPath: 'test-root' };
+    },
+    end: () => {},
+    getFolders: async () => ['', 'Notes', 'Notes/Été', 'Vide'],
+    onCopy: () => assert.fail('unexpected copy'),
+    openCopy: () => assert.fail('unexpected open'),
+    onMove: () => assert.fail('unexpected move'),
+    focusNote: () => assert.fail('trigger was still available'),
+    notify: () => assert.equal(dialog.open, false),
+    ...overrides,
+  });
+  trigger.focus();
+  return { picker, doc, trigger, dialog, input, list, status, source, title, submitButton, createButton, emitKey, cancel, click, type };
+}
+
+test('modal keyboard navigation, cancellation while loading, and focus restoration', async () => {
   const firstListing = Promise.withResolvers();
   const pendingMove = Promise.withResolvers();
   let calls = 0;
   let unlocked = 0;
   const selections = [];
-  const picker = initMovePicker({
-    dialog, input, list, status, source, closeButton, submitButton,
-    begin: () => ({ current: { relativePath: 'Notes/A.md' }, sourceFolder: 'Notes' }),
+  const { picker, dialog, doc, trigger, input, list, status, emitKey, cancel } = pickerFixture({
     end: () => { unlocked++; },
     getFolders: () => ++calls === 1 ? firstListing.promise : Promise.resolve(['', 'Notes', 'Vide']),
     onMove: async (_, path) => { selections.push(path); return pendingMove.promise; },
-    focusNote: () => assert.fail('trigger was still available'),
-    notify: () => assert.equal(dialog.open, false),
   });
-  trigger.focus();
   emitKey(doc.defaultView, 'M', { ctrlKey: true, shiftKey: true });
   assert.equal(doc.activeElement, input);
   assert.equal(status.textContent, MESSAGES.moveLoading[0]);
@@ -113,7 +133,7 @@ test('modal keyboard navigation, cancellation while loading, and focus restorati
   await picker.open();
   firstListing.resolve(['obsolete']);
   await Promise.resolve();
-  assert.deepEqual(list.children.map((option) => option.textContent), [MESSAGES.moveRoot[0], 'Vide']);
+  assert.deepEqual(list.children.map((option) => option.textContent), [MESSAGES.moveRootPath[0], 'Vide']);
   emitKey(input, 'ArrowUp');
   assert.equal(input.attrs.get('aria-activedescendant'), list.children[1].id);
   assert.equal(list.children[1].attrs.get('aria-selected'), 'true');
@@ -127,6 +147,119 @@ test('modal keyboard navigation, cancellation while loading, and focus restorati
   assert.equal(unlocked, 2);
   assert.equal(doc.activeElement, trigger);
   assert.equal(input.attrs.get('aria-expanded'), 'false');
+});
+
+test('copy defaults to the source folder including root; cancel never commits and a click only selects', async () => {
+  const copies = [];
+  const { picker, dialog, input, list, title, submitButton, cancel, type, click, status } = pickerFixture({
+    onCopy: (context, folder) => {
+      copies.push([context.path, folder]);
+      return { copiedPath: 'Notes/Été/A 1.md' };
+    },
+    openCopy: (_, path) => {
+      assert.equal(dialog.open, false);
+      copies.push(path);
+    },
+  });
+  await picker.open('A.md');
+  assert.equal(list.children[0].textContent, MESSAGES.moveRootPath[0]);
+  assert.equal(list.children[0].attrs.get('aria-selected'), 'true');
+  cancel();
+  assert.deepEqual(copies, []);
+  await picker.open('Notes/A.md');
+  assert.equal(title.textContent, MESSAGES.copyFile[0]);
+  assert.equal(list.children.find((option) => option.textContent === 'Notes').attrs.get('aria-selected'), 'true');
+  type('aucun dossier');
+  assert.equal(status.textContent, MESSAGES.copyFolderEmpty[0]);
+  assert.equal(submitButton.disabled, true);
+  type('NOTES\\ETE');
+  assert.deepEqual(list.children.map((option) => option.textContent), ['Notes/Été']);
+  type('notes');
+  click(list.children[1]);
+  assert.equal(input.attrs.get('aria-activedescendant'), list.children[1].id);
+  assert.deepEqual(copies, []);
+  click(submitButton);
+  await new Promise(setImmediate);
+  assert.deepEqual(copies, [['Notes/A.md', 'Notes/Été'], 'Notes/Été/A 1.md']);
+});
+
+test('plans only missing segments and rejects invalid paths before any request', () => {
+  const folders = ['', 'Notes', 'Notes/Été'];
+  assert.deepEqual(planFolderCreation(folders, 'Notes/Été/Projet/Lot'), { parent: 'Notes/Été', names: ['Projet', 'Lot'] });
+  assert.deepEqual(planFolderCreation(folders, 'Vide'), { parent: '', names: ['Vide'] });
+  for (const bad of ['', '/', 'Notes', '/Absolu', 'X//Y', 'X/..', 'X/Y/', 'X/ début', 'X/fin ', 'X/CON.txt',
+    'X/Y?.md', 'X/z.tmp.md', 'X/node_modules', 'X/\u0081', `X/${'é'.repeat(128)}`]) {
+    assert.equal(planFolderCreation(folders, bad), null, bad);
+  }
+});
+
+test('Shift+Enter creates missing segments with expectedRoot, locks concurrent actions and requires confirmation', async () => {
+  const first = Promise.withResolvers();
+  const requests = [];
+  const added = [];
+  const moves = [];
+  const { picker, dialog, input, list, status, createButton, submitButton, emitKey, cancel, type, click } = pickerFixture({
+    createFolder: (...args) => {
+      requests.push(args);
+      return requests.length === 1 ? first.promise : `${args[0]}/${args[1]}`;
+    },
+    onFolderCreated: (path) => added.push(path),
+    onMove: (_, path) => { moves.push(path); return { notice: 'moveDone' }; },
+  });
+  await picker.open();
+  type('Notes/Été/Projet/Lot');
+  assert.equal(createButton.disabled, false);
+  emitKey(input, 'Enter', { shiftKey: true });
+  assert.equal(status.textContent, MESSAGES.moveCreatingFolder[0]);
+  assert.equal(createButton.disabled, true);
+  assert.equal(submitButton.disabled, true);
+  click(createButton);
+  click(submitButton);
+  emitKey(input, 'Enter', { shiftKey: true });
+  cancel();
+  await picker.open('Other.md');
+  assert.equal(dialog.open, true);
+  assert.deepEqual(requests, [['Notes/Été', 'Projet', 'test-root']]);
+  first.resolve('Notes/Été/Projet');
+  await new Promise(setImmediate);
+  assert.deepEqual(requests[1], ['Notes/Été/Projet', 'Lot', 'test-root']);
+  assert.deepEqual(added, ['Notes/Été/Projet', 'Notes/Été/Projet/Lot']);
+  assert.equal(status.textContent, MESSAGES.moveFolderCreated[0]);
+  assert.equal(list.children[0].textContent, 'Notes/Été/Projet/Lot');
+  assert.equal(list.children[0].attrs.get('aria-selected'), 'true');
+  assert.deepEqual(moves, []);
+  emitKey(input, 'Enter');
+  await new Promise(setImmediate);
+  assert.deepEqual(moves, ['Notes/Été/Projet/Lot']);
+});
+
+test('folder creation errors stay in the dialog without a copy; stale vault replies stop the chain', async () => {
+  for (const stale of [false, true]) {
+    const first = Promise.withResolvers();
+    const calls = [];
+    const added = [];
+    let current = true;
+    const { picker, dialog, status, createButton, submitButton, click, type } = pickerFixture({
+      createFolder: (...args) => {
+        calls.push(args);
+        if (calls.length === 1) return first.promise;
+        throw Object.assign(new Error('occupied'), { code: 'folder_exists' });
+      },
+      onFolderCreated: (path) => added.push(path),
+      isCurrent: () => current,
+    });
+    await picker.open('A.md');
+    type('Top/Sub');
+    click(createButton);
+    current = !stale;
+    first.resolve('Top');
+    await new Promise(setImmediate);
+    assert.equal(dialog.open, true);
+    assert.equal(submitButton.disabled, true);
+    assert.equal(status.textContent, MESSAGES[stale ? 'moveConflict' : 'newFolderExists'][0]);
+    assert.equal(calls.length, stale ? 1 : 2);
+    assert.deepEqual(added, stale ? [] : ['Top']);
+  }
 });
 
 test('rename input keeps .md implicit and rejects names the core would refuse', async () => {

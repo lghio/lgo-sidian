@@ -56,6 +56,14 @@ test('search panel messages exist in French and English', () => {
   }
 });
 
+test('OCR settings help agrees with the optional ONNX status', () => {
+  const [fr, en] = MESSAGES.ocrSettingsHint;
+  assert.match(fr, /ONNX est utilisé si un bundle vérifié est configuré/);
+  assert.match(en, /ONNX engine is used when a verified bundle is configured/);
+  assert.doesNotMatch(fr, /ONNX.*pas encore activé/i);
+  assert.doesNotMatch(en, /ONNX.*not enabled yet/i);
+});
+
 test('watch refreshes only the active nonempty search and a superseded result cannot replace it', async (t) => {
   const element = (extra = {}) => ({
     addEventListener() {}, replaceChildren() {}, querySelectorAll: () => [],
@@ -102,4 +110,68 @@ test('watch refreshes only the active nonempty search and a superseded result ca
   requests[0].reject(new Error('stale request'));
   await old;
   assert.equal(status.textContent, 'Aucun résultat');
+});
+
+test('search results expose type, OCR and page badges with FR/EN messages', async () => {
+  const { resultBadges } = await import('../src/js/search.js');
+  assert.deepEqual(resultBadges({ kind: 'markdown' }), []);
+  assert.deepEqual(resultBadges({ kind: 'pdf', page: 2, ocr: false }).map((badge) => badge.kind), ['pdf', 'page']);
+  assert.equal(resultBadges({ kind: 'pdf', page: 2 })[1].text.endsWith(' 2'), true);
+  assert.deepEqual(resultBadges({ kind: 'pdf', page: 3, ocr: true }).map((badge) => badge.kind), ['pdf', 'ocr', 'page']);
+  assert.deepEqual(resultBadges({ kind: 'image', ocr: true }).map((badge) => badge.kind), ['image', 'ocr']);
+  assert.deepEqual(resultBadges({ kind: 'image', page: 4 }).map((badge) => badge.kind), ['image']);
+  for (const key of [
+    'searchBadgePdf', 'searchBadgeImage', 'searchBadgeOcr', 'searchBadgePage',
+    'ocrSettingsTitle', 'ocrSettingsHint', 'ocrMaxFileSummary',
+    'ocrStatusLoading', 'ocrStatusUnavailable',
+    'ocrEngineOnnx', 'ocrEngineWindows', 'ocrEngineNone', 'ocrReasonUnsupportedPlatform',
+    'ocrReasonEngineUnavailable', 'ocrReasonModelsMissing', 'ocrReasonModelsInvalid', 'ocrReasonRuntimeMissing',
+  ]) {
+    assert.equal(MESSAGES[key]?.length, 2, key);
+    assert.ok(MESSAGES[key][0] && MESSAGES[key][1], key);
+  }
+});
+
+test('OCR status is described as read-only plain text', async () => {
+  const { describeOcrStatus, initOcrSettings } = await import('../src/js/ocrSettings.js');
+  const t = (key) => `<${key}>`;
+  assert.equal(describeOcrStatus(undefined, t), '<ocrStatusUnavailable>');
+  assert.equal(
+    describeOcrStatus({ engine: 'windows', languages: ['fr-FR'], maxFileMb: 25 }, t),
+    '<ocrEngineWindows> (fr-FR) · <ocrMaxFileSummary> 25',
+  );
+  assert.equal(
+    describeOcrStatus({ engine: 'none', languages: [], maxFileMb: 10, reason: 'ocr_unsupported_platform' }, t),
+    '<ocrEngineNone> · <ocrReasonUnsupportedPlatform> · <ocrMaxFileSummary> 10',
+  );
+  assert.equal(
+    describeOcrStatus({ engine: 'none', languages: [], maxFileMb: 10, reason: 'ocr_engine_unavailable' }, t),
+    '<ocrEngineNone> · <ocrReasonEngineUnavailable> · <ocrMaxFileSummary> 10',
+  );
+  assert.equal(
+    describeOcrStatus({ engine: 'none', languages: [], maxFileMb: 10, reason: 'ocr_models_missing' }, t),
+    '<ocrEngineNone> · <ocrReasonModelsMissing> · <ocrMaxFileSummary> 10',
+  );
+  assert.equal(
+    describeOcrStatus({ engine: 'onnx', languages: ['fr'], maxFileMb: 10 }, t),
+    '<ocrEngineOnnx> (fr) · <ocrMaxFileSummary> 10',
+  );
+  assert.equal(
+    describeOcrStatus({ engine: '<img src=x>', languages: ['x'], maxFileMb: 1 }, t),
+    '<ocrEngineNone> · <ocrMaxFileSummary> 1',
+    'unknown engines are treated as none',
+  );
+
+  const engine = { textContent: '' };
+  const documentRef = { getElementById: (id) => (id === 'ocrSettingsEngine' ? engine : null) };
+  const panel = initOcrSettings({
+    getOcrStatus: async () => ({ engine: 'none', languages: [], maxFileMb: 25, reason: 'ocr_unsupported_platform' }),
+    t,
+    documentRef,
+  });
+  await panel.refresh();
+  assert.equal(engine.textContent, '<ocrEngineNone> · <ocrReasonUnsupportedPlatform> · <ocrMaxFileSummary> 25');
+  const failing = initOcrSettings({ getOcrStatus: async () => { throw new Error('offline'); }, t, documentRef });
+  await failing.refresh();
+  assert.equal(engine.textContent, '<ocrStatusUnavailable>');
 });

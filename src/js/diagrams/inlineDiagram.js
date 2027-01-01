@@ -3,12 +3,13 @@ import { readDiagram, saveDiagram } from '../transport.js';
 import { downloadDiagramBlob, errorKey } from './dialog.js';
 import { loadDiagramEngine } from './engines.js';
 import { diagramFormat, MAX_DIAGRAM_BYTES, utf8Length } from './paths.js';
+import { askUnsavedChanges, guardedClose } from './closeGuard.js';
 
 export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLocked, canEdit = () => true, onSaved, notify }) {
   // Keep the existing draw.io automation hooks on the shared panel.
   const $ = (name) => panel.querySelector(`[data-drawio-${name}]`);
   const host = $('host'), status = $('status'), title = $('title');
-  const save = $('save'), close = $('close'), discard = $('discard'), reveal = $('reveal'), copy = $('copy');
+  const save = $('save'), close = $('close'), reveal = $('reveal'), copy = $('copy');
   const fullscreen = $('fullscreen');
   let session, raf;
   const isCurrent = (s) => Boolean(s && s === session && s.root === getRoot());
@@ -23,7 +24,6 @@ export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLock
     if (!s) return;
     save.disabled = copy.disabled = s.busy || !s.editor;
     close.disabled = s.busy && Boolean(s.editor);
-    discard.hidden = !s.confirm;
     host.inert = s.busy || !s.editor;
     panel.setAttribute('aria-busy', String(s.busy));
   }
@@ -75,21 +75,16 @@ export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLock
     const s = session;
     if (!isCurrent(s) || s.busy || !s.editor) return;
     s.busy = true;
-    s.confirm = false;
     setStatus(s, null);
     controls();
     try { await action(s); }
     catch (error) {
-      if (isCurrent(s)) {
-        setStatus(s, errorKey(error, operation));
-        if (operation === 'close') s.confirm = true;
-      }
+      if (isCurrent(s)) setStatus(s, errorKey(error, operation));
     } finally {
       if (isCurrent(s)) {
         s.busy = false;
         controls();
-        if (s.confirm) discard.focus();
-        else if (restoreFocus && !panel.classList.contains('drawio-docked')) s.editor.focus?.();
+        if (restoreFocus && !panel.classList.contains('drawio-docked')) s.editor.focus?.();
       }
     }
   }
@@ -135,7 +130,6 @@ export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLock
         onChange() {
           if (!isCurrent(s)) return;
           s.change += 1;
-          s.confirm = false;
           if (!s.busy) setStatus(s, 'drawioUnsaved');
           controls();
         },
@@ -159,24 +153,36 @@ export function initInlineDiagram({ pane, panel, cmHost, editor, getRoot, isLock
   }
 
   save.addEventListener('click', () => void run('save', saveNow));
-  close.addEventListener('click', () => {
+  close.addEventListener('click', () => void closeInline());
+
+  // Save / Don't save / Cancel popup when the canvas differs from the file.
+  async function closeInline() {
     const s = session;
     if (!s?.editor) { end(s); return; }
-    void run('close', async (current) => {
-      if (await current.editor.serialize() === current.diagram.content) end(current);
-      else if (isCurrent(current)) {
-        current.confirm = true;
-        setStatus(current, 'diagramConfirmClose');
-      }
+    await guardedClose({
+      isBusy: () => s.busy || s.closing,
+      isDirty: async () => await s.editor.serialize() !== s.diagram.content,
+      ask: async () => {
+        s.closing = true;
+        try { return await askUnsavedChanges(document.getElementById('unsavedDialog'), { name: s.path }); }
+        finally { s.closing = false; }
+      },
+      save: async () => {
+        let saved = false;
+        await run('save', async (current) => { await saveNow(current); saved = true; });
+        return saved;
+      },
+      close: () => end(s),
+      isCurrent: () => isCurrent(s),
     });
-  });
+    if (isCurrent(s)) close.focus({ preventScroll: true });
+  }
   copy.addEventListener('click', () => void run('export', async (s) => {
     const content = await s.editor.serialize();
     if (isCurrent(s)) downloadDiagramBlob(panel,
       new Blob([content], { type: s.format === 'drawio' ? 'application/xml' : 'application/json' }),
       s.path.split('/').at(-1));
   }));
-  discard.addEventListener('click', () => end(session));
   reveal.addEventListener('click', () => editor.revealInlineDiagram());
   fullscreen.addEventListener('click', () => setFullscreen(!panel.classList.contains('diagram-fullscreen')));
   panel.addEventListener('keydown', (event) => {

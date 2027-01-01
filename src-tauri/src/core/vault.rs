@@ -368,6 +368,23 @@ pub(crate) fn list_searchable_files(root: &Path) -> Result<Vec<NoteMeta>, String
     })
 }
 
+/// Native diagram file names (`.excalidraw`, `.drawio`), any case. The stricter
+/// diagram path rules are applied by `diagrams` before reading or writing.
+pub(crate) fn is_native_diagram_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".excalidraw") || lower.ends_with(".drawio")
+}
+
+/// Notes, attachments and native diagrams in one walk: every file a link can
+/// point to. Also the watcher snapshot (native diagrams are never indexed).
+pub(crate) fn list_linkable_files(root: &Path) -> Result<Vec<NoteMeta>, String> {
+    list_public_files(root, |name| {
+        is_public_note_name(name)
+            || super::attachments::attachment_mime(name).is_some()
+            || is_native_diagram_name(name)
+    })
+}
+
 fn list_public_files(root: &Path, include: impl Fn(&str) -> bool) -> Result<Vec<NoteMeta>, String> {
     let mut files = Vec::new();
     for entry in public_entries(root)? {

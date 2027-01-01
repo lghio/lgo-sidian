@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        LGO_SIDIAN_OCR_ONNX: ${LGO_SIDIAN_OCR_ONNX:-false}
     container_name: lgo-sidian-app
     env_file:
       - path: .env
@@ -14,6 +16,9 @@ services:
       LGO_SIDIAN_TOKENS: ${LGO_SIDIAN_TOKENS:-}
       LGO_SIDIAN_CONFIG_DIR: /app/config
       LGO_SIDIAN_INDEX_DIR: /app/index
+      # Enable explicitly only with an OCR-enabled image and a verified local bundle.
+      LGO_SIDIAN_OCR_MODELS_DIR: ${LGO_SIDIAN_OCR_MODELS_DIR:-}
+      ORT_DYLIB_PATH: ${ORT_DYLIB_PATH:-}
       # Docker Desktop ne relaie pas les événements inotify des dossiers Windows montés.
       LGO_SIDIAN_WATCH_POLL_SECONDS: ${LGO_SIDIAN_WATCH_POLL_SECONDS:-10}
     expose:
@@ -22,6 +27,8 @@ services:
       - ${LGO_SIDIAN_HOST_VAULT:-./vault}:/app/vault
       - lgo-sidian-config:/app/config
       - lgo-sidian-index:/app/index
+      - ${LGO_SIDIAN_OCR_MODELS_HOST:-./ocr-models}:/app/ocr-models:ro
+      - ${LGO_SIDIAN_ORT_RUNTIME_HOST:-./ort-runtime}:/app/ort-runtime:ro
     restart: unless-stopped
 
   frontend:

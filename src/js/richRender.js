@@ -113,6 +113,21 @@ function renderMermaidSvg(source, theme) {
   return run;
 }
 
+/**
+ * Vignette de la vue « Diagrammes » : même file séquentielle (un rendu à la fois),
+ * même cache et même thème que la Lecture. Renvoie le SVG assaini ou null.
+ */
+export async function renderMermaidThumbnail(source) {
+  const theme = mermaidTheme(isDarkTheme());
+  const key = `${theme}\u0000${source}`;
+  let result = mermaidCache.get(key);
+  if (!result) {
+    result = await renderMermaidSvg(source, theme);
+    mermaidCache.set(key, result);
+  }
+  return result.svg ?? null;
+}
+
 async function renderMermaid(el, job) {
   const theme = mermaidTheme(isDarkTheme());
   const key = `${theme}\u0000${job.source}`;

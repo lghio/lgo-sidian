@@ -143,6 +143,11 @@ def drive(origin, page):
             data = []
         elif path in ("/api/vault/folders", "/api/attachments"):
             data = []
+        elif path == "/api/file-styles":
+            data = {}
+        elif path == "/api/ocr/status":
+            data = {"engine": "none", "languages": [], "maxFileMb": 25,
+                    "reason": "ocr_unsupported_platform"}
         elif path == "/api/render":
             data = {"html": "".join(
                 f'<figure class="diagram-embed"><a href="vault-diagram:{name}">{name}</a></figure>'
@@ -248,9 +253,9 @@ def drive(origin, page):
         panel.locator("[data-drawio-copy]").click()
     assert "Unsaved draft" in downloaded.value.path().read_text(encoding="utf-8")
     panel.locator("[data-drawio-close]").click()
-    expect(panel.locator("[data-drawio-discard]")).to_be_visible()
+    expect(page.locator("#unsavedDialog")).to_be_visible()
     expect(iframe.get_by_text("Unsaved draft", exact=True)).to_be_visible()
-    panel.locator("[data-drawio-discard]").click()
+    page.locator('#unsavedDialog [data-unsaved="discard"]').click()
     expect(panel).to_be_hidden()
     expect(page.locator(".cm-content")).to_be_focused()
 
@@ -266,9 +271,8 @@ def drive(origin, page):
     expect(page.locator("#diagramExportNative")).to_be_enabled()
     page.locator("#diagramClose").click()
     expect(page.locator("#diagramDialog")).not_to_be_visible()
-    page.locator("#diagramsBtn").click()
-    page.locator("#diagramList").select_option("raw.drawio")
-    page.locator("#diagramOpenForm button").click()
+    page.locator("#viewDiagramsBtn").click()
+    page.locator('.diagram-item[data-path="raw.drawio"]').click()
     expect(page.locator("#diagramSave")).to_be_enabled(timeout=25000)
     iframe = page.frame(url=lambda u: FRAME_PATH in u)
     iframe.get_by_text("Raw shape", exact=True).dblclick()
@@ -280,9 +284,7 @@ def drive(origin, page):
     assert "Raw shape edited" in diagrams["raw.drawio"]["content"]
     page.locator("#diagramClose").click()
     expect(page.locator("#diagramDialog")).not_to_be_visible()
-    page.locator("#diagramsBtn").click()
-    page.locator("#diagramList").select_option("legacy.excalidraw")
-    page.locator("#diagramOpenForm button").click()
+    page.locator('.diagram-item[data-path="legacy.excalidraw"]').click()
     expect(page.locator("#diagramHost .excalidraw-host")).to_be_visible(timeout=15000)
     assert not errors, errors
     assert not traffic, traffic

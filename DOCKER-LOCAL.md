@@ -8,13 +8,13 @@ Exécuter **le même cœur Rust et le même frontend** que l'application desktop
 
 | Fichier | Rôle |
 |---|---|
-| `Dockerfile` | Image Rust multi-stage : `cargo build --release --no-default-features --features server --bin lgo-sidian-server` → `debian:bookworm-slim`, écoute sur `[IP_ADDRESS]:8000` |
+| `Dockerfile` | Image Rust multi-stage : `cargo build --release --no-default-features --features server[,ocr-onnx] --bin lgo-sidian-server` (`ocr-onnx` seulement si `LGO_SIDIAN_OCR_ONNX=true`) → `debian:bookworm-slim`, écoute sur `[IP_ADDRESS]:8000` |
 | `frontend/Dockerfile` | Multi-stage Node 22 (`npm ci && npm run build`) → `nginx:1.29-alpine` |
 | `frontend/nginx.conf` | SPA + proxy `/api/` vers `app:8000` |
-| `docker-compose.yml` | Build local, services `app` + `frontend`, port `${LGO_SIDIAN_PORT:-3038}:80`, volumes vault et `lgo-sidian-config:/app/config` |
+| `docker-compose.yml` | Build local, services `app` + `frontend`, port `${LGO_SIDIAN_PORT:-3038}:80`, vault, configuration/index et montage OCR local facultatif en lecture seule |
 | `docker-compose.nas.yml` | Images `ghcr.io` publiées, sans rebuild ; configurer `LGO_SIDIAN_VAULT_DIR` et au moins un token |
 | `.env.example` | Modèle de configuration locale (copier vers `.env`) |
-| `rebuild_local_docker.ps1` | Rebuild + démarrage + contrôle de santé (`/`, `/api/health`) |
+| `rebuild_local_docker.ps1` | Rebuild + démarrage + contrôle de santé (`/`, `/api/health`) et, si ONNX est demandé hors `-FrontendOnly`, validation de `/api/ocr/status` |
 
 ## Démarrage
 
@@ -55,6 +55,65 @@ Pour vérifier quel vault est monté : `docker exec lgo-sidian-app ls -la /app/v
 | `LGO_SIDIAN_CONFIG_DIR` | `/app/config` | Répertoire des préférences hors vault, monté via le volume nommé `lgo-sidian-config` |
 | `LGO_SIDIAN_INDEX_DIR` | `/app/index` | Index FTS5 dérivé hors vault et hors préférences, monté via le volume dédié `lgo-sidian-index` |
 | `LGO_SIDIAN_WATCH_POLL_SECONDS` | vide (`10` dans `docker-compose.yml`) | Rescan périodique du vault, entier de 1 à 60. Sous Docker Desktop Windows, les modifications faites côté Windows n'émettent aucun événement inotify : sans cette valeur, l'arborescence, les liens entrants et la note ouverte ne suivent qu'après le contrôle de 15 s. Le parcours se fait hors du verrou d'index, mais il sollicite le disque à chaque passage (~5 s pour 8 000 fichiers sur un montage Windows) : éviter une valeur trop basse sur un gros vault. Valeur invalide : arrêt au démarrage |
+| `LGO_SIDIAN_OCR_MAX_FILE_MB` | `25` | Taille maximale (1–64 Mo) d'un fichier soumis à l'OCR. |
+| `LGO_SIDIAN_OCR_ONNX` | `false` | Build local explicite avec `ocr-onnx`; défaut sans runtime/modèles ni inférence. Les modèles ne sont jamais inclus à l'image. |
+| `LGO_SIDIAN_OCR_MODELS_DIR` | vide | Répertoire conteneur des trois fichiers locaux vérifiés. Le volume `${LGO_SIDIAN_OCR_MODELS_HOST:-./ocr-models}` est en lecture seule ; variable vide = OCR ONNX non configuré. |
+| `ORT_DYLIB_PATH` | vide | Chemin conteneur explicite vers ONNX Runtime 1.22 (`/app/ort-runtime/libonnxruntime.so` Linux). Le volume `${LGO_SIDIAN_ORT_RUNTIME_HOST:-./ort-runtime}` est en lecture seule ; l’image ne fournit pas la bibliothèque. |
+
+### Activation OCR ONNX locale (opt-in)
+
+L’activation est interdite sur le montage personnel habituel : utiliser uniquement une **fixture temporaire isolée**, avec ses propres répertoires vault/config/index. Le build par défaut reste sans OCR. Les modèles et le runtime sont lus sur l’hôte puis montés **en lecture seule** ; ils ne sont ni copiés dans l’image ni téléchargés au démarrage.
+
+1. Créer une racine de fixture jetable sous le répertoire temporaire système, avec un vault déjà existant, puis installer les trois fichiers dans un dossier hôte hors dépôt et hors vault. Le script exige des chemins absolus, vérifie leurs SHA-256 épinglés et refuse une cible dans le dépôt ou le vault passé en garde-fou :
+
+   ```powershell
+   $fixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('lgo-ocr-' + [Guid]::NewGuid().ToString('N'))
+   $fixtureVault = Join-Path $fixtureRoot 'vault'
+   $fixtureModels = Join-Path $fixtureRoot 'models'
+   $fixtureRuntime = Join-Path $fixtureRoot 'ort-runtime'
+   $fixtureCompose = Join-Path $fixtureRoot 'compose-fixture.yml'
+   New-Item -ItemType Directory -Path $fixtureVault -Force | Out-Null
+   node scripts/download-ocr-models.mjs --target $fixtureModels --vault $fixtureVault
+   ```
+
+   Le dossier doit contenir les trois fichiers requis `det.onnx`, `rec.onnx` et `rec-inference.yml`. Les sources et empreintes sont détaillées dans [PLAN/ocr.md](./PLAN/ocr.md#bundle-sources-et-licence).
+
+2. Installer le **runtime Microsoft ONNX Runtime Linux x64 officiel 1.22.0**, pas une version Windows. Télécharger l’archive `onnxruntime-linux-x64-1.22.0.tgz` depuis la release Microsoft officielle : `https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-linux-x64-1.22.0.tgz`. Extraire au minimum `lib/libonnxruntime.so.1.22.0` et `lib/libonnxruntime_providers_shared.so` dans `$fixtureRuntime`. Renommer le premier fichier en `libonnxruntime.so` ; conserver aussi `LICENSE` et `ThirdPartyNotices.txt`. Vérifiez qu’il s’agit bien d’un binaire ELF Linux x64 et de la version 1.22.0.
+
+3. Dans le terminal PowerShell **jetable de la fixture isolée**, transmettre les variables **dans l’environnement de processus**, sans créer ni modifier `.env`. Compose interpôle déjà ces valeurs pour le build et les montages ; les variables déclarées dans `environment` sont transmises au conteneur :
+
+   ```powershell
+   $env:LGO_SIDIAN_OCR_ONNX = 'true'
+   $env:LGO_SIDIAN_OCR_MODELS_HOST = $fixtureModels
+   $env:LGO_SIDIAN_OCR_MODELS_DIR = '/app/ocr-models'
+   $env:LGO_SIDIAN_ORT_RUNTIME_HOST = $fixtureRuntime
+   $env:ORT_DYLIB_PATH = '/app/ort-runtime/libonnxruntime.so'
+   # LGO_SIDIAN_OCR_MAX_FILE_MB reste à 25 par défaut (plage acceptée : 1 à 64).
+   # Utiliser le fichier Compose de la fixture, avec projet/conteneurs/port/vault/config/index distincts :
+   $fixtureProject = 'lgo-ocr-' + [Guid]::NewGuid().ToString('N')
+   docker compose --project-name $fixtureProject -f $fixtureCompose build --no-cache
+   ```
+
+   **Ne pas exécuter ce build ONNX avec le `docker-compose.yml` du montage personnel.** Le script `.\rebuild_local_docker.ps1` du dépôt utilise justement ce Compose courant : ne pas lui passer `LGO_SIDIAN_OCR_ONNX=true` dans cet environnement. Dans une installation jetable entièrement dédiée, son absence de `-UseCache` produit le rebuild sans cache ; après le healthcheck, il exige `GET /api/ocr/status` sur le **même port** avec `engine: "onnx"`, aucune propriété `reason` et, si `languages` est fourni, `en` et `fr`. Avec ONNX `false` ou vide, aucun moteur n’est exigé. `-FrontendOnly` ne valide jamais l’OCR. Une erreur HTTP ou un contrat inattendu arrête le script avec un message générique, sans secret ni chemin local.
+
+   Correspondance des montages : `${LGO_SIDIAN_OCR_MODELS_HOST}:/app/ocr-models:ro` et `${LGO_SIDIAN_ORT_RUNTIME_HOST}:/app/ort-runtime:ro`. Pour `/api/ocr/status` uniquement, le script utilise `LGO_SIDIAN_TOKEN` déjà présent dans l’environnement de processus, ou à défaut le premier token de `LGO_SIDIAN_TOKENS`, dans le seul header `Authorization`. Ce contrôle ne lit pas `.env`, n’écrit aucun token dans un fichier et ne l’inclut ni dans les logs ni dans les commandes. Les contrôles `/` et `/api/health` restent sans authentification. Si le statut répond `401` sans token fourni, le script échoue en demandant une variable d’environnement jetable ; avec un token refusé ou toute autre erreur HTTP, il échoue avec un message générique.
+
+4. Contrôler manuellement si nécessaire (ajouter l’authentification de la fixture si elle est activée) :
+
+   ```powershell
+   Invoke-RestMethod -Uri 'http://localhost:3038/api/ocr/status'
+   ```
+
+   Réponse attendue : `{ engine: "onnx", languages: ["en", "fr"], maxFileMb: 25 }`, sans `reason`. Ne jamais lancer `POST /api/reindex` contre le vault personnel ou le Docker actuel. Pour un test d’indexation/recherche, démarrer un **serveur de fixture distinct** avec vault, config et index temporaires, n’y copier que des images synthétiques, puis seulement dans cette fixture appeler `POST /api/reindex` et `POST /api/search`. Le test HTTP réel est en outre opt-in via `LGO_SIDIAN_TEST_OCR_ONNX=1`, avec les variables habituelles `LGO_SIDIAN_TEST_URL`, `LGO_SIDIAN_TEST_TOKEN` et `LGO_SIDIAN_TEST_VAULT` ; le serveur de fixture doit être compilé avec `server,ocr-onnx` et recevoir les modèles/runtime. Il génère son PNG avec **Python + Pillow**, sinon il est ignoré. Sans moteur prêt, il est également ignoré avec une raison explicite. Son assertion `OCR 2027` est un **smoke test opt-in ajouté mais pas encore exécuté/validé sur un moteur réel** : la génération dépend de Python/Pillow et de la police de l’hôte, et la reconnaissance dépend du moteur. Il ne doit donc pas être présenté comme déterministe sur tous les hôtes ni comme une validation de la qualité OCR générale. Le mock Rust teste le pipeline, pas l’inférence.
+
+**Preuves déjà obtenues, distinctes du smoke opt-in :** le 2027-01-01, le build Docker ONNX isolé `server,ocr-onnx` a réussi avec ONNX Runtime Linux x64 1.22.0 ; le statut réel était `onnx` en/fr sans `reason`, une recherche sur un PNG synthétique isolé a retourné `ocr: true`, et l’image source comme sa copie sont restées inchangées (SHA-256). Ces preuves limitées à cette fixture ne constituent pas l’exécution du smoke HTTP opt-in ci-dessus ; la qualité OCR générale et la validation WebView2 restent non validées. Détails dans [PLAN/ocr.md](./PLAN/ocr.md#preuves-du-test-docker-isolé-du-2027-01-01).
+
+**Limites et dépannage :**
+
+- `ocr_models_missing` : les trois fichiers ne sont pas tous visibles dans `/app/ocr-models` ; vérifier les noms, le montage `ro` et `LGO_SIDIAN_OCR_MODELS_DIR`.
+- `ocr_models_invalid` : au moins un SHA-256 ou une signature de graphe ne correspond pas ; réinstaller le bundle épinglé avec le script, sans remplacer silencieusement les modèles.
+- `ocr_runtime_missing` : bibliothèque absente, illisible, mauvaise architecture/plateforme ou dépendances Linux manquantes ; vérifier le runtime officiel Linux x64 1.22.0, `ORT_DYLIB_PATH`, le montage `ro` et les dépendances avec `ldd` **dans la fixture**.
+- Le statut `onnx` prouve le chargement du moteur, pas la qualité de reconnaissance. Les glyphes blocs `TDWI` du test réel ont été reconnus `ll` : ne pas les utiliser comme assertion de texte exact. Formats et limites d’images/PDF restent ceux de [PLAN/ocr.md](./PLAN/ocr.md).
 
 En mode web, le token est saisi dans le champ **Token serveur** de la barre supérieure et conservé dans `localStorage` (`serverToken`). Chaque token est réduit à une empreinte SHA-256 côté serveur : les tokens bruts ne sont ni conservés dans l'état ni utilisés dans les noms de fichiers. Les préférences sont globales à l'identité/runtime, pas au vault. Le cache `localStorage` `sidebarWidth` sert de secours ; une erreur de lecture distante ne déclenche aucun PUT automatique.
 
@@ -92,7 +151,8 @@ En Compose local, sans aucun token et avec `LGO_SIDIAN_REQUIRE_AUTH=false`, les 
 | `GET /api/vault/events?since=N` | `vault://event` | Long-poll authentifiable → `{ cursor, events: [{ kind, path, rootPath }], resync }` |
 | `GET /api/preferences` | `load_preferences_cmd` | `{ sidebarWidth }` pour l'identité authentifiée, défaut si absent/corrompu ; `403 identity_required` sans identité |
 | `PUT /api/preferences` | `save_preferences_cmd` | Validation stricte de `{ sidebarWidth }` (160..480) et écriture atomique `<64hex>.json` |
-| `POST /api/search` | `search_notes_cmd` | `{ query, limit? }` ; recherche lexicale floue bornée, résultats et extraits structurés, authentification Bearer réutilisée |
+| `POST /api/search` | `search_notes_cmd` | `{ query, limit? }` ; recherche lexicale floue bornée, résultats et extraits structurés (`kind`, `page?` pour les PDF, `ocr`), authentification Bearer réutilisée |
+| `GET /api/ocr/status` | `get_ocr_status_cmd` | Statut OCR en lecture seule `{ engine, languages, maxFileMb, reason? }` ; `none` par défaut, `onnx` uniquement après build explicite + modèles/runtime locaux valides |
 | `POST /api/tasks/query` | `query_tasks_cmd` | `{ query }` → résultats Tasks ; la surveillance du vault tient le cache à jour |
 | `POST /api/reindex` | `reindex_vault_cmd` | Reconstruction manuelle de l’index dérivé ; `{ notesIndexed, indexedAt }` |
 | `GET /api/bookmarks` | `list_bookmarks_cmd` | `{ bookmarks: string[] }` ; favoris persistés dans `<vault>/.lgo-sidian/bookmarks.json` |
@@ -112,16 +172,18 @@ Le test de parcours graphique se lance avec `python tests/drawio-browser.py` apr
 
 Ces tests provoquent des créations, modifications et suppressions sur disque. Les lancer avec le binaire **serveur natif**, pas contre le Docker local habituel. `tests/api.test.mjs` vérifie, avant toute mutation, l'origine loopback numérique, l'authentification et l'égalité entre la racine renvoyée par le serveur et le vault temporaire vide. Pour les diagrammes, le test du `413` envoie exactement un octet au-delà de la limite HTTP : si le client transmet encore des données au moment du rejet, le serveur natif peut fermer la connexion avant que le client ne lise la réponse.
 
-Dans un terminal PowerShell jetable, compiler le serveur puis démarrer une fixture neuve sous le répertoire temporaire système :
+Dans un terminal PowerShell jetable, compiler le serveur puis démarrer une fixture neuve sous le répertoire temporaire système. La fixture règle explicitement `LGO_SIDIAN_WATCH_POLL_SECONDS=1` : le budget de 10 s des tests watcher couvre ainsi plusieurs rescans de repli lorsque les notifications natives ne suffisent pas. Sans ce réglage, le contrôle périodique natif de 15 s peut arriver après l'expiration du test. Ce réglage est propre au processus jetable : il ne change ni le défaut du serveur ni le rescan Docker de production de 10 s, et ne valide pas à lui seul la latence des notifications natives sans polling.
 
 ```powershell
 cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features server --bin lgo-sidian-server
 if ($LASTEXITCODE -ne 0) { throw 'Compilation du serveur en échec' }
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ("lgo-sidian-http-" + [Guid]::NewGuid().ToString('N'))
 $env:LGO_SIDIAN_VAULT = Join-Path $fixture 'vault'
+New-Item -ItemType Directory -Path $env:LGO_SIDIAN_VAULT | Out-Null
 $env:LGO_SIDIAN_CONFIG_DIR = Join-Path $fixture 'preferences'
 $env:LGO_SIDIAN_INDEX_DIR = Join-Path $fixture 'index'
-$env:LGO_SIDIAN_BIND = '127.0.0.1:18000' # Choisir un port libre.
+$env:LGO_SIDIAN_WATCH_POLL_SECONDS = '1' # Rescan rapide déterministe pour cette fixture TNR uniquement.
+$env:LGO_SIDIAN_BIND = '127.0.0.1:18000' # Port loopback libre, différent de 3038 et 43141.
 $env:LGO_SIDIAN_REQUIRE_AUTH = '1'
 $env:LGO_SIDIAN_TOKENS = ''
 $env:LGO_SIDIAN_TOKEN = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')

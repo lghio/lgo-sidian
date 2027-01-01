@@ -1,18 +1,22 @@
 // Barre de formatage : icônes Lucide locales, menus déroulants et débordement « … ».
 import {
-  Bold, Brackets, CaseSensitive, Code, Ellipsis, Heading, Highlighter, ImagePlus, IndentDecrease, IndentIncrease,
-  Italic, Link, List, ListOrdered, ListTodo, Minus, Paperclip, PenTool, Plus, Quote, Redo2, RemoveFormatting, Sigma,
-  SpellCheck, SquareCode, Strikethrough, Table, Undo2,
+  ArrowDown, ArrowDownAZ, ArrowDownZA, ArrowLeft, ArrowRight, ArrowUp, Bold, Brackets, CaseSensitive, Code,
+  Columns2PlusRight, Ellipsis, FileSpreadsheet, Grid2x2Plus, Heading, Heading1, Heading2, Heading3, Highlighter,
+  ImagePlus, IndentDecrease, IndentIncrease, Italic, Link, List, ListOrdered, ListTodo, Minus, Paperclip, PenTool,
+  Plus, Quote, Redo2, RemoveFormatting, Rows2PlusBottom, Sigma, SpellCheck, SquareCode, Strikethrough, Table,
+  TableColumnsSplit, TableRowsSplit, TextAlignCenter, TextAlignEnd, TextAlignStart, Undo2, WandSparkles,
 } from 'lucide-static';
 
 const ICONS = {
-  Bold, Brackets, CaseSensitive, Code, Ellipsis, Heading, Highlighter, ImagePlus, IndentDecrease, IndentIncrease,
-  Italic, Link, List, ListOrdered, ListTodo, Minus, Paperclip, PenTool, Plus, Quote, Redo2, RemoveFormatting, Sigma,
-  SpellCheck, SquareCode, Strikethrough, Table, Undo2,
+  ArrowDown, ArrowDownAZ, ArrowDownZA, ArrowLeft, ArrowRight, ArrowUp, Bold, Brackets, CaseSensitive, Code,
+  Columns2PlusRight, Ellipsis, FileSpreadsheet, Grid2x2Plus, Heading, Heading1, Heading2, Heading3, Highlighter,
+  ImagePlus, IndentDecrease, IndentIncrease, Italic, Link, List, ListOrdered, ListTodo, Minus, Paperclip, PenTool,
+  Plus, Quote, Redo2, RemoveFormatting, Rows2PlusBottom, Sigma, SpellCheck, SquareCode, Strikethrough, Table,
+  TableColumnsSplit, TableRowsSplit, TextAlignCenter, TextAlignEnd, TextAlignStart, Undo2, WandSparkles,
 };
 
 /** Static, trusted SVG markup bundled with the app (never user data). */
-function iconMarkup(name) {
+export function iconMarkup(name) {
   const svg = ICONS[name];
   return svg ? svg.trim().replace('<svg', '<svg aria-hidden="true" focusable="false"') : '';
 }
