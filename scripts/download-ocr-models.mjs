@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,28 +30,54 @@ function isWithin(parent, child) {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-async function targetDirectory(argument, vaultArgument) {
-  if (!argument || !path.isAbsolute(argument) || !vaultArgument || !path.isAbsolute(vaultArgument)) {
-    throw new Error('Fournir --target et --vault avec des chemins absolus.');
-  }
+async function realpathWithoutCreating(argument) {
   const target = path.resolve(argument);
-  const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
-  const repo = await realpath(path.resolve(scriptDirectory, '..'));
-  const realVault = await realpath(vaultArgument);
-  if (isWithin(repo, target)) {
-    throw new Error('Le dossier modèles doit se trouver hors du dépôt.');
+  const missing = [];
+  let ancestor = target;
+  for (;;) {
+    try {
+      const realAncestor = await realpath(ancestor);
+      return path.join(realAncestor, ...missing.reverse());
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      try {
+        await lstat(ancestor);
+      } catch (lstatError) {
+        if (lstatError.code !== 'ENOENT' && lstatError.code !== 'ENOTDIR') throw lstatError;
+        const parent = path.dirname(ancestor);
+        if (parent === ancestor) throw new Error('Impossible de canonicaliser le dossier modèles.');
+        missing.push(path.basename(ancestor));
+        ancestor = parent;
+        continue;
+      }
+      // L'ancêtre existe mais ne se résout pas : notamment un lien pendant.
+      throw error;
+    }
   }
-  if (isWithin(realVault, target)) {
-    throw new Error('Le dossier modèles ne peut pas se trouver dans le vault indiqué.');
-  }
-  await mkdir(target, { recursive: true });
-  const realTarget = await realpath(target);
+}
+
+function assertOutsideModelAreas(repo, realVault, realTarget) {
   if (isWithin(repo, realTarget)) {
     throw new Error('Le dossier modèles doit se trouver hors du dépôt.');
   }
   if (isWithin(realVault, realTarget)) {
     throw new Error('Le dossier modèles ne peut pas se trouver dans le vault indiqué.');
   }
+}
+
+async function targetDirectory(argument, vaultArgument) {
+  if (!argument || !path.isAbsolute(argument) || !vaultArgument || !path.isAbsolute(vaultArgument)) {
+    throw new Error('Fournir --target et --vault avec des chemins absolus.');
+  }
+  const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
+  const repo = await realpath(path.resolve(scriptDirectory, '..'));
+  const realVault = await realpath(vaultArgument);
+  const target = path.resolve(argument);
+  const canonicalTarget = await realpathWithoutCreating(target);
+  assertOutsideModelAreas(repo, realVault, canonicalTarget);
+  await mkdir(target, { recursive: true });
+  const realTarget = await realpath(target);
+  assertOutsideModelAreas(repo, realVault, realTarget);
   return realTarget;
 }
 

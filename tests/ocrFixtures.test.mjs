@@ -1,11 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { scannedPdf, tdwiGray, tdwiPng, textPdf, writeOcrFixtures } from '../scripts/ocr-fixtures.mjs';
+
+const acquisitionScript = resolve('scripts/download-ocr-models.mjs');
+
+function runAcquisition(target, vault, script = acquisitionScript) {
+  return spawnSync(process.execPath, [script, '--target', target, '--vault', vault], { encoding: 'utf8' });
+}
+
+async function assertMissing(path) {
+  await assert.rejects(stat(path), { code: 'ENOENT' });
+}
+
+function windowsPathAlias(path, extended) {
+  if (extended) {
+    if (path.startsWith('\\\\?\\')) return path;
+    if (path.startsWith('\\\\')) return `\\\\?\\UNC\\${path.slice(2)}`;
+    return `\\\\?\\${path}`;
+  }
+  const result = spawnSync('cmd.exe', [
+    '/d', '/s', '/c', `for %I in (${JSON.stringify(path)}) do @echo %~sI`,
+  ], { encoding: 'utf8', windowsVerbatimArguments: true });
+  assert.equal(result.status, 0, result.stderr);
+  const alias = result.stdout.trim();
+  return alias && alias !== path ? alias : null;
+}
 
 test('generated OCR fixtures are valid PNG/PDF files written only to the given temp directory', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'lgo-sidian-ocr-fixtures-'));
@@ -40,17 +64,84 @@ test('generated OCR fixtures are valid PNG/PDF files written only to the given t
 test('OCR model acquisition requires the vault root and refuses model output inside it', async (t) => {
   const vault = await mkdtemp(join(tmpdir(), 'lgo-sidian-ocr-vault-'));
   t.after(() => rm(vault, { recursive: true, force: true }));
-  const script = resolve('scripts/download-ocr-models.mjs');
   const target = join(vault, 'models');
 
-  const missingVault = spawnSync(process.execPath, [script, '--target', target], { encoding: 'utf8' });
+  const missingVault = spawnSync(process.execPath, [acquisitionScript, '--target', target], { encoding: 'utf8' });
   assert.equal(missingVault.status, 2);
   assert.match(missingVault.stderr, /--vault/);
 
-  const insideVault = spawnSync(process.execPath, [
-    script, '--target', target, '--vault', vault,
-  ], { encoding: 'utf8' });
+  const insideVault = runAcquisition(target, vault);
   assert.equal(insideVault.status, 1);
   assert.match(insideVault.stderr, /vault indiqué/);
-  await assert.rejects(stat(target), { code: 'ENOENT' });
+  await assertMissing(target);
+});
+
+test('OCR model acquisition compares Windows path aliases before creating the target', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  for (const extended of [false, true]) {
+    const vault = await mkdtemp(join(tmpdir(), 'lgo-sidian-ocr-windows-path-alias-'));
+    t.after(() => rm(vault, { recursive: true, force: true }));
+    const aliasedVault = windowsPathAlias(vault, extended);
+    if (!aliasedVault) {
+      t.diagnostic('8.3 aliases are disabled; the extended-path case remains enabled');
+      continue;
+    }
+    const target = join(aliasedVault, 'models');
+
+    const result = runAcquisition(target, aliasedVault);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /vault indiqué/);
+    await assertMissing(target);
+  }
+});
+
+test('OCR model acquisition refuses output inside its repository without creating it', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lgo-sidian-ocr-repository-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repository = join(root, 'repository');
+  const vault = join(root, 'vault');
+  const script = join(repository, 'scripts', 'download-ocr-models.mjs');
+  await mkdir(join(repository, 'scripts'), { recursive: true });
+  await mkdir(vault);
+  await copyFile(acquisitionScript, script);
+  const target = join(repository, 'nested', 'models');
+
+  const result = runAcquisition(target, vault, script);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /hors du dépôt/);
+  await assertMissing(target);
+  await assertMissing(join(repository, 'nested'));
+});
+
+test('OCR model acquisition resolves links to missing and existing targets before mkdir', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lgo-sidian-ocr-links-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vault = join(root, 'vault');
+  const outside = join(root, 'outside');
+  await mkdir(vault);
+  await mkdir(outside);
+
+  for (const existingTarget of [false, true]) {
+    const name = existingTarget ? 'existing' : 'missing';
+    const link = join(outside, `${name}-vault-link`);
+    const forbiddenTarget = join(vault, name, 'models');
+    const target = join(link, name, 'models');
+    await symlink(vault, link, process.platform === 'win32' ? 'junction' : 'dir');
+    if (existingTarget) {
+      await mkdir(forbiddenTarget, { recursive: true });
+      await writeFile(join(forbiddenTarget, 'sentinel.txt'), 'unchanged');
+    }
+
+    const result = runAcquisition(target, vault);
+    assert.equal(result.status, 1, `${name} target must be refused before acquisition`);
+    assert.match(result.stderr, /vault indiqué/);
+    if (existingTarget) {
+      assert.equal(await readFile(join(forbiddenTarget, 'sentinel.txt'), 'utf8'), 'unchanged');
+      assert.deepEqual(await readdir(forbiddenTarget), ['sentinel.txt']);
+    } else {
+      await assertMissing(forbiddenTarget);
+      await assertMissing(join(vault, name));
+    }
+  }
 });

@@ -13,6 +13,13 @@ export const WHATS_NEW = [
     ],
   },
   {
+    version: '0.9.1',
+    date: '2027-01-01',
+    items: [
+      { fr: 'L’installation des modèles OCR refuse désormais les dossiers non sûrs avant de créer le dossier de destination.', en: 'OCR model installation now refuses unsafe folders before creating the destination folder.' },
+    ],
+  },
+  {
     version: '0.9.0',
     date: '2027-01-01',
     items: [
