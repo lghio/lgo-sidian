@@ -57,6 +57,13 @@ Le même cœur Rust et le même frontend sont exposés de deux façons :
 - **Apparence des fichiers** : clic droit sur un fichier ou un dossier → icône (Lucide ou emoji) et couleur. **Paramètres** ajoute des règles automatiques (nom, chemin, extension), des couleurs de dossier par niveau et l’héritage de la couleur du parent. Les réglages sont partagés entre desktop et web dans `<vault>/.lgo-sidian/file-styles.json`.
 - **Dessins Excalidraw d’Obsidian** : voir [Diagrammes locaux](#diagrammes-locaux).
 
+## V7 — Aide et Indexation
+
+Ouvrez **Aide** ou **Indexation** depuis la barre du haut, près de **Dashboard Navigator**, ou depuis la palette (`Ctrl/Cmd+P`). Chaque page s’ouvre dans un onglet unique à côté des notes, avec les mêmes commandes clavier et le bouton **×** pour le fermer.
+
+- **Aide** : guide hors ligne, même sans coffre, sur la navigation, la recherche, les quatre modes et les raccourcis. Le guide suit la langue de l’interface.
+- **Indexation** : état de l’index de recherche du coffre ouvert. Les compteurs de notes Markdown, PDF et images sont distincts de l’état d’extraction du texte PDF et de l’OCR. Un index indisponible n’est pas présenté comme vide. **Actualiser l’état** relit l’état sans relancer de parcours du coffre ; **Reconstruire l’index** déclenche une reconstruction à la demande.
+
 ## Modules intégrés
 
 Dans **Paramètres → Modules intégrés** (**Settings → Built-in modules**), vous pouvez désactiver les tableaux avancés, les galeries `img-gallery`, les requêtes Obsidian Tasks, l’édition de diagrammes ou **Copier en HTML**. Tous sont activés par défaut. Le réglage s’applique immédiatement et reste local au navigateur ou à l’installation : aucun changement dans les notes ni dans les index du vault. Les galeries et requêtes désactivées restent lisibles comme blocs de code. Désactiver l’édition de diagrammes conserve les fichiers et leurs aperçus ; fermez d’abord tout éditeur de diagramme ouvert.

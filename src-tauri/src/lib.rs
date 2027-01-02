@@ -29,7 +29,7 @@ mod desktop {
     use crate::core::file_styles::{
         file_styles_from_value, load_file_styles, save_file_styles, FileStyles,
     };
-    use crate::core::indexes::VaultIndexes;
+    use crate::core::indexes::{ensure_index_root, VaultIndexes};
     use crate::core::links::{backlinks, Backlink};
     use crate::core::mentions::{
         link_mention, outgoing_links, unlinked_mentions, LinkMentionRequest, OutgoingLink,
@@ -47,7 +47,7 @@ mod desktop {
         Preferences,
     };
     use crate::core::render::{render_markdown, render_note_markdown};
-    use crate::core::search::{ReindexStatus, SearchIndex, SearchResponse};
+    use crate::core::search::{IndexStatus, ReindexStatus, SearchIndex, SearchResponse};
     use crate::core::tags::{
         load_tag_tree, save_tag_tree, tag_tree_from_value, ResolvedTagTree, TagCount,
     };
@@ -740,6 +740,18 @@ mod desktop {
         vault_operation(&state, expected_root, |root, indexes| indexes.reindex(root)).await
     }
 
+    #[tauri::command]
+    async fn get_index_status_cmd(
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<IndexStatus, String> {
+        vault_operation(&state, None, move |root, indexes| {
+            ensure_index_root(root, &expected_root)?;
+            Ok(indexes.index_status())
+        })
+        .await
+    }
+
     /// Read-only OCR status (same payload as `GET /api/ocr/status`).
     #[tauri::command]
     async fn get_ocr_status_cmd() -> Result<OcrStatus, String> {
@@ -856,6 +868,7 @@ mod desktop {
                 search_notes_cmd,
                 query_tasks_cmd,
                 reindex_vault_cmd,
+                get_index_status_cmd,
                 get_ocr_status_cmd,
                 set_menu_state_cmd,
                 quit_app_cmd

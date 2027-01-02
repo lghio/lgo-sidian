@@ -19,6 +19,8 @@
         <div class="toolbar">
           <button id="openVaultBtn" class="btn" type="button" data-i18n="openVault">Ouvrir un dossier</button>
           <button id="dashboardBtn" class="btn" type="button" aria-pressed="false" aria-controls="dashboard-panel" data-i18n="dashboardNavigator" disabled>Dashboard Navigator</button>
+          <button id="helpBtn" class="btn" type="button" aria-pressed="false" aria-controls="help-panel" data-i18n="helpTitle">Aide</button>
+          <button id="indexBtn" class="btn" type="button" aria-pressed="false" aria-controls="index-panel" data-i18n="indexTitle">Indexation</button>
           <button id="searchBtn" class="btn" type="button" data-i18n="search" data-i18n-title="searchShortcut">Rechercher</button>
           <button id="checkUpdatesBtn" class="btn" type="button" data-i18n="checkUpdates" hidden>Rechercher des mises à jour</button>
           <span id="updateStatus" class="update-status" role="status" aria-live="polite" hidden></span>
@@ -122,8 +124,73 @@
             </div>
           </section>
 
-          <div id="fileTabs" class="file-tabs" role="tablist" aria-label="Onglets de fichiers" data-i18n-aria-label="fileTabs" hidden></div>
+          <div id="fileTabs" class="file-tabs" role="tablist" aria-label="Onglets de travail" data-i18n-aria-label="fileTabs" hidden></div>
           <section id="dashboard-panel" role="tabpanel" hidden></section>
+          <section id="help-panel" class="utility-panel" role="tabpanel" aria-labelledby="file-tab-help" hidden>
+            <div class="utility-content">
+              <h2 tabindex="-1" data-utility-title data-i18n="helpTitle">Aide</h2>
+              <p data-i18n="helpIntro"></p>
+              <nav class="utility-actions" data-i18n-aria-label="helpContents">
+                <a href="#helpNavigation" data-i18n="helpNavigation"></a>
+                <a href="#helpSearch" data-i18n="helpSearch"></a>
+                <a href="#helpModes" data-i18n="helpModes"></a>
+                <a href="#helpShortcuts" data-i18n="helpShortcuts"></a>
+              </nav>
+              <h3 id="helpNavigation" tabindex="-1" data-i18n="helpNavigation"></h3>
+              <p data-i18n="helpNavigationText"></p>
+              <p data-i18n="helpTabsText"></p>
+              <h3 id="helpSearch" tabindex="-1" data-i18n="helpSearch"></h3>
+              <p data-i18n="helpSearchText"></p>
+              <h3 id="helpModes" tabindex="-1" data-i18n="helpModes"></h3>
+              <dl class="help-modes">
+                <dt><span data-i18n="modeEdit"></span> <kbd data-help-shortcut="mode-edit"></kbd></dt>
+                <dd data-i18n="helpModeEdit"></dd>
+                <dt><span data-i18n="modeLive"></span> <kbd data-help-shortcut="mode-live"></kbd></dt>
+                <dd data-i18n="helpModeLive"></dd>
+                <dt><span data-i18n="modeSplit"></span> <kbd data-help-shortcut="mode-split"></kbd></dt>
+                <dd data-i18n="helpModeSplit"></dd>
+                <dt><span data-i18n="modeView"></span> <kbd data-help-shortcut="mode-view"></kbd></dt>
+                <dd data-i18n="helpModeView"></dd>
+              </dl>
+              <h3 id="helpShortcuts" tabindex="-1" data-i18n="helpShortcuts"></h3>
+              <ul class="help-shortcuts">
+                <li><kbd data-help-shortcut="switcher"></kbd> <span data-i18n="helpPalette"></span></li>
+                <li><kbd data-help-shortcut="search"></kbd> / <kbd data-help-shortcut="search" data-shortcut-alias="1"></kbd>
+                  <span data-i18n="searchTitle"></span></li>
+                <li><kbd data-help-shortcut="find-in-note"></kbd> <span data-i18n="helpFind"></span></li>
+                <li><kbd data-help-shortcut="save-note"></kbd> <span data-i18n="helpSave"></span></li>
+                <li><kbd data-help-shortcut="next-mode"></kbd> <span data-i18n="switcherNextMode"></span></li>
+              </ul>
+            </div>
+          </section>
+          <section id="index-panel" class="utility-panel" role="tabpanel" aria-labelledby="file-tab-index" hidden>
+            <div class="utility-content">
+              <h2 tabindex="-1" data-utility-title data-i18n="indexTitle">Indexation</h2>
+              <p data-i18n="indexIntro"></p>
+              <div class="utility-actions">
+                <button id="indexRefreshBtn" class="btn" type="button"></button>
+                <button id="indexReindexBtn" class="btn" type="button" data-i18n="reindex">Reconstruire l’index</button>
+              </div>
+              <p id="indexStatus" role="status"></p>
+              <div id="indexCounts" class="index-counts" hidden>
+                <div class="utility-card">
+                  <h3 data-i18n="indexMarkdown"></h3>
+                  <dl data-index-group="markdown"></dl>
+                </div>
+                <div class="utility-card">
+                  <h3>PDF</h3>
+                  <dl data-index-group="pdf"></dl>
+                  <p data-i18n="indexPdfHint"></p>
+                </div>
+                <div class="utility-card">
+                  <h3 data-i18n="indexImages"></h3>
+                  <dl data-index-group="images"></dl>
+                  <p data-i18n="indexImagesHint"></p>
+                </div>
+              </div>
+              <p id="indexOcrStatus" role="status" hidden></p>
+            </div>
+          </section>
           <section id="editorView" class="editor-view" role="tabpanel" hidden>
             <div class="note-bar">
               <div class="note-bar-start">

@@ -1,5 +1,5 @@
 // Source unique des raccourcis globaux affichés dans la palette de commandes.
-// Chaque entrée correspond à un gestionnaire `keydown` réel (main.js, search.js).
+// Chaque entrée correspond à un gestionnaire `keydown` réel.
 // `mod` = Ctrl ou Cmd (les deux sont acceptés, comme les gestionnaires existants).
 // `code` permet aux chiffres de fonctionner sur AZERTY (Ctrl+& → Digit1).
 export const COMMAND_SHORTCUTS = {
@@ -8,6 +8,7 @@ export const COMMAND_SHORTCUTS = {
   'mode-split': [{ mod: true, key: '3', code: 'Digit3' }, { mod: true, shift: true, key: '3', code: 'Digit3', hidden: true }],
   'mode-view': [{ mod: true, key: '4', code: 'Digit4' }, { mod: true, shift: true, key: '4', code: 'Digit4', hidden: true }],
   'next-mode': [{ mod: true, key: 'e' }],
+  switcher: [{ mod: true, key: 'p' }],
   // Le premier raccourci est celui affiché (alias `hidden` jamais affichés) ; Ctrl/Cmd+K reste un alias.
   search: [{ mod: true, shift: true, key: 'f' }, { mod: true, key: 'k' }],
 };

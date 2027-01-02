@@ -2,6 +2,13 @@
 
 Historique technique chronologique des modifications (source : skill `update-context`). Les notes utilisateur bilingues sont conservées séparément dans `src/js/whatsNew.js` (entrée `unreleased` jusqu'à la publication), affichées dans Paramètres → Nouveautés.
 
+## 0.9.2 — 2027-01-02 (non publiée)
+
+- **Aide** : retrouvez hors ligne les modes, la recherche et les raccourcis, même sans coffre.
+- **Indexation** : consultez l’état des notes, PDF et images sans lancer de scan ; actualisez ou reconstruisez l’index à la demande.
+
+## Historique
+
 | Date | Changement |
 | :--- | :--- |
 | 2027-01-01 (non publiée) | `fix(ocr)` : canonicalisation de la cible d’installation des modèles OCR sans création préalable ; refus avant `mkdir` des cibles situées dans le vault ou le dépôt, y compris alias Windows 8.3, préfixes étendus (`\\?\`) et jonctions. Tests de non-régression ajoutés pour ces refus et l’absence de création de la cible. `chore(version)` : bump synchronisé **0.9.1** (npm, Cargo/`Cargo.lock` et Tauri). TNR complet après bump : **PASS** — npm test (build Vite, 374 JS réussis/16 ignorés/0 échec ; 205 Rust lib réussis/1 ignoré/0 échec), serveur 23/23, cargo check --locked --all-targets OK, tests ciblés whatsNew/OCR 8/8 et HTTP isolé loopback IPv4 dynamique 15 réussis/1 skip ONNX opt-in/0 échec ; git diff --check OK. WebView2, qualité OCR générale et smoke ONNX opt-in non validés. |

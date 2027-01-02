@@ -362,6 +362,44 @@ function runtime(t, window, fetch) {
   }
 }
 
+test('index status and explicit reindex guard the active vault over both transports', async (t) => {
+  const expectedRoot = 'C:\\Test & été\\#coffre';
+  const status = { state: 'unavailable' };
+  const done = { notesIndexed: 0 };
+  const calls = [];
+  runtime(t, {}, async (path, options) => {
+    calls.push({ path, options });
+    return Response.json(options.method === 'GET' ? status : done);
+  });
+  const web = await import('../src/js/transport.js?index-status-web');
+  web.setWebToken('index-fixture');
+  assert.deepEqual(await web.getIndexStatus(expectedRoot), status);
+  assert.deepEqual(await web.reindexVault(expectedRoot), done);
+  assert.equal(calls.length, 2);
+  for (const { options } of calls) {
+    assert.equal(options.headers.Authorization, 'Bearer index-fixture');
+    assert.equal(options.headers.Accept, 'application/json');
+  }
+  const query = new URLSearchParams({ expectedRoot });
+  assert.deepEqual(calls.map(({ path, options }) => [path, options.method, options.body]), [
+    [`/api/index/status?${query}`, 'GET', undefined], ['/api/reindex', 'POST', JSON.stringify({ expectedRoot })],
+  ]);
+  assert.equal(calls[0].options.cache, 'no-store');
+
+  const invokes = [];
+  window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+    invokes.push([command, args]);
+    return command === 'get_index_status_cmd' ? status : done;
+  } };
+  const desktop = await import('../src/js/transport.js?index-status-tauri');
+  assert.deepEqual(await desktop.getIndexStatus(expectedRoot), status);
+  assert.deepEqual(await desktop.reindexVault(expectedRoot), done);
+  assert.deepEqual(invokes, [
+    ['get_index_status_cmd', { expectedRoot }], ['reindex_vault_cmd', { expectedRoot }],
+  ]);
+  assert.equal(calls.length, 2);
+});
+
 test('web render preserves its HTML contract with optional sourcePath and backlinks encode the target', async (t) => {
   const calls = [];
   runtime(t, {}, async (path, options) => {

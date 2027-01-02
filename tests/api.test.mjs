@@ -21,17 +21,21 @@ function api(method, path, body, authenticated = true) {
     authenticated ? TOKEN : '');
 }
 
-async function request(method, path, body, token) {
+function fetchApi(method, path, body, token) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${BASE}${path}`, {
+  return fetch(`${BASE}${path}`, {
     method,
     headers,
     body,
     redirect: 'error',
     signal: AbortSignal.timeout(5_000),
   });
+}
+
+async function request(method, path, body, token) {
+  const res = await fetchApi(method, path, body, token);
   const data = res.status === 204 ? null : await res.json().catch(() => ({}));
   return { status: res.status, data };
 }
@@ -52,7 +56,8 @@ before(async () => {
   const temp = await realpath(tmpdir());
   assert.ok(pathKey(local) === pathKey(FIXTURE)
     && basename(local) === 'vault'
-    && /^lgo-sidian-http-[a-z0-9-]+$/i.test(basename(dirname(local)))
+    // Python's TemporaryDirectory (the fixture launcher) can also emit "_".
+    && /^lgo-sidian-http-[a-z0-9_-]+$/i.test(basename(dirname(local)))
     && pathKey(dirname(dirname(local))) === pathKey(temp),
     'Fixture must be a canonical vault directory in a dedicated lgo-sidian-http-* temp directory');
   assert.equal((await readdir(local)).length, 0, 'Start with an empty fixture vault');
@@ -66,6 +71,81 @@ before(async () => {
     'Server vault does not match LGO_SIDIAN_TEST_VAULT; refusing all mutations');
   assert.ok(Array.isArray(notes) && notes.length === 0, 'Server fixture vault must be empty');
   Object.assign(fixture, { local, rootPath });
+});
+
+test('HTTP index status: guarded, non-cacheable snapshot of empty and populated indexes', { skip }, async () => {
+  const base = '/api/index/status';
+  const routeFor = (root) => `${base}?${new URLSearchParams({ expectedRoot: root })}`;
+  const route = routeFor(fixture.rootPath);
+  const staleRoot = join(dirname(fixture.local), 'Old vault');
+  const pdf = { indexed: 0, completed: 0, pending: 0, failed: 0, ocrUnavailable: 0, ocrLimited: 0 };
+  const images = { indexed: 0, completed: 0, pending: 0, failed: 0, unavailable: 0, notApplicable: 0 };
+
+  async function read(path, status, bearer = TOKEN) {
+    const reply = await fetchApi('GET', path, undefined, bearer);
+    assert.equal(reply.status, status, path);
+    assert.equal(reply.headers.get('cache-control'), 'no-store', path);
+    return reply.json();
+  }
+
+  for (const bearer of ['', `${TOKEN}-wrong`]) {
+    await read(route, 401, bearer);
+  }
+  for (const path of [base, routeFor(' '), `${route}&expectedRoot=duplicate`]) {
+    assert.deepEqual(await read(path, 400), { error: 'invalid_expected_root' });
+  }
+  const changed = { error: 'VAULT_CHANGED', code: 'VAULT_CHANGED' };
+  assert.deepEqual(await read(routeFor(staleRoot), 409), changed);
+  assert.deepEqual(await api('POST', '/api/reindex', { expectedRoot: staleRoot }), { status: 409, data: changed });
+
+  // Startup and watcher work are asynchronous. Observe them with GET only;
+  // never initialize or advance the index with POST search/reindex.
+  async function until(accept) {
+    const deadline = performance.now() + 25_000;
+    let body;
+    do {
+      body = await read(route, 200);
+      if (body.state === 'unavailable') assert.deepEqual(body, { state: 'unavailable' });
+      else assert.equal(body.state, 'ready');
+      if (accept(body)) return body;
+      await delay(75);
+    } while (performance.now() < deadline);
+    assert.fail(`Index did not settle: ${JSON.stringify(body)}`);
+  }
+
+  assert.deepEqual(await until((body) => body.state === 'ready'), { state: 'ready', markdown: 0, pdf, images });
+  const { textPdf, tdwiPng } = await import('../scripts/ocr-fixtures.mjs');
+  const files = new Map([
+    ['Index État.md', Buffer.from('# Index fixture\n')],
+    ['Index État.pdf', textPdf(['Native PDF fixture'])],
+    ['Index État.png', tdwiPng()],
+    ['Index État.svg', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')],
+  ]);
+  const written = [];
+  try {
+    for (const [name, bytes] of files) {
+      const file = join(fixture.local, name);
+      await writeFile(file, bytes, { flag: 'wx' });
+      written.push(file);
+    }
+    const status = await until((body) => body.markdown === 1 && body.pdf.indexed === 1
+      && body.images.indexed === 2 && body.pdf.pending === 0 && body.images.pending === 0);
+    // Native OCR is not required: the PNG can complete (even with no text)
+    // or be unavailable; the SVG always contributes only metadata.
+    assert.ok([0, 1].includes(status.images.unavailable));
+    assert.deepEqual(status, {
+      state: 'ready', markdown: 1,
+      pdf: { ...pdf, indexed: 1, completed: 1 },
+      images: {
+        ...images, indexed: 2, completed: 1 - status.images.unavailable,
+        unavailable: status.images.unavailable, notApplicable: 1,
+      },
+    });
+    assert.deepEqual(await read(route, 200), status);
+    for (const [name, bytes] of files) assert.deepEqual(await readFile(join(fixture.local, name)), bytes);
+  } finally {
+    for (const file of written) await unlink(file);
+  }
 });
 
 test('HTTP API TNR: health, CRUD, atomic conflict, render and trash deletion', { skip }, async () => {

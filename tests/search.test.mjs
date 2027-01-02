@@ -110,6 +110,16 @@ test('watch refreshes only the active nonempty search and a superseded result ca
   requests[0].reject(new Error('stale request'));
   await old;
   assert.equal(status.textContent, 'Aucun résultat');
+
+  const closing = search.runSearch();
+  // The native close event (which cancels timers) hasn't run yet.
+  dialog.open = false;
+  await search.runSearch();
+  search.refreshActive();
+  assert.equal(requests.length, 3, 'a background debounce or poll must not search after navigation');
+  requests[2].reject(new Error('response after closing'));
+  await closing;
+  assert.equal(status.textContent, 'Recherche…');
 });
 
 test('search results expose type, OCR and page badges with FR/EN messages', async () => {

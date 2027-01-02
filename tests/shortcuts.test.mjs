@@ -69,8 +69,12 @@ test('declared shortcuts do not collide with other global or editor bindings', (
     { ctrlKey: true, key: 'i' }, { ctrlKey: true, key: '`' },
   ];
   for (const event of taken) assert.equal(commandForEvent(event), null, JSON.stringify(event));
-  for (const shortcut of Object.values(COMMAND_SHORTCUTS).flat()) {
-    const event = { ctrlKey: true, shiftKey: Boolean(shortcut.shift), key: shortcut.key, code: shortcut.code };
-    assert.ok(!isMoveShortcut(event) && !isSwitcherShortcut(event), shortcut.key);
+  for (const [id, shortcuts] of Object.entries(COMMAND_SHORTCUTS)) {
+    for (const shortcut of shortcuts) {
+      const event = { ctrlKey: true, shiftKey: Boolean(shortcut.shift), key: shortcut.key, code: shortcut.code };
+      assert.equal(commandForEvent(event), id);
+      assert.equal(isSwitcherShortcut(event), id === 'switcher');
+      assert.equal(isMoveShortcut(event), false);
+    }
   }
 });

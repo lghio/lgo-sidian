@@ -10,9 +10,8 @@ import {
   listFolders, moveNote, renameFolder, renameAttachment, updateLinks, createFolder, listDashboard,
   listTags, getTagTree, saveTagTree, getFileStyles, saveFileStyles,
   listAttachments, readAttachment, listGalleryImages, saveAttachment, revealNote, exportDrawing,
-  listDiagrams, deleteDiagram, revealDiagram,
+  listDiagrams, deleteDiagram, revealDiagram, getIndexStatus, getOcrStatus,
 } from './transport.js';
-import { getOcrStatus } from './transport.js';
 import { initOcrSettings } from './ocrSettings.js';
 import {
   MAX_ATTACHMENT_UPLOAD_BYTES, attachmentFolder, attachmentLinksText, attachmentSaveErrorKey,
@@ -79,6 +78,9 @@ import { createBuiltinModules } from './builtinModules.js';
 import { copyMarkdownAsHtml } from './copyAsHtml.js';
 import { highlightHtmlForExport } from './codeHighlight.js';
 import { createDashboard } from './dashboard.js';
+import { createUtilityTabs, UTILITY_TABS } from './utilityTabs.js';
+import { createIndexStatusView } from './indexStatus.js';
+import { refreshHelpShortcuts } from './help.js';
 import { createFileContextMenu, opensInNewTab } from './fileContextMenu.js';
 import { externalMarkdownLink } from './externalLink.js';
 import { createSpellcheckSettings } from './spellcheckSettings.js';
@@ -89,6 +91,7 @@ import { createFrontmatter, parseProperties } from './properties.js';
 import { openAddProperty, renderProperties, requestAddProperty } from './propertiesView.js';
 import '../css/dashboard.css';
 import '../css/fileWorkspace.css';
+import '../css/utilityPanels.css';
 import '../css/tagTreeView.css';
 import '../css/diagramSidebar.css';
 
@@ -120,11 +123,8 @@ const state = {
   rootPath: '',
   mode: normalizeMode(localStorage.getItem('editorMode')),
   defaultMode: normalizeMode(localStorage.getItem('editorMode')),
-  // dashboardTab: navigator tab open in #fileTabs; dashboard: that tab is the active view.
-  dashboard: false,
-  dashboardTab: false,
   tabs: [],
-  activeTab: null,
+  activeTab: null, // File tab retained behind a utility view.
   recentOpened: [],
   saveTimer: null,
   previewTimer: null,
@@ -199,6 +199,11 @@ let statusClass = '';
 const syncMenu = createMenuStateSync(setMenuState);
 const isLocked = () => state.vaultTransition || state.quitting || state.moving;
 const contextMenu = createFileContextMenu($('fileContextMenu'), t, () => !isLocked() && !hasModal());
+const utilityTabs = createUtilityTabs();
+const indexStatus = createIndexStatusView({
+  panel: $('index-panel'), t, getLang: getLanguage, getIndexStatus, getOcrStatus, reindexCurrentVault,
+});
+const ocrSettings = initOcrSettings({ getOcrStatus, t });
 const dashboard = createDashboard({
   panel: $('dashboard-panel'), listDashboard, getLang: getLanguage,
   onOpen: (file) => {
@@ -257,7 +262,7 @@ const tagTreeView = createTagTreeView({
 });
 
 function syncPreviewScroll() {
-  if (state.mode !== 'split' || syncingScroll || !state.current) return;
+  if (state.mode !== 'split' || syncingScroll || utilityTabs.active || !state.current) return;
   syncingScroll = true;
   const pane = $('previewPane');
   const max = pane.scrollHeight - pane.clientHeight;
@@ -316,7 +321,7 @@ function showUnsaved() {
 
 // ---- Plan de la note (panneau de détails) et compteur de mots (en-tête) ----
 // Calculés hors du chemin de saisie : délai + requestIdleCallback quand disponible.
-const hasOutlineNote = () => Boolean(state.current) && !state.dashboard && !state.attachment;
+const hasOutlineNote = () => Boolean(state.current) && !utilityTabs.active && !state.attachment;
 const outlineView = createOutlineView({
   list: $('detailOutlineList'), preview: $('preview'), previewPane: $('previewPane'), editor, t, getLanguage,
   getText: () => editor.getValue(),
@@ -379,7 +384,7 @@ function scheduleNoteInfo(delay = 250) {
 }
 
 function applyMode(mode, { remember = true } = {}) {
-  if (state.attachment) return;
+  if (utilityTabs.active || state.attachment) return;
   const next = normalizeMode(mode);
   if (!['edit', 'live'].includes(next) && inlineDiagram?.redirectToSession()) return;
   state.mode = next;
@@ -726,7 +731,7 @@ let deleteTarget = null;
 const pendingNoteDeletes = new Map();
 
 function deleteCurrentNote() {
-  if (isLocked() || state.dashboard || !state.current || state.noteMissing) return;
+  if (isLocked() || utilityTabs.active || !state.current || state.noteMissing) return;
   if ($('settingsDialog').open) $('settingsDialog').close();
   askDelete(state.current.relativePath);
 }
@@ -771,7 +776,7 @@ async function copyFilePath(path, absolute = false) {
 }
 
 function activeFilePath() {
-  return state.dashboard ? '' : state.attachment ?? state.current?.relativePath ?? '';
+  return utilityTabs.active ? '' : state.attachment ?? state.current?.relativePath ?? '';
 }
 
 function pathMenuEntries(path) {
@@ -790,8 +795,8 @@ function canRenameNote() {
 // The folder picker works on the active note, so open the target first (Obsidian "Move file to…").
 async function moveFileTo(path) {
   const { vaultEpoch, rootPath } = state;
-  if (state.dashboard || state.current?.relativePath !== path) await activateFile(path, 'note');
-  if (sameDestinationVault({ vaultEpoch, rootPath }) && !state.dashboard &&
+  if (utilityTabs.active || state.current?.relativePath !== path) await activateFile(path, 'note');
+  if (sameDestinationVault({ vaultEpoch, rootPath }) && !utilityTabs.active &&
       state.current?.relativePath === path) void openMovePicker?.();
 }
 
@@ -1275,9 +1280,8 @@ function renderNoteList() {
   else if (state.view === 'diagrams') diagramSidebar.render();
   else renderTreeList([...visible, ...state.attachments.filter((file) => !filterActive ||
     matchesAttachment(file.relativePath, q))], q);
-  $('deleteNoteBtn').disabled = isLocked() || state.dashboard || !state.current || state.noteMissing;
+  syncDeleteNoteButton();
   $('newNoteBtn').disabled = isLocked() || !state.rootPath;
-  $('dashboardBtn').disabled = isLocked() || !state.rootPath;
   syncDashboard();
   switcher?.refresh();
 }
@@ -1383,57 +1387,77 @@ function applySidebarView(view) {
 }
 
 function syncDashboard() {
-  $('dashboardBtn').setAttribute('aria-pressed', String(state.dashboard));
   dashboard.setContext({
-    rootPath: state.rootPath, visible: state.dashboard,
+    rootPath: state.rootPath, visible: utilityTabs.active?.id === 'dashboard',
     bookmarks: state.bookmarks, recentOpened: state.recentOpened,
   });
 }
 
-// Single navigator pseudo-tab, pinned first in #fileTabs; file tabs keep their own state.
-const DASHBOARD_TAB = Object.freeze({ id: 'dashboard', kind: 'dashboard' });
-
 function workspaceTabs() {
-  return state.dashboardTab ? [DASHBOARD_TAB, ...state.tabs] : state.tabs;
+  return [...utilityTabs.entries(), ...state.tabs];
 }
 
-function showDashboard({ focusTab = false } = {}) {
-  if (isLocked() || !state.rootPath || hasModal() || inlineDiagram?.redirectToSession()) return;
-  state.dashboardTab = true;
-  state.dashboard = true;
-  updateInputLock();
-  if (focusTab) focusWorkspaceTab(DASHBOARD_TAB);
-  else dashboard.focus();
+function showUtilityTab(tab, { focusTab = false } = {}) {
+  if (isLocked() || (tab.needsVault && !state.rootPath) || hasModal() || inlineDiagram?.redirectToSession()) return;
+  utilityTabs.activate(tab);
+  // Invalidate the pending selection without changing the watcher's file token or saving the note.
+  pendingSelection = undefined;
+  updateWorkspace();
+  renderTabs();
+  if (focusTab) focusWorkspaceTab(tab);
+  else if (tab.id === 'dashboard') dashboard.focus();
+  else $(tab.panelId).querySelector('[data-utility-title]').focus();
 }
 
-// Closing the active navigator returns to the file tab behind it, else the first file tab, else the empty state.
-function closeDashboardTab() {
-  if (!state.dashboardTab || isLocked() || hasModal()) return;
-  const next = state.dashboard ? state.activeTab ?? state.tabs[0] : state.activeTab;
-  state.dashboardTab = false;
-  state.dashboard = false;
-  updateInputLock();
-  if (next && next !== state.activeTab) void activateFile(next.path, next.kind, { targetTab: next, focusTab: true });
-  else if (next) focusWorkspaceTab(next);
-  else $('noteFilter').focus();
+function closeUtilityTab(tab) {
+  if (!utilityTabs.has(tab) || isLocked() || hasModal()) return;
+  const wasActive = utilityTabs.active === tab;
+  utilityTabs.close(tab);
+  if (!wasActive) { renderTabs(); return; }
+  const file = state.activeTab ?? state.tabs[0];
+  // Don't implicitly open Dashboard (catalog scan) when closing a lightweight utility.
+  const next = !file && utilityTabs.entries().find((entry) => !entry.needsVault);
+  if (next) { showUtilityTab(next, { focusTab: true }); return; }
+  updateWorkspace();
+  renderTabs();
+  if (file) void activateFile(file.path, file.kind, { targetTab: file, focusTab: true });
+  else focusTabOrFilter();
+}
+
+function syncDeleteNoteButton() {
+  $('deleteNoteBtn').disabled = isLocked() || Boolean(utilityTabs.active) || !state.current || state.noteMissing;
 }
 
 function updateWorkspace() {
-  $('welcome').hidden = Boolean(state.rootPath);
-  $('editorView').hidden = !state.rootPath || state.dashboard || Boolean(state.attachment);
-  $('attachmentView').hidden = state.dashboard || !state.attachment;
-  $('dashboard-panel').inert = isLocked();
+  const active = utilityTabs.active;
+  const locked = isLocked();
+  $('welcome').hidden = Boolean(state.rootPath || active);
+  $('editorView').hidden = !state.rootPath || Boolean(active || state.attachment);
+  $('attachmentView').hidden = Boolean(active) || !state.attachment;
+  for (const tab of UTILITY_TABS) {
+    const button = $(tab.buttonId);
+    button.disabled = locked || Boolean(tab.needsVault && !state.rootPath);
+    button.setAttribute('aria-pressed', String(active === tab));
+    $(tab.panelId).hidden = active !== tab;
+    $(tab.panelId).inert = locked;
+  }
+  syncDashboard();
+  indexStatus.setContext({
+    rootPath: state.rootPath, vaultEpoch: state.vaultEpoch, visible: active?.id === 'index', suspended: locked,
+  });
+  document.querySelectorAll('.mode-btn').forEach((button) => { button.disabled = locked || Boolean(active || state.attachment); });
+  syncDeleteNoteButton();
 }
 
 function updateHistoryButtons() {
-  const tab = state.dashboard ? null : state.activeTab;
+  const tab = utilityTabs.active ? null : state.activeTab;
   for (const button of document.querySelectorAll('.nav-history-btn')) {
     button.disabled = isLocked() || !historyTarget(tab, button.dataset.nav === 'back' ? -1 : 1);
   }
 }
 
 function navigateTabHistory(step) {
-  if (isLocked() || hasModal() || state.dashboard || inlineDiagram?.redirectToSession()) return;
+  if (isLocked() || hasModal() || utilityTabs.active || inlineDiagram?.redirectToSession()) return;
   const tab = state.activeTab;
   const entry = historyTarget(tab, step);
   if (entry) void activateFile(entry.path, entry.kind, { historyStep: step });
@@ -1444,16 +1468,16 @@ function renderTabs() {
   const strip = $('fileTabs');
   const focused = strip.contains(document.activeElement) ? document.activeElement.id : '';
   const tabs = workspaceTabs();
-  const current = state.dashboard ? DASHBOARD_TAB : state.activeTab;
+  const current = utilityTabs.active ?? state.activeTab;
   strip.hidden = !tabs.length;
   strip.replaceChildren();
-  const activate = (tab) => tab === DASHBOARD_TAB ? showDashboard({ focusTab: true })
+  const activate = (tab) => tab.panelId ? showUtilityTab(tab, { focusTab: true })
     : void activateFile(tab.path, tab.kind, { targetTab: tab, focusTab: true });
-  const closeTab = (tab) => tab === DASHBOARD_TAB ? closeDashboardTab() : void closeFileTab(tab);
+  const closeTab = (tab) => tab.panelId ? closeUtilityTab(tab) : void closeFileTab(tab);
   for (const [index, tab] of tabs.entries()) {
     const active = tab === current;
-    const isNavigator = tab === DASHBOARD_TAB;
-    const label = isNavigator ? t('dashboardNavigator') : tab.path;
+    const label = tab.panelId ? t(tab.labelKey) : tab.path;
+    const panelId = tab.panelId ?? (tab.kind === 'note' ? 'editorView' : 'attachmentView');
     const row = document.createElement('span');
     row.className = `file-tab${active ? ' active' : ''}`;
     row.setAttribute('role', 'presentation');
@@ -1462,12 +1486,12 @@ function renderTabs() {
     button.type = 'button';
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-selected', String(active));
-    button.setAttribute('aria-controls', isNavigator ? 'dashboard-panel' : tab.kind === 'note' ? 'editorView' : 'attachmentView');
+    button.setAttribute('aria-controls', panelId);
     button.tabIndex = active || (!tabs.includes(current) && index === 0) ? 0 : -1;
     button.disabled = isLocked();
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.textContent = isNavigator ? label : tab.path.split('/').at(-1);
+    button.textContent = tab.panelId ? label : tab.path.split('/').at(-1);
     button.addEventListener('click', () => activate(tab));
     button.addEventListener('keydown', (event) => {
       const live = workspaceTabs();
@@ -1495,9 +1519,13 @@ function renderTabs() {
     close.addEventListener('click', () => closeTab(tab));
     row.append(button, close);
     strip.append(row);
-    if (active && !isNavigator) $(tab.kind === 'note' ? 'editorView' : 'attachmentView').setAttribute('aria-labelledby', button.id);
+    if (active || tab.panelId) $(panelId).setAttribute('aria-labelledby', button.id);
   }
-  if (focused && !isLocked()) $(focused)?.focus({ preventScroll: true });
+  if (focused && !isLocked()) {
+    const surviving = $(focused);
+    if (surviving) surviving.focus({ preventScroll: true });
+    else focusTabOrFilter();
+  }
 }
 
 function rememberActiveTab(tab) {
@@ -1546,7 +1574,6 @@ function updateInputLock() {
   const locked = isLocked();
   updateWorkspace();
   $('attachmentView').inert = locked;
-  document.querySelectorAll('.mode-btn').forEach((button) => { button.disabled = locked || state.dashboard || Boolean(state.attachment); });
   editor.setReadOnly(locked || !state.current);
   document.querySelectorAll('.format-bar button').forEach((button) => { button.disabled = locked || !state.current; });
   updateDrawingButtons();
@@ -1574,8 +1601,7 @@ function setVault(info) {
   state.tabs = [];
   state.activeTab = null;
   state.recentOpened = [];
-  state.dashboard = false;
-  state.dashboardTab = false;
+  utilityTabs.resetVault();
   tagTreeView.reset();
   localStorage.setItem('vaultPath', info.rootPath);
   $('vaultName').textContent = info.rootPath;
@@ -1760,7 +1786,7 @@ function renderPreviewProperties(content) {
 
 /** Palette « Ajouter une propriété » : formulaire en Live/Lecture, YAML brut sinon. */
 function addPropertyCommand() {
-  if (!state.current || state.dashboard || state.attachment || isLocked()) return;
+  if (!state.current || utilityTabs.active || state.attachment || isLocked()) return;
   if (state.mode === 'edit' || state.mode === 'split') {
     editor.addPropertySource();
     return;
@@ -2025,7 +2051,7 @@ function watchVault() {
         const meta = state.notes.find((note) => note.relativePath === path);
         if (meta && state.noteMissing) {
           state.noteMissing = false;
-          $('deleteNoteBtn').disabled = isLocked();
+          syncDeleteNoteButton();
           if (state.dirty) showUnsaved();
         }
         await reconcileWatchedNote({
@@ -2063,12 +2089,14 @@ async function selectFile(relativePath, { readFile, onSelected, onReadError }) {
   if (isLocked() || !state.rootPath || inlineDiagram?.redirectToSession()) return 'stale';
   drawingView?.flush();
   const token = ++selectToken;
+  const utilityGeneration = utilityTabs.generation;
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
   const selection = selectFileSafely({
     relativePath,
     isSelectionCurrent: () => !isLocked() && !inlineDiagram?.active &&
-      token === selectToken && epoch === state.vaultEpoch && rootPath === state.rootPath,
+      token === selectToken && utilityGeneration === utilityTabs.generation &&
+      epoch === state.vaultEpoch && rootPath === state.rootPath,
     isDirty: () => state.dirty,
     saveCurrent: () => saveCurrent(false),
     readFile: readFile && ((path) => readFile(path, rootPath)),
@@ -2087,6 +2115,12 @@ function focusWorkspaceTab(tab) {
   target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
+function focusTabOrFilter() {
+  const tab = utilityTabs.active ?? state.activeTab ?? workspaceTabs()[0];
+  if (tab) focusWorkspaceTab(tab);
+  else $('noteFilter').focus();
+}
+
 function activateFile(path, kind, { newTab = false, targetTab, closing, focusTab = false, historyStep = 0 } = {}) {
   if (!['note', 'attachment'].includes(kind) || hasModal() || isLocked() || !state.rootPath) return 'stale';
   if (kind === 'note' && sameDialogVault(pendingNoteDeletes.get(path))) return 'stale';
@@ -2094,13 +2128,15 @@ function activateFile(path, kind, { newTab = false, targetTab, closing, focusTab
   if (existing && existing === state.activeTab && !closing) {
     if (inlineDiagram?.redirectToSession()) return 'stale';
     selectToken += 1;
-    state.dashboard = false;
-    updateInputLock();
+    utilityTabs.leave();
+    updateWorkspace();
+    renderTabs();
     if (focusTab) focusWorkspaceTab(existing);
     else if (kind === 'attachment') $('attachmentTitle').focus();
     else if (state.mode === 'view') $('previewPane').focus();
     else editor.focus();
     revealSelectedFile();
+    updateNoteInfo();
     return 'selected';
   }
   return selectFile(path, {
@@ -2120,7 +2156,7 @@ function activateFile(path, kind, { newTab = false, targetTab, closing, focusTab
       if (!closing && state.tabs.includes(previous)) rememberActiveTab(previous);
       forgetTab(closing);
       state.activeTab = tab;
-      state.dashboard = false;
+      utilityTabs.leave();
       recordOpened(path);
 
       if (kind === 'attachment') {
@@ -2169,22 +2205,18 @@ async function closeFileTab(tab) {
   if (!tab || isLocked() || hasModal() || !state.tabs.includes(tab)) return;
   if (tab !== state.activeTab) {
     // A read already in flight must not reopen an explicitly closed tab.
-    selectToken += 1;
+    if (pendingSelection?.relativePath === tab.path) selectToken += 1;
     forgetTab(tab);
     renderTabs();
-    const current = state.dashboard ? DASHBOARD_TAB : state.activeTab;
-    if (current) focusWorkspaceTab(current);
-    else $('noteFilter').focus();
     return;
   }
-  if (state.dashboard) {
-    // The navigator stays in front: save/close the background file without activating a neighbour.
+  if (utilityTabs.active) {
+    // Keep the utility in front while saving/closing the retained file.
     await selectFile(tab.path, { onSelected: () => {
       forgetTab(tab);
       state.activeTab = null;
       clearAttachment();
       clearCurrent();
-      focusWorkspaceTab(DASHBOARD_TAB);
     } });
     return;
   }
@@ -2270,7 +2302,10 @@ async function queryTasksForVault(query) {
 // Résultats Tasks et backlinks : jamais de saut dans une note différente.
 const openNoteAtLine = (path, line) => navigateToNoteLine({
   path, line, selectNote,
-  getSelection: () => ({ token: selectToken, epoch: state.vaultEpoch, path: state.current?.relativePath, dirty: state.dirty || isLocked() }),
+  getSelection: () => ({
+    token: selectToken, epoch: state.vaultEpoch, path: state.current?.relativePath,
+    dirty: state.dirty || Boolean(utilityTabs.active) || isLocked(),
+  }),
   moveToLine: (index) => {
     if (state.mode === 'view') applyMode('split');
     editor.moveToLine(index, true);
@@ -2281,6 +2316,7 @@ const openNoteAtLine = (path, line) => navigateToNoteLine({
 async function reindexCurrentVault() {
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
+  if (!rootPath || isLocked()) throw new Error('VAULT_CHANGED');
   const status = await reindexVault(rootPath);
   if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) throw new Error('VAULT_CHANGED');
   return status;
@@ -2338,12 +2374,16 @@ function resolveLinkTarget(target, files = [...state.notes, ...state.attachments
 // `![[X.excalidraw]]` in Edit/Live: a native file wins, otherwise the plugin note
 // `X.excalidraw.md` opens in a new tab (same rule as the Rust renderer).
 async function openInlineDiagram(path, position) {
+  if (utilityTabs.active) return;
   const note = excalidrawNoteFor(path, state.notes);
   if (note) {
     const { rootPath, vaultEpoch } = state;
+    const navigation = utilityTabs.generation;
+    const token = selectToken;
     let native = true;
     try { await readDiagram(path, rootPath); } catch (error) { native = errorKey(error, 'load') !== 'diagramMissing'; }
-    if (rootPath !== state.rootPath || vaultEpoch !== state.vaultEpoch) return;
+    if (rootPath !== state.rootPath || vaultEpoch !== state.vaultEpoch ||
+        navigation !== utilityTabs.generation || token !== selectToken) return;
     if (!native) { void selectNote(note, true); return; }
   }
   inlineDiagram?.open(path, position);
@@ -2394,9 +2434,11 @@ async function createDrawingInNote(format) {
   const target = editor.prepareDiagramEmbed(path);
   if (!target) { showToast(t('diagramInsertOutsideCode')); return; }
   const token = selectToken;
+  const navigation = utilityTabs.generation;
   const webIdentity = IS_TAURI ? null : getWebToken();
   const isCurrent = () => state.current === current && state.rootPath === rootPath &&
-    state.vaultEpoch === vaultEpoch && selectToken === token && state.mode === mode && !state.noteMissing &&
+    state.vaultEpoch === vaultEpoch && selectToken === token && navigation === utilityTabs.generation &&
+    state.mode === mode && !state.noteMissing &&
     diagramsEnabled() && !isLocked() && !hasModal() && !inlineDiagram.active && target.isCurrent() &&
     (IS_TAURI || getWebToken() === webIdentity);
 
@@ -2442,8 +2484,10 @@ async function createExcalidrawNoteInNote() {
   const target = editor.prepareDiagramEmbed(notePath);
   if (!target) { showToast(t('diagramInsertOutsideCode')); return; }
   const token = selectToken;
+  const navigation = utilityTabs.generation;
   const isCurrent = () => state.current === current && state.rootPath === rootPath &&
-    state.vaultEpoch === vaultEpoch && selectToken === token && !state.noteMissing && !isLocked() &&
+    state.vaultEpoch === vaultEpoch && selectToken === token && navigation === utilityTabs.generation &&
+    !state.noteMissing && !isLocked() &&
     !hasModal() && target.isCurrent();
 
   creatingDrawing = true;
@@ -2458,7 +2502,7 @@ async function createExcalidrawNoteInNote() {
     await refreshList();
     if (rootPath !== state.rootPath || vaultEpoch !== state.vaultEpoch || isLocked()) return;
     refreshDerivedViews();
-    await selectNote(created.relativePath, true);
+    if (token === selectToken && navigation === utilityTabs.generation) await selectNote(created.relativePath, true);
   } catch (error) {
     if (isCurrent()) showToast(String(error));
   } finally {
@@ -2469,7 +2513,7 @@ async function createExcalidrawNoteInNote() {
 }
 
 function canMoveNote() {
-  return !isLocked() && !state.dashboard && !pendingCrud && !state.noteMissing && /\.md$/i.test(state.current?.relativePath || '');
+  return !isLocked() && !utilityTabs.active && !pendingCrud && !state.noteMissing && /\.md$/i.test(state.current?.relativePath || '');
 }
 
 function beginNoteDestination(copyPath) {
@@ -2539,7 +2583,7 @@ async function commitMoveNote({ current, vaultEpoch, rootPath }, folder, name) {
 // Without an explicit folder, a new note goes next to the open note.
 async function showNewNoteDialog(folder) {
   if (typeof folder !== 'string') {
-    const path = state.dashboard ? '' : state.current?.relativePath ?? '';
+    const path = utilityTabs.active ? '' : state.current?.relativePath ?? '';
     folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
   }
   if (isLocked() || !state.rootPath || hasModal() || inlineDiagram?.redirectToSession()) return;
@@ -2721,6 +2765,7 @@ function showPreferences(tab = 'general') {
   renderAttachmentSettings();
   fileStyleSettings?.reset();
   settings?.open(tab);
+  void ocrSettings?.refresh();
 }
 
 function renderAttachmentSettings() {
@@ -2798,7 +2843,7 @@ function changeBuiltinModule(id, enabled) {
 }
 
 function canUseEditor() {
-  return Boolean(state.current && state.mode !== 'view' && !state.dashboard && !state.attachment && !isLocked());
+  return Boolean(state.current && state.mode !== 'view' && !utilityTabs.active && !state.attachment && !isLocked());
 }
 
 function canCopyHtml() {
@@ -2900,11 +2945,13 @@ function applyTableCommand(action) {
 }
 
 const actions = [
-  ...MODES.map((mode) => ({ id: `mode-${mode}`, labelKey: modeLabelKey(mode), run: () => applyMode(mode), available: () => !state.attachment })),
-  { id: 'next-mode', labelKey: 'switcherNextMode', run: () => applyMode(nextMode(state.mode)), available: () => !state.attachment },
+  ...MODES.map((mode) => ({ id: `mode-${mode}`, labelKey: modeLabelKey(mode), run: () => applyMode(mode),
+    available: () => !state.attachment && !utilityTabs.active })),
+  { id: 'next-mode', labelKey: 'switcherNextMode', run: () => applyMode(nextMode(state.mode)),
+    available: () => !state.attachment && !utilityTabs.active },
   { id: 'new-note', labelKey: 'newNote', run: showNewNoteDialog, available: () => Boolean(state.rootPath) },
   { id: 'delete-note', labelKey: 'deleteNote', run: deleteCurrentNote,
-    available: () => !isLocked() && !state.dashboard && Boolean(state.current) && !state.noteMissing },
+    available: () => !isLocked() && !utilityTabs.active && Boolean(state.current) && !state.noteMissing },
   { id: 'diagrams', labelKey: 'diagrams', run: () => applySidebarView('diagrams'), available: () => diagramsEnabled() && Boolean(state.rootPath) },
   { id: 'table-tools', labelKey: 'tableTools', run: showTableTools, available: () => canUseEditor() && modules.isEnabled('tables') },
   { id: 'table-insert', labelKey: 'tableInsert', run: () => applyTableCommand('insert'), available: canUseEditor },
@@ -2914,7 +2961,7 @@ const actions = [
   { id: 'copy-absolute-path', labelKey: 'copyAbsolutePath', run: () => copyFilePath(activeFilePath(), true),
     available: () => IS_TAURI && Boolean(activeFilePath()) },
   { id: 'add-property', labelKey: 'propertiesAdd', run: addPropertyCommand,
-    available: () => Boolean(state.current) && !state.dashboard && !state.attachment && !isLocked() },
+    available: () => Boolean(state.current) && !utilityTabs.active && !state.attachment && !isLocked() },
   { id: 'open-vault', labelKey: IS_TAURI ? 'openVault' : 'connectServer', run: openVaultDialog },
   { id: 'settings', labelKey: 'settings', run: () => showPreferences('general') },
   { id: 'whats-new', labelKey: 'settingsWhatsNew', run: () => showPreferences('whats-new') },
@@ -2926,7 +2973,10 @@ const actions = [
   { id: 'view-tags', labelKey: 'viewTagsTooltip', run: () => applySidebarView('tags') },
   { id: 'view-outline', labelKey: 'viewOutlineTooltip', run: () => detailPanel.reveal('outline') },
   { id: 'detail-panel', labelKey: 'detailPanelToggle', run: () => detailPanel.setOpen(!detailPanel.open) },
-  { id: 'dashboard', labelKey: 'dashboardNavigator', run: () => showDashboard(), available: () => Boolean(state.rootPath) },
+  ...UTILITY_TABS.map((tab) => ({
+    id: tab.id, labelKey: tab.labelKey, run: () => showUtilityTab(tab),
+    available: () => !tab.needsVault || Boolean(state.rootPath),
+  })),
 ];
 
 function runAction(id, context) {
@@ -2961,6 +3011,8 @@ function onNativeAction(action) {
 async function init() {
   setLanguage(localStorage.getItem('uiLanguage') || 'fr');
   $('languageSelect').value = getLanguage();
+  refreshHelpShortcuts($('help-panel'), getLanguage());
+  indexStatus.refreshLocale();
   void showAppVersion();
   applyMode(state.mode);
   applySidebarView(state.view);
@@ -3037,7 +3089,6 @@ async function init() {
       return openAttachment(path);
     },
   });
-  initOcrSettings({ getOcrStatus, t })?.refresh();
   tasksController = initTasks({
     queryTasks: queryTasksForVault,
     onOpenNote: openNoteAtLine,
@@ -3075,7 +3126,7 @@ async function init() {
     getRoot: () => state.rootPath,
     isLocked,
     canOpen: () => diagramsEnabled() && !inlineDiagram.redirectToSession(),
-    hasNote: () => Boolean(state.current && !state.noteMissing && !isLocked()),
+    hasNote: () => Boolean(state.current && !utilityTabs.active && !state.noteMissing && !isLocked()),
     insertLink: (path, embed) => {
       if (state.mode === 'view') applyMode('edit');
       editor.insertDiagramLink(path, embed);
@@ -3111,7 +3162,7 @@ async function init() {
     onMove: commitMoveNote, onCopy: commitCopyNote,
     openCopy: (context, path) => { if (sameDestinationVault(context)) void selectNote(path); },
     focusNote: () => {
-      if (state.dashboard || state.attachment || !state.current) $('noteFilter').focus();
+      if (utilityTabs.active || state.attachment || !state.current) $('noteFilter').focus();
       else if (state.mode === 'view') $('previewPane').focus();
       else editor.focus();
     },
@@ -3305,6 +3356,8 @@ async function init() {
     renderTabs();
     renderNoteTitle();
     dashboard.refreshLocale();
+    refreshHelpShortcuts($('help-panel'), getLanguage());
+    indexStatus.refreshLocale();
     translateEmbedErrors($('preview'));
     translateEmbedErrors($('cmHost'));
     if (IS_TAURI) void syncMenu(getLanguage(), state.mode);
@@ -3321,7 +3374,7 @@ async function init() {
   $('viewDiagramsBtn').addEventListener('click', () => applySidebarView('diagrams'));
   $('diagramAddBtn').addEventListener('click', toggleDiagramAddMenu);
   $('diagramRefsClose').addEventListener('click', () => $('diagramRefsDialog').close());
-  $('dashboardBtn').addEventListener('click', () => showDashboard());
+  for (const tab of UTILITY_TABS) $(tab.buttonId).addEventListener('click', () => showUtilityTab(tab));
   applySidebarView(state.view);
   $('newNoteBtn').addEventListener('click', showNewNoteDialog);
   $('newNoteCancel').addEventListener('click', () => $('newNoteDialog').close('cancel'));
@@ -3338,6 +3391,7 @@ async function init() {
     dialog.close('create');
     const epoch = state.vaultEpoch;
     const rootPath = state.rootPath;
+    const navigation = utilityTabs.generation;
     pendingCrud += 1;
     try {
       const created = await createNote(folder, title, rootPath);
@@ -3345,7 +3399,7 @@ async function init() {
       await refreshList();
       if (epoch !== state.vaultEpoch || rootPath !== state.rootPath) return;
       refreshDerivedViews();
-      if (!isLocked()) await selectNote(created.relativePath);
+      if (!isLocked() && navigation === utilityTabs.generation) await selectNote(created.relativePath);
     } catch (err) {
       showToast(String(err));
     } finally {
@@ -3405,7 +3459,7 @@ async function init() {
     }
   }, { passive: true });
   $('previewPane').addEventListener('scroll', () => {
-    if (state.mode !== 'split' || syncingScroll) return;
+    if (state.mode !== 'split' || syncingScroll || utilityTabs.active) return;
     syncingScroll = true;
     const pane = $('previewPane');
     const max = pane.scrollHeight - pane.clientHeight;
@@ -3436,7 +3490,7 @@ async function init() {
 
   const modeShortcutIds = [...MODES.map((mode) => `mode-${mode}`), 'next-mode'];
   window.addEventListener('keydown', (e) => {
-    if (!(e.ctrlKey || e.metaKey) || hasModal() || state.attachment || state.dashboard) return;
+    if (!(e.ctrlKey || e.metaKey) || hasModal() || state.attachment || utilityTabs.active) return;
     const id = commandForEvent(e, modeShortcutIds);
     if (!id) return;
     e.preventDefault();

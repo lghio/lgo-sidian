@@ -249,14 +249,21 @@ test('loading is visibility-driven, coalesces invalidations and rejects old-vaul
   assert.equal(requests.length, 4);
 });
 
-test('dashboard button sits in the header toolbar before search and opens a tab panel', async () => {
+test('dashboard, help and indexing buttons sit together before search and control workspace tab panels', async () => {
   const { readFileSync } = await import('node:fs');
+  const { UTILITY_TABS } = await import('../src/js/utilityTabs.js');
   const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
   const toolbar = html.slice(html.indexOf('<div class="toolbar">'), html.indexOf('</header>'));
-  assert.equal((html.match(/id="dashboardBtn"/g) || []).length, 1);
-  assert.match(toolbar, /<button id="dashboardBtn" class="btn"[^>]*aria-controls="dashboard-panel"[^>]*>[^<]*<\/button>\s*<button id="searchBtn"/);
+  const ids = [...toolbar.matchAll(/<button id="([^"]+)"/g)].map(([, id]) => id);
+  const start = ids.indexOf('dashboardBtn');
+  assert.deepEqual(ids.slice(start, start + 4), ['dashboardBtn', 'helpBtn', 'indexBtn', 'searchBtn']);
+  for (const { id, buttonId, panelId, labelKey } of UTILITY_TABS) {
+    assert.equal((html.match(new RegExp(`id="${buttonId}"`, 'g')) || []).length, 1);
+    assert.match(toolbar, new RegExp(`id="${buttonId}"[^>]*aria-controls="${panelId}"[^>]*data-i18n="${labelKey}"`));
+    assert.match(html, new RegExp(`<section id="${panelId}"[^>]*role="tabpanel"[^>]* hidden>`));
+    if (id !== 'dashboard') assert.match(html, new RegExp(`id="${panelId}"[^>]*aria-labelledby="file-tab-${id}"`));
+  }
   assert.doesNotMatch(html, /dashboard-launch/);
-  assert.match(html, /<section id="dashboard-panel" role="tabpanel" hidden><\/section>/);
 });
 
 test('overview shows lazy image thumbnails in batches; opening and fallbacks stay as before', async () => {

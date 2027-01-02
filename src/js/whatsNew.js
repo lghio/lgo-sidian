@@ -13,6 +13,14 @@ export const WHATS_NEW = [
     ],
   },
   {
+    version: '0.9.2',
+    date: '2027-01-02',
+    items: [
+      { fr: 'Onglet Aide : retrouvez les modes, la recherche et les raccourcis, même hors ligne et sans coffre.', en: 'Help tab: find editor modes, search and shortcuts, even offline and without a vault.' },
+      { fr: 'Onglet Indexation : voyez quels types de fichiers sont indexés et l’état des traitements PDF et OCR. Actualisez ou reconstruisez l’index à la demande.', en: 'Indexing tab: see which types of files are indexed and the status of PDF and OCR processing. Refresh or rebuild the index on demand.' },
+    ],
+  },
+  {
     version: '0.9.1',
     date: '2027-01-01',
     items: [

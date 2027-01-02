@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
-use super::attachment_text::{self, Extracted, Job, Outcome, Page, OCR_MISSING_ENGINE};
+use super::attachment_text::{
+    self, Extracted, Job, Outcome, Page, OCR_MISSING_ENGINE, OCR_MISSING_TOO_LARGE,
+};
 use super::note::{read_public_note, MAX_NOTE_BYTES};
 use super::ocr::OcrConfig;
 use super::types::{NoteContent, NoteMeta};
@@ -89,6 +91,39 @@ pub struct ReindexStatus {
     pub notes_indexed: usize,
     pub attachments_indexed: usize,
     pub indexed_at: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum IndexStatus {
+    Unavailable,
+    Ready {
+        markdown: u64,
+        pdf: PdfIndexStatus,
+        images: ImageIndexStatus,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfIndexStatus {
+    pub indexed: u64,
+    pub completed: u64,
+    pub pending: u64,
+    pub failed: u64,
+    pub ocr_unavailable: u64,
+    pub ocr_limited: u64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageIndexStatus {
+    pub indexed: u64,
+    pub completed: u64,
+    pub pending: u64,
+    pub failed: u64,
+    pub unavailable: u64,
+    pub not_applicable: u64,
 }
 
 pub struct SearchIndex {
@@ -482,6 +517,64 @@ impl SearchIndex {
 
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+
+    pub(super) fn index_status(&self) -> IndexStatus {
+        if self.dirty || !self.conn.is_autocommit() {
+            return IndexStatus::Unavailable;
+        }
+        // Only NULL means extraction is outstanding; a successful empty result
+        // has non-NULL text. PDF OCR flags may also survive a reset to pending.
+        self.conn
+            .query_row(
+                "WITH entries AS (
+                    SELECT extension, attachment_ocr_missing,
+                        CASE WHEN extension = 'svg' THEN 'not_applicable'
+                             WHEN attachment_failed THEN 'failed'
+                             WHEN attachment_text IS NULL THEN 'pending'
+                             ELSE 'completed' END AS processing
+                    FROM notes
+                 )
+                 SELECT count(*) FILTER (WHERE extension = 'md'),
+                        count(*) FILTER (WHERE extension = 'pdf'),
+                        count(*) FILTER (WHERE extension = 'pdf' AND processing = 'completed'),
+                        count(*) FILTER (WHERE extension = 'pdf' AND processing = 'pending'),
+                        count(*) FILTER (WHERE extension = 'pdf' AND processing = 'failed'),
+                        count(*) FILTER (WHERE extension = 'pdf' AND processing = 'completed'
+                                         AND attachment_ocr_missing = ?1),
+                        count(*) FILTER (WHERE extension = 'pdf' AND processing = 'completed'
+                                         AND attachment_ocr_missing = ?2),
+                        count(*) FILTER (WHERE extension NOT IN ('md', 'pdf')),
+                        count(*) FILTER (WHERE extension NOT IN ('md', 'pdf') AND processing = 'completed'),
+                        count(*) FILTER (WHERE extension NOT IN ('md', 'pdf') AND processing = 'pending'),
+                        count(*) FILTER (WHERE extension NOT IN ('md', 'pdf') AND processing = 'failed'),
+                        count(*) FILTER (WHERE extension = 'svg')
+                 FROM entries",
+                [OCR_MISSING_ENGINE, OCR_MISSING_TOO_LARGE],
+                |row| {
+                    let waiting = row.get(9)?;
+                    Ok(IndexStatus::Ready {
+                        markdown: row.get(0)?,
+                        pdf: PdfIndexStatus {
+                            indexed: row.get(1)?,
+                            completed: row.get(2)?,
+                            pending: row.get(3)?,
+                            failed: row.get(4)?,
+                            ocr_unavailable: row.get(5)?,
+                            ocr_limited: row.get(6)?,
+                        },
+                        images: ImageIndexStatus {
+                            indexed: row.get(7)?,
+                            completed: row.get(8)?,
+                            pending: if self.ocr_unavailable { 0 } else { waiting },
+                            failed: row.get(10)?,
+                            unavailable: if self.ocr_unavailable { waiting } else { 0 },
+                            not_applicable: row.get(11)?,
+                        },
+                    })
+                },
+            )
+            .unwrap_or(IndexStatus::Unavailable)
     }
 
     pub fn rebuild(&mut self, root: &Path) -> Result<ReindexStatus, String> {
@@ -1501,6 +1594,132 @@ mod tests {
     fn open_index(root: &Path) -> SearchIndex {
         let path = root.parent().unwrap().join("data/index.sqlite3");
         SearchIndex::open_or_reconcile(&path, root).unwrap().0
+    }
+
+    #[test]
+    fn index_status_reads_committed_snapshot_without_writes_or_polling() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("index.sqlite3");
+        let mut index = SearchIndex::open(&path).unwrap();
+        index.conn.execute_batch("PRAGMA query_only = ON").unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        assert!(sender.send(Outcome::OcrUnavailable).is_ok());
+        index.attachment_worker = Some(receiver);
+
+        let mut writer = Connection::open(&path).unwrap();
+        let tx = writer.transaction().unwrap();
+        tx.execute_batch(
+            "INSERT INTO notes(relative_path, title, modified_at, extension)
+             VALUES ('Committed.md', '', '', 'md'), ('Waiting.png', '', '', 'png');",
+        )
+        .unwrap();
+        let waiting = || match index.index_status() {
+            IndexStatus::Ready {
+                markdown, images, ..
+            } => (markdown, images.pending, images.unavailable),
+            _ => panic!("expected a readable snapshot"),
+        };
+        assert_eq!(waiting(), (0, 0, 0));
+        tx.commit().unwrap();
+        assert_eq!(waiting(), (1, 1, 0));
+        let read_tx = index.conn.unchecked_transaction().unwrap();
+        assert_eq!(index.index_status(), IndexStatus::Unavailable);
+        read_tx.rollback().unwrap();
+        assert!(matches!(
+            index.attachment_worker.as_ref().unwrap().try_recv(),
+            Ok(Outcome::OcrUnavailable)
+        ));
+    }
+
+    #[test]
+    fn index_status_does_not_repair_a_dirty_or_unreadable_index() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut index = SearchIndex::open(&fixture.path().join("index.sqlite3")).unwrap();
+        index.mark_dirty();
+        assert_eq!(index.index_status(), IndexStatus::Unavailable);
+        assert!(index.dirty);
+        index.dirty = false;
+        index.conn.execute_batch("DROP TABLE notes").unwrap();
+        assert_eq!(index.index_status(), IndexStatus::Unavailable);
+        assert!(index.conn.prepare("SELECT * FROM notes").is_err());
+    }
+
+    #[test]
+    fn index_status_partitions_attachments_and_keeps_pdf_ocr_subsets() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut index = SearchIndex::open(&fixture.path().join("index.sqlite3")).unwrap();
+        let tx = index.conn.transaction().unwrap();
+        for (id, (extension, text, failed, missing)) in [
+            ("md", None, false, 0),
+            ("pdf", Some("native"), false, 0),
+            ("pdf", Some(""), false, 0),
+            ("pdf", Some(""), false, OCR_MISSING_ENGINE),
+            ("pdf", Some("native only"), false, OCR_MISSING_TOO_LARGE),
+            ("pdf", None, false, 0),
+            ("pdf", None, false, OCR_MISSING_ENGINE), // Retained flag during a retry.
+            ("pdf", Some(""), true, 0),
+            ("png", Some("recognized"), false, 0),
+            ("jpg", Some(""), false, 0),
+            ("webp", None, false, 0),
+            ("bmp", Some(""), true, 0),
+            ("gif", Some(""), true, 0), // Same failure flag for an oversized raster.
+            ("svg", None, false, 0),
+            ("svg", Some(""), false, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tx.execute(
+                "INSERT INTO notes(relative_path, title, modified_at, extension, attachment_text,
+                                   attachment_failed, attachment_ocr_missing)
+                 VALUES (?1, '', '', ?2, ?3, ?4, ?5)",
+                rusqlite::params![format!("{id}.{extension}"), extension, text, failed, missing],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+
+        for (ocr_unavailable, pending, unavailable) in [(false, 1, 0), (true, 0, 1)] {
+            index.ocr_unavailable = ocr_unavailable;
+            let IndexStatus::Ready {
+                markdown,
+                pdf,
+                images,
+            } = index.index_status()
+            else {
+                panic!("expected aggregated counts");
+            };
+            assert_eq!(markdown, 1);
+            assert_eq!(
+                pdf,
+                PdfIndexStatus {
+                    indexed: 7,
+                    completed: 4,
+                    pending: 2,
+                    failed: 1,
+                    ocr_unavailable: 1,
+                    ocr_limited: 1,
+                }
+            );
+            assert_eq!(
+                images,
+                ImageIndexStatus {
+                    indexed: 7,
+                    completed: 2,
+                    pending,
+                    failed: 2,
+                    unavailable,
+                    not_applicable: 2,
+                }
+            );
+            assert_eq!(pdf.indexed, pdf.completed + pdf.pending + pdf.failed);
+            assert!(pdf.ocr_unavailable + pdf.ocr_limited <= pdf.completed);
+            assert_eq!(
+                images.indexed,
+                images.completed + images.pending + images.failed + images.unavailable
+                    + images.not_applicable
+            );
+        }
     }
 
     fn write_pdf(root: &Path, path: &str, text: &str) {

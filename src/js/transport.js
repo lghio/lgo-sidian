@@ -427,10 +427,20 @@ export async function saveFileStyles(styles, expectedRoot) {
     : request('PUT', '/api/file-styles', styles);
 }
 
+function vaultQuery(expectedRoot) {
+  return expectedRoot ? `?${new URLSearchParams({ expectedRoot })}` : '';
+}
+
+/** Agrégats de l'index déjà en mémoire ; ne lance ni recherche ni reconstruction. */
+export function getIndexStatus(expectedRoot) {
+  return IS_TAURI ? invoke('get_index_status_cmd', { expectedRoot })
+    : request('GET', `/api/index/status${vaultQuery(expectedRoot)}`, undefined, { cache: 'no-store' });
+}
+
 export async function reindexVault(expectedRoot) {
   return IS_TAURI
     ? invoke('reindex_vault_cmd', { expectedRoot })
-    : request('POST', '/api/reindex', {});
+    : request('POST', '/api/reindex', { expectedRoot });
 }
 
 /**

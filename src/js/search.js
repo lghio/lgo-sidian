@@ -157,6 +157,8 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
   async function runSearch(quiet = false) {
     clearTimeout(timer);
     timer = null;
+    // Un minuteur peut s'exécuter avant l'événement `close` natif.
+    if (!dialog.open) return;
     const query = input.value.trim();
     const current = ++generation;
     if (!query) {
@@ -172,13 +174,13 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
     if (!quiet) setStatus('searchLoading');
     try {
       const response = await searchNotes(query, SEARCH_RESULT_LIMIT);
-      if (current !== generation) return;
+      if (current !== generation || !dialog.open) return;
       renderResults(response);
       if ((response.pdfPending || (response.ocrPending && !response.ocrUnavailable)) && dialog.open) {
         timer = setTimeout(() => runSearch(true), 1500);
       }
     } catch {
-      if (current !== generation) return;
+      if (current !== generation || !dialog.open) return;
       results.replaceChildren();
       setStatus('searchError');
       setIndexStatus();

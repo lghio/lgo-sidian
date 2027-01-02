@@ -31,7 +31,7 @@ use lgo_sidian_lib::core::file_styles::{
     file_styles_from_value, load_file_styles, save_file_styles, FILE_STYLES_CORRUPT,
     FILE_STYLES_UNAVAILABLE, INVALID_FILE_STYLES,
 };
-use lgo_sidian_lib::core::indexes::VaultIndexes;
+use lgo_sidian_lib::core::indexes::{ensure_index_root, VaultIndexes};
 use lgo_sidian_lib::core::links::backlinks;
 use lgo_sidian_lib::core::mentions::{
     link_mention, outgoing_links, unlinked_mentions, LinkMentionRequest,
@@ -46,6 +46,7 @@ use lgo_sidian_lib::core::preferences::{
     ensure_config_dir, load_preferences, save_preferences, PreferenceIdentity, Preferences,
 };
 use lgo_sidian_lib::core::render::{render_markdown, render_note_markdown};
+use lgo_sidian_lib::core::search::IndexStatus;
 use lgo_sidian_lib::core::tags::{
     load_tag_tree, save_tag_tree, tag_tree_from_value, INVALID_TAG_TREE, TAG_TREE_CORRUPT,
     TAG_TREE_UNAVAILABLE,
@@ -1111,7 +1112,57 @@ async fn search(
     }
 }
 
-async fn reindex(State(st): State<Arc<ServerState>>) -> Response {
+fn index_root_error(error: &str) -> Response {
+    if error.starts_with("VAULT_CHANGED:") {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "VAULT_CHANGED", "code": "VAULT_CHANGED" })),
+        )
+            .into_response();
+    }
+    preferences_error(StatusCode::BAD_REQUEST, "invalid_expected_root")
+}
+
+async fn get_index_status(
+    State(st): State<Arc<ServerState>>,
+    query: Result<Query<ExpectedVault>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return index_root_error("invalid_expected_root");
+    };
+    if let Err(error) = ensure_index_root(&st.root, &query.expected_root) {
+        return index_root_error(&error);
+    }
+    let status = tokio::task::spawn_blocking(move || {
+        st.indexes
+            .lock()
+            .map_or(IndexStatus::Unavailable, |indexes| indexes.index_status())
+    })
+    .await
+    .unwrap_or(IndexStatus::Unavailable);
+    Json(status).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReindexBody {
+    expected_root: Option<String>,
+}
+
+async fn reindex(
+    State(st): State<Arc<ServerState>>,
+    payload: Result<Option<Json<ReindexBody>>, JsonRejection>,
+) -> Response {
+    let expected_root = match payload {
+        Ok(Some(Json(body))) => body.expected_root,
+        Ok(None) => None,
+        Err(_) => return preferences_error(StatusCode::BAD_REQUEST, "invalid_reindex_request"),
+    };
+    if let Some(expected_root) = expected_root.as_deref() {
+        if let Err(error) = ensure_index_root(&st.root, expected_root) {
+            return index_root_error(&error);
+        }
+    }
     match indexed_mutation(st, |indexes, root| indexes.reindex(root)).await {
         Ok(status) => Json(status).into_response(),
         Err(error) => search_error(error),
@@ -1288,6 +1339,14 @@ async fn put_file_styles(
 }
 
 fn build_app(st: Arc<ServerState>) -> Router {
+    let auth_layer = middleware::from_fn_with_state(st.clone(), auth);
+    // Keep even auth and query errors on this route out of HTTP caches.
+    let index_status = Router::new()
+        .route("/api/index/status", get(get_index_status))
+        .route_layer(auth_layer.clone())
+        .route_layer(middleware::map_response(|response: Response| async {
+            ([(header::CACHE_CONTROL, "no-store")], response).into_response()
+        }));
     Router::new()
         .route("/api/health", get(health))
         .route("/api/info", get(info))
@@ -1349,7 +1408,8 @@ fn build_app(st: Arc<ServerState>) -> Router {
             "/api/preferences",
             get(get_preferences).put(put_preferences),
         )
-        .layer(middleware::from_fn_with_state(st.clone(), auth))
+        .layer(auth_layer)
+        .merge(index_status)
         .with_state(st)
 }
 
@@ -2522,14 +2582,11 @@ mod tests {
     }
 
     fn search_fixture(token: &str) -> (Arc<ServerState>, Router, PathBuf) {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let base = tempfile::Builder::new()
+            .prefix("lgo-sidian-search-http-")
+            .tempdir()
             .unwrap()
-            .as_nanos();
-        let base = std::env::temp_dir().join(format!(
-            "lgo-sidian-search-http-{}-{unique}",
-            std::process::id()
-        ));
+            .keep();
         let root = base.join("vault");
         let config_dir = base.join("config");
         let index_dir = base.join("index");
@@ -2547,6 +2604,137 @@ mod tests {
         });
         let app = build_app(state.clone());
         (state, app, base)
+    }
+
+    fn index_status_uri(root: &FsPath) -> String {
+        use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+
+        format!(
+            "/api/index/status?expectedRoot={}",
+            utf8_percent_encode(&display_path(root), NON_ALPHANUMERIC)
+        )
+    }
+
+    #[tokio::test]
+    async fn index_status_http_authenticates_and_guards_the_root_without_opening_index() {
+        let token = "test-index-status-http-token";
+        let (state, app, base) = search_fixture(token);
+        for bearer in [None, Some("wrong-test-token")] {
+            let response = send(app.clone(), Method::GET, "/api/index/status", bearer).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+        for invalid in [
+            "/api/index/status",
+            "/api/index/status?expectedRoot=%20",
+            "/api/index/status?expectedRoot=first&expectedRoot=second",
+        ] {
+            let response = send(app.clone(), Method::GET, invalid, Some(token)).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                json_body(response).await,
+                serde_json::json!({"error": "invalid_expected_root"})
+            );
+        }
+        let stale = index_status_uri(&base.join("retired vault"));
+        let response = send(app.clone(), Method::GET, &stale, Some(token)).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!({"error": "VAULT_CHANGED", "code": "VAULT_CHANGED"})
+        );
+
+        let uri = index_status_uri(&state.root);
+        let response = send(app, Method::GET, &uri, Some(token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!({"state": "unavailable"})
+        );
+        assert!(!base.join("index/index.sqlite3").exists());
+        drop(state);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn index_status_http_matches_core_and_fixture_aggregates() {
+        let token = "test-index-aggregates-http-token";
+        let (state, app, base) = search_fixture(token);
+        with_indexes(&state, |indexes, root| indexes.search(root).map(|_| ())).unwrap();
+        // Seed committed results deterministically, without an OCR provider or pump.
+        let conn = rusqlite::Connection::open(base.join("index/index.sqlite3")).unwrap();
+        conn.execute_batch(
+            "BEGIN;
+             INSERT INTO notes(relative_path, title, modified_at, extension, attachment_text,
+                               attachment_failed, attachment_ocr_missing)
+             VALUES ('Native.pdf', '', '', 'pdf', 'test', 0, 0),
+                    ('Engine.pdf', '', '', 'pdf', '', 0, 1),
+                    ('Limit.pdf', '', '', 'pdf', '', 0, 2),
+                    ('Pending.pdf', '', '', 'pdf', NULL, 0, 1),
+                    ('Failure.pdf', '', '', 'pdf', '', 1, 0),
+                    ('Empty.png', '', '', 'png', '', 0, 0),
+                    ('Pending.jpg', '', '', 'jpg', NULL, 0, 0),
+                    ('Failure.bmp', '', '', 'bmp', '', 1, 0),
+                    ('Vector.svg', '', '', 'svg', NULL, 0, 0);
+             COMMIT;",
+        )
+        .unwrap();
+        drop(conn);
+        fs::write(base.join("vault/Not indexed.md"), "test only").unwrap();
+
+        let uri = index_status_uri(&state.root);
+        let response = send(app, Method::GET, &uri, Some(token)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = json_body(response).await;
+        let core = state.indexes.lock().unwrap().index_status();
+        assert_eq!(body, serde_json::to_value(core).unwrap());
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "state": "ready", "markdown": 1,
+                "pdf": {"indexed": 5, "completed": 3, "pending": 1, "failed": 1,
+                        "ocrUnavailable": 1, "ocrLimited": 1},
+                "images": {"indexed": 4, "completed": 1, "pending": 1, "failed": 1,
+                           "unavailable": 0, "notApplicable": 1},
+            })
+        );
+        drop(state);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn index_status_http_reindex_guard_is_optional_but_rejects_stale_roots() {
+        let token = "test-index-reindex-http-token";
+        let (state, app, base) = search_fixture(token);
+        assert!(!base.join("index/index.sqlite3").exists());
+        let response = send_json(
+            app.clone(),
+            Method::POST,
+            "/api/reindex",
+            Some(token),
+            serde_json::json!({"expectedRoot": display_path(&base.join("retired vault"))}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(response).await["code"], "VAULT_CHANGED");
+        assert!(!base.join("index/index.sqlite3").exists());
+
+        for payload in [
+            serde_json::json!({}),
+            serde_json::json!({"expectedRoot": display_path(&state.root)}),
+        ] {
+            let response =
+                send_json(app.clone(), Method::POST, "/api/reindex", Some(token), payload).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(json_body(response).await["notesIndexed"], 1);
+        }
+        drop(app);
+        drop(state);
+        let _ = fs::remove_dir_all(base);
     }
 
     #[tokio::test]

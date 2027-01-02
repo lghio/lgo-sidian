@@ -1,7 +1,7 @@
 {
   "name": "lgo-sidian",
   "private": true,
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Éditeur Markdown local-first (remplacement Obsidian) — Tauri v2 + Rust",
   "type": "module",
   "scripts": {

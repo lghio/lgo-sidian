@@ -47,6 +47,5 @@ export function initOcrSettings({ getOcrStatus, t, documentRef = document } = {}
     if (current === generation) engine.textContent = describeOcrStatus(value, t);
   }
 
-  documentRef.getElementById('settingsBtn')?.addEventListener('click', () => { void refresh(); });
   return { refresh };
 }

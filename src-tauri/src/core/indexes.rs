@@ -3,11 +3,22 @@
 use std::path::{Path, PathBuf};
 
 use super::ocr::OcrConfig;
-use super::search::{ReindexStatus, SearchIndex};
+use super::search::{IndexStatus, ReindexStatus, SearchIndex};
 use super::tags::TagIndex;
 use super::tasks::TaskIndex;
 use super::types::{NoteContent, NoteMeta};
 use super::vault::{display_path, normalize_public_note, public_note_path};
+
+/// Compare the root identifier issued to the client without resolving a path on disk.
+pub fn ensure_index_root(root: &Path, expected_root: &str) -> Result<(), String> {
+    if expected_root.trim().is_empty() {
+        return Err("invalid_expected_root".into());
+    }
+    if expected_root != display_path(root) {
+        return Err("VAULT_CHANGED: L'opération appartient à un autre vault.".into());
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 pub struct VaultIndexes {
@@ -38,6 +49,14 @@ impl VaultIndexes {
             self.rebuild_search = false;
         }
         Ok(self.search.as_mut().unwrap())
+    }
+
+    /// A status read must never use the lazy `search` accessor.
+    pub fn index_status(&self) -> IndexStatus {
+        match &self.search {
+            Some(index) if !self.rebuild_search => index.index_status(),
+            _ => IndexStatus::Unavailable,
+        }
     }
 
     /// OCR limits for attachment extraction (`LGO_SIDIAN_OCR_MAX_FILE_MB`, both shells).
@@ -156,5 +175,42 @@ impl VaultIndexes {
             index.poll_attachment_text(root)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_status_distinguishes_absent_invalidated_and_open_empty_index() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("vault");
+        std::fs::create_dir(&root).unwrap();
+        let path = fixture.path().join("index.sqlite3");
+        let mut indexes = VaultIndexes::new(Some(path.clone()));
+        assert_eq!(
+            VaultIndexes::default().index_status(),
+            IndexStatus::Unavailable
+        );
+        assert_eq!(indexes.index_status(), IndexStatus::Unavailable);
+        assert!(!path.exists());
+
+        indexes.search(&root).unwrap();
+        let zero = serde_json::json!({
+            "state": "ready", "markdown": 0,
+            "pdf": {"indexed": 0, "completed": 0, "pending": 0, "failed": 0,
+                    "ocrUnavailable": 0, "ocrLimited": 0},
+            "images": {"indexed": 0, "completed": 0, "pending": 0, "failed": 0,
+                       "unavailable": 0, "notApplicable": 0},
+        });
+        assert_eq!(serde_json::to_value(indexes.index_status()).unwrap(), zero);
+        std::fs::write(root.join("Unreconciled.md"), "test only").unwrap();
+        assert_eq!(serde_json::to_value(indexes.index_status()).unwrap(), zero);
+
+        indexes.invalidate_search();
+        assert!(path.exists());
+        assert_eq!(indexes.index_status(), IndexStatus::Unavailable);
+        assert!(indexes.search.is_none());
     }
 }

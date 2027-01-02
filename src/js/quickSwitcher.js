@@ -1,12 +1,11 @@
 import { getLanguage, t } from './i18n.js';
 import { MESSAGES } from './messages.js';
-import { commandShortcutLabel, isMacPlatform } from './shortcuts.js';
+import { commandShortcutLabel, isMacPlatform, matchesCommand } from './shortcuts.js';
 
 const normalize = (value) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 
 export function isSwitcherShortcut(event) {
-  return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
-    && !event.isComposing && event.key?.toLowerCase() === 'p';
+  return matchesCommand(event, 'switcher');
 }
 
 function score(text, term) {
