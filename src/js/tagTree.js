@@ -1,6 +1,7 @@
 // Arborescence de tags : fonctions pures (aucun accès DOM ni réseau).
-// Les nœuds de configuration ont la forme { id, label, tag, children } ; les
-// nœuds résolus par le backend ajoutent { count, notes: [{ relativePath, name }] }.
+// Les nœuds de configuration ont la forme { id, label, tag, children }, où tag
+// contient un ou plusieurs tags séparés par des virgules. Les nœuds résolus
+// ajoutent { count, notes: [{ relativePath, name }] }.
 // Chaque opération renvoie un NOUVEAU tableau, ou le même si elle est sans effet.
 
 export const TAG_TREE_VERSION = 1;
@@ -28,6 +29,23 @@ export function normalizeTag(raw) {
     if (/\s/u.test(ch) || TAG_FORBIDDEN.includes(ch)) return '';
   }
   return tag;
+}
+
+export function normalizeTagQuery(raw) {
+  const tags = new Set();
+  for (const group of raw.split(',')) {
+    for (const part of group.trim().split(/\s+/u)) {
+      const tag = normalizeTag(part);
+      if (!tag) return '';
+      tags.add(tag);
+    }
+  }
+  const query = [...tags].join(',');
+  return [...query].length <= MAX_TAG_CHARS ? query : '';
+}
+
+export function formatTagQuery(query) {
+  return query.split(',').map((tag) => `#${tag}`).join(', ');
 }
 
 /** Libellé rogné et valide, ou '' (vide, trop long, caractères de contrôle). */
@@ -182,10 +200,11 @@ export function toConfig(nodes) {
 export function filterTagTree(nodes, query) {
   const q = String(query ?? '').trim().toLowerCase();
   if (!q) return nodes;
+  const tags = normalizeTagQuery(q) || q.replace(/^#/, '');
   const walk = (list) => {
     const out = [];
     for (const node of list || []) {
-      const matches = node.label.toLowerCase().includes(q) || node.tag.includes(q.replace(/^#/, ''));
+      const matches = node.label.toLowerCase().includes(q) || node.tag.includes(tags);
       const notes = matches
         ? node.notes || []
         : (node.notes || []).filter((note) => note.relativePath.toLowerCase().includes(q));

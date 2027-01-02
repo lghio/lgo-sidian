@@ -59,6 +59,22 @@ pub fn normalize_tag(raw: &str) -> Option<String> {
     Some(tag.to_lowercase())
 }
 
+fn normalize_tag_query(raw: &str) -> Option<String> {
+    let mut tags = Vec::new();
+    let mut length = 0;
+    for part in raw.split(',') {
+        let tag = normalize_tag(part)?;
+        if !tags.contains(&tag) {
+            length += tag.chars().count() + usize::from(!tags.is_empty());
+            if length > MAX_TAG_CHARS {
+                return None;
+            }
+            tags.push(tag);
+        }
+    }
+    Some(tags.join(","))
+}
+
 /// Tags normalisés d'une note (frontmatter + corps), dédupliqués et triés.
 pub fn extract_note_tags(content: &str) -> BTreeSet<String> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
@@ -318,17 +334,32 @@ impl TagIndex {
         map
     }
 
-    /// Résout l'arbre : chaque nœud liste à plat les notes portant exactement
-    /// son tag, triées par nom (puis chemin). Un enfant ne filtre que sur son tag.
+    /// Chaque nœud liste les notes portant tous ses tags exacts, triées par nom
+    /// puis chemin. Un enfant applique uniquement ses propres tags.
     pub fn resolve(&self, tree: &TagTree) -> ResolvedTagTree {
+        fn matching_notes(tag: &str, map: &BTreeMap<&str, Vec<&str>>) -> Vec<TaggedNote> {
+            let Some(mut lists) = tag
+                .split(',')
+                .map(|tag| map.get(tag))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Vec::new();
+            };
+            lists.sort_unstable_by_key(|paths| paths.len());
+            let (smallest, others) = lists.split_at(1);
+            // notes_by_tag remplit chaque liste dans l'ordre des chemins.
+            smallest[0]
+                .iter()
+                .filter(|path| others.iter().all(|paths| paths.binary_search(path).is_ok()))
+                .map(|path| TaggedNote::new(path))
+                .collect()
+        }
+
         fn resolve_nodes(nodes: &[TagTreeNode], map: &BTreeMap<&str, Vec<&str>>) -> Vec<ResolvedTagNode> {
             nodes
                 .iter()
                 .map(|node| {
-                    let mut notes: Vec<TaggedNote> = map
-                        .get(node.tag.as_str())
-                        .map(|paths| paths.iter().map(|path| TaggedNote::new(path)).collect())
-                        .unwrap_or_default();
+                    let mut notes = matching_notes(&node.tag, map);
                     notes.sort_by(|a, b| {
                         a.name
                             .to_lowercase()
@@ -435,8 +466,9 @@ fn valid_node_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Validation stricte et normalisation (libellé rogné, tag en minuscules sans
-/// `#`). Retourne `invalid_tag_tree` au premier défaut.
+/// Validation stricte et normalisation (libellé rogné, tags distincts en
+/// minuscules sans `#`, séparés par des virgules). Retourne `invalid_tag_tree`
+/// au premier défaut.
 pub fn validate_tag_tree(tree: TagTree) -> Result<TagTree, &'static str> {
     fn walk(
         nodes: Vec<TagTreeNode>,
@@ -460,7 +492,7 @@ pub fn validate_tag_tree(tree: TagTree) -> Result<TagTree, &'static str> {
             {
                 return Err(INVALID_TAG_TREE);
             }
-            let tag = normalize_tag(&node.tag).ok_or(INVALID_TAG_TREE)?;
+            let tag = normalize_tag_query(&node.tag).ok_or(INVALID_TAG_TREE)?;
             let children = walk(node.children, depth + 1, count, ids)?;
             out.push(TagTreeNode {
                 id: node.id,
@@ -725,6 +757,31 @@ mod tests {
     }
 
     #[test]
+    fn saved_tag_query_requires_all_exact_tags_and_leaves_children_independent() {
+        let (_dir, root) = fixture();
+        let mut index = TagIndex::build(&root).unwrap();
+        index.upsert_note("Codir.md", "Note #codir");
+        index.upsert_note("Descendant.md", "Note #orga/rh #codir");
+        let requested = tree(vec![
+            node(
+                "both",
+                "Orga et Codir",
+                " #Orga, codir , #ORGA ",
+                vec![node("child", "Codir", "codir", vec![])],
+            ),
+            node("missing", "Absent", "orga,absent", vec![]),
+        ]);
+        save_tag_tree(&root, requested).unwrap();
+        let resolved = index.resolve(&load_tag_tree(&root).unwrap());
+        let both = &resolved.nodes[0];
+        assert_eq!(both.tag, "orga,codir");
+        assert_eq!(both.count, 1);
+        assert_eq!(both.notes[0].relative_path, "Dossier/Beta.md");
+        assert_eq!(both.children[0].count, 3);
+        assert!(resolved.nodes[1].notes.is_empty());
+    }
+
+    #[test]
     fn corrupt_file_is_reported_and_never_overwritten() {
         let (_dir, root) = fixture();
         fs::create_dir_all(root.join(BOOKMARKS_DIR)).unwrap();
@@ -750,6 +807,15 @@ mod tests {
         assert_eq!(invalid(tree(vec![node("a", &"l".repeat(MAX_LABEL_CHARS + 1), "x", vec![])])), INVALID_TAG_TREE);
         assert_eq!(invalid(tree(vec![node("a", "A", "a b", vec![])])), INVALID_TAG_TREE);
         assert_eq!(invalid(tree(vec![node("a", "A", "#", vec![])])), INVALID_TAG_TREE);
+        for tag in [
+            "orga,",
+            ",codir",
+            "orga,,codir",
+            "orga, mauvais tag",
+            &format!("a,{}", "b".repeat(MAX_TAG_CHARS - 1)),
+        ] {
+            assert_eq!(invalid(tree(vec![node("a", "A", tag, vec![])])), INVALID_TAG_TREE);
+        }
         assert_eq!(invalid(tree(vec![node("a b", "A", "x", vec![])])), INVALID_TAG_TREE);
         assert_eq!(
             invalid(tree(vec![node("a", "A", "x", vec![node("a", "B", "y", vec![])])])),

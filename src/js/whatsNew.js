@@ -1,15 +1,43 @@
 // Notes de version utilisateur, bilingues (source unique du panneau « Nouveautés »).
 // Règle : chaque fonctionnalité visible ajoute UNE ligne FR/EN courte et fonctionnelle
-// dans l'entrée `unreleased` ; à la publication, `unreleased` devient la version + date.
+// dans l'entrée `unreleased` (à recréer en tête si besoin) ; au bump, dater les lignes retenues sous la nouvelle version.
 // Le journal technique détaillé reste CHANGELOG.md.
 
 export const WHATS_NEW = [
   {
-    version: 'unreleased',
+    version: '0.10.0',
+    date: '2027-01-02',
     items: [
+      { fr: 'Au démarrage, l’application vérifie les mises à jour sans vous interrompre : une pastille sur la cloche, tout à droite en haut, signale une nouvelle version. Cliquez dessus pour comparer votre version à la nouvelle et mettre à jour.', en: 'At startup, the app checks for updates without interrupting you: a dot on the bell at the top right signals a new version. Click it to compare your version with the new one and update.' },
+      { fr: 'Dashboard Navigator rouvre plus vite sur sa dernière liste et la met à jour en arrière-plan.', en: 'Dashboard Navigator reopens faster with its latest list and refreshes it in the background.' },
+      { fr: 'Ouvrez Galerie à côté de Dashboard Navigator pour filtrer, trier et parcourir les images du coffre en grand.', en: 'Open Gallery next to Dashboard Navigator to filter, sort, and browse full-size vault images.' },
+      { fr: 'Dans Galerie, combinez les filtres dossier et format (JPG/JPEG regroupés), choisissez la taille, zoomez à 100 %, révélez, copiez ou déplacez l’image. Au retour, les miniatures déjà chargées s’affichent sans relecture.', en: 'In Gallery, combine folder and format filters (JPG/JPEG grouped), choose a thumbnail size, zoom to 100%, and reveal, copy or move the image. When you return, already-loaded thumbnails appear without another read.' },
+      { fr: 'Le logo d’À propos apparaît aussi sur l’application Windows, dans la barre web et dans l’onglet du navigateur.', en: 'The About logo now also appears on the Windows app, in the web toolbar and in the browser tab.' },
+      { fr: 'Les quatre modes de l’éditeur ont leur propre icône dans la barre et une section dans la palette.', en: 'The four editor modes have their own toolbar icons and a section in the command palette.' },
+      { fr: 'Retrouvez Dashboard Navigator et Indexation avec leurs icônes dans le groupe Exploration et indexation.', en: 'Find Dashboard Navigator and Indexing with their own icons in the Navigation and indexing group.' },
+      { fr: 'En web, saisissez le token dans Paramètres → Connexion serveur. Un refus vous guide pour corriger le token et mettre un éventuel brouillon en lieu sûr.', en: 'On the web, enter the token in Settings → Server connection. If access is denied, the app explains how to fix the token and keep any draft safe.' },
+      { fr: 'Depuis la recherche, ouvrez Indexation sans reconstruire l’index.', en: 'Open Indexing directly from search without rebuilding the index.' },
+      { fr: 'Indexation affiche les dix derniers fichiers indexés.', en: 'Indexing shows the ten most recently indexed files.' },
+      { fr: 'Reconstruire l’index affiche une barre de progression, puis l’avancement de l’extraction du texte PDF et OCR, mis à jour automatiquement.', en: 'Rebuilding the index shows a progress bar, then the progress of PDF and OCR text extraction, updated automatically.' },
+      { fr: 'Dans Fichiers, le filtre surligne les lignes des fichiers et dossiers correspondants.', en: 'In Files, filtering highlights matching file and folder rows.' },
+      { fr: 'Dans Tags, triez les notes de chaque entrée par nom ou date de modification, dans les deux sens, comme dans Favoris.', en: 'In Tags, sort the notes in each entry by name or last modified date, in either direction, just like Favorites.' },
+      { fr: 'Dans Tags, ajoutez une entrée comme « #p1, #lgo » pour lister les notes portant les deux tags.', en: 'In Tags, add an entry like “#p1, #lgo” to list notes with both tags.' },
+      { fr: 'Créez une note, un dessin Excalidraw ou draw.io, ou importez un diagramme depuis la barre du haut.', en: 'Create a note, an Excalidraw or draw.io drawing, or import a diagram from the top bar.' },
+      { fr: 'Changez de vue avec les onglets en haut du panneau, effacez le filtre avec × et inversez le tri dans Favoris et Diagrammes.', en: 'Switch views using the tabs at the top of the panel, clear the filter with ×, and reverse the sort order in Bookmarks and Diagrams.' },
+      { fr: 'Paramètres, Nouveautés et À propos s’ouvrent en onglets ; les paramètres ont un menu de rubriques et une recherche.', en: 'Settings, What’s new and About open as tabs; Settings has a section menu and a search box.' },
+      { fr: 'Ouvrez l’Aide avec l’icône « ? », juste avant À propos.', en: 'Open Help with the “?” icon just before About.' },
+      { fr: 'Les miniatures disponibles sont de nouveau visibles dans Diagrammes → Grille.', en: 'Available thumbnails are visible again in Diagrams → Grid.' },
+      { fr: 'Les diagrammes affichent le logo officiel de Mermaid, draw.io ou Excalidraw.', en: 'Diagrams now show the official Mermaid, draw.io or Excalidraw logo.' },
       { fr: 'Si l’OCR local est configuré, la recherche trouve aussi du texte dans les images et les PDF scannés compatibles, sans connexion Internet.', en: 'When local OCR is configured, search also finds text in images and supported scanned PDFs, without an internet connection.' },
       { fr: 'Clic droit sur une note → « Supprimer la note… » : vérifiez son chemin, puis confirmez l’envoi à la Corbeille.', en: 'Right-click a note and choose “Delete note…”: check its path, then confirm to send it to the Recycle Bin.' },
       { fr: 'Pour copier ou déplacer une note, recherchez le dossier de destination ou créez-le sans quitter le sélecteur.', en: 'When copying or moving a note, search for the destination folder or create it without leaving the picker.' },
+      { fr: 'Nouvelle note : recherchez le dossier de destination ou créez-le avec Maj+Entrée, comme pour le déplacement.', en: 'New note: search for the destination folder or create it with Shift+Enter, as when moving a note.' },
+      { fr: 'Fichiers : N1 et N2 déplient l’arbre jusqu’au premier ou au deuxième niveau de dossiers.', en: 'Files: N1 and N2 expand the tree to the first or second folder level.' },
+      { fr: 'Dans Fichiers, les dossiers ont une icône ouverte ou fermée à côté du chevron ; les notes, PDF et images ont aussi une icône par défaut. Vos icônes personnalisées restent prioritaires.', en: 'In Files, folders show an open or closed icon next to the chevron; notes, PDFs and images also have default icons. Your custom icons still take priority.' },
+      { fr: 'Fermer la recherche empêche ses résultats tardifs de réapparaître.', en: 'Closing search prevents late results from reappearing.' },
+      { fr: 'Ouvrez une note sans quitter Favoris ou Tags. Clic droit → « Révéler dans la vue Fichiers » la surligne sans l’ouvrir.', en: 'Open a note without leaving Bookmarks or Tags. Right-click and choose “Reveal in Files view” to highlight it without opening it.' },
+      { fr: 'Ouvrez un diagramme sans quitter Diagrammes. Clic droit → « Révéler dans la vue Fichiers » pour le retrouver dans l’arborescence.', en: 'Open a diagram without leaving Diagrams. Right-click and choose “Reveal in Files view” to find it in the tree.' },
+      { fr: 'Clic droit sur une image → « Déplacer vers… » pour choisir ou créer le dossier de destination.', en: 'Right-click an image and choose “Move file to…” to select or create a destination folder.' },
     ],
   },
   {

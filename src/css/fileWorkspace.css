@@ -15,6 +15,20 @@
 .file-tab.active { border-bottom: 2px solid var(--accent); background: var(--bg-sidebar); }
 .file-tab-close { flex: none; width: 30px; font-size: 17px; }
 .file-folder-row { position: relative; }
+
+/* La teinte couvre aussi les actions de la ligne, sans remplacer la sélection. */
+.file-filter-match { background-color: var(--mark-bg); border-radius: var(--radius); }
+.file-filter-match > :is(.tree-folder, .note-item:not([aria-current="true"])),
+.file-filter-match > .file-context-trigger:not(:hover, [aria-expanded="true"]) {
+  background-color: transparent;
+}
+.file-filter-match > :is(.tree-folder, .note-item:not([aria-current="true"])):hover {
+  background-color: color-mix(in srgb, var(--mark-bg) 80%, var(--hover-bg));
+}
+.file-filter-match > .tree-folder :is(.tree-arrow, .tree-count) { color: var(--text); }
+.file-filter-match > .note-item .note-sub { opacity: 1; }
+.file-filter-match > .note-item[aria-current="true"]:focus-visible { outline-color: var(--accent-text); }
+
 .has-file-context > .tree-folder { padding-right: 35px; }
 .has-file-context > .note-item { padding-right: 64px; }
 .has-file-context > .note-bookmark { right: 33px; }
@@ -34,7 +48,10 @@
 .attachment-settings #attachmentSubfolder { width: 100%; margin-top: 4px; }
 .attachment-settings #attachmentSubfolder:disabled { opacity: .6; }
 .attachment-settings .hint:empty { display: none; }
-#newNoteFolder { width: 100%; }
+#newNoteFolderInput { width: 100%; box-sizing: border-box; }
+#newNoteFolders { max-height: min(36vh, 280px); }
+#newNoteFolders .search-result { min-height: 44px; justify-content: center; }
+#newNoteDialog .dialog-actions { flex-wrap: wrap; }
 @media (pointer: coarse) {
   .file-context-trigger { min-width: 36px; min-height: 36px; }
   .has-file-context > .tree-folder, .has-file-context > .note-item { min-height: 38px; }

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { canOpenDashboardFile } from '../src/js/dashboardCatalog.js';
 import {
   buildDiagramTree, countTreeItems, diagramDragText, diagramFileKind, diagramLinkText, diagramRenameSuffix,
-  diagramTitle, extractMermaidBlock, filterCatalog, groupByFolder, normalizeCatalog, onlyNativeDiagrams,
+  diagramRevealTarget, diagramTitle, extractMermaidBlock, filterCatalog, groupByFolder, normalizeCatalog, onlyNativeDiagrams,
   ownLineInsertion, readDiagramViewPrefs, sortCatalog, suggestDiagramPath, thumbnailSource, touchesDiagramView,
   writeDiagramViewPrefs,
 } from '../src/js/diagrams/sidebarModel.js';
@@ -148,6 +148,7 @@ test('extracts the Mermaid block at the fence line, in quotes, lists and tilde f
   assert.equal(extractMermaidBlock(text, 3), null); // pas une clôture
   assert.equal(extractMermaidBlock(text, 99), null);
   assert.equal(extractMermaidBlock('\uFEFF```mermaid\nflowchart LR\n', 1), 'flowchart LR'); // non fermé
+  assert.equal(extractMermaidBlock('```Mermaid\nflowchart LR\n```', 1), 'flowchart LR'); // accepté par le catalogue Rust
   assert.equal(extractMermaidBlock('```mermaidx\nA\n```', 1), null);
 });
 
@@ -198,6 +199,20 @@ test('watcher paths: which events refresh the view and which skip the note reloa
   assert.equal(onlyNativeDiagrams(['a.drawio', 'b.drawio.svg']), false);
   assert.equal(onlyNativeDiagrams(['a.excalidraw.md']), false);
   assert.equal(onlyNativeDiagrams([]), false);
+});
+
+test('"Reveal in Files view" targets only entries listed in the file tree', () => {
+  const entry = (path) => catalog.find((item) => item.relativePath === path);
+  assert.deepEqual(diagramRevealTarget(entry('Notes/Archi 2.md')), { path: 'Notes/Archi 2.md', attachment: false });
+  assert.deepEqual(diagramRevealTarget(entry('Plans/Croquis.excalidraw.md')),
+    { path: 'Plans/Croquis.excalidraw.md', attachment: false });
+  assert.deepEqual(diagramRevealTarget(entry('Plans/Réseau.drawio.svg')), { path: 'Plans/Réseau.drawio.svg', attachment: true });
+  assert.deepEqual(diagramRevealTarget(entry('Archive/Vieux/Carte.drawio.png')),
+    { path: 'Archive/Vieux/Carte.drawio.png', attachment: true });
+  // Diagrammes natifs : absents de l'arborescence Fichiers.
+  assert.equal(diagramRevealTarget(entry('Flux.drawio')), null);
+  assert.equal(diagramRevealTarget(entry('Plans/Salle.excalidraw')), null);
+  assert.equal(diagramRevealTarget(undefined), null);
 });
 
 test('dashboard opens native diagrams only when the diagrams module is enabled', () => {

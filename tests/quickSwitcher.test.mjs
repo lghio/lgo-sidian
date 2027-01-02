@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initQuickSwitcher, isSwitcherShortcut, switcherResults } from '../src/js/quickSwitcher.js';
+import { MODES, modeLabelKey } from '../src/js/modes.js';
 
 const notes = [
   { name: 'Projet', relativePath: 'Équipe/Projet.md' },
@@ -10,6 +11,8 @@ const commands = [
   { id: 'mode-live', labelKey: 'modeLive' },
   { id: 'new-note', labelKey: 'newNote' },
 ];
+const allModeCommands = MODES.map((mode) => ({ id: `mode-${mode}`, labelKey: modeLabelKey(mode) }));
+const cycle = { id: 'next-mode', labelKey: 'switcherNextMode' };
 
 test('quick switcher ranks accents, paths and subsequences, and matches both command translations', () => {
   assert.equal(switcherResults('prjt equipe', notes, commands)[0].path, 'Équipe/Projet.md');
@@ -44,9 +47,10 @@ function fixture() {
       emit: (key, extra) => listeners.get(key)({ preventDefault() {}, stopPropagation() {}, ...extra }),
       append(...children) { this.children.push(...children); },
       replaceChildren() { this.children.length = 0; },
+      insertAdjacentHTML(position, html) { this.insertion = { position, html }; },
       setAttribute: (name, value) => attrs.set(name, value),
       removeAttribute: (name) => attrs.delete(name),
-      scrollIntoView() {},
+      scrollIntoView(options) { this.scrollOptions = options; },
       focus() { doc.activeElement = this; },
     };
   }
@@ -129,4 +133,90 @@ test('captures the editor context before moving focus, once per palette session'
   open();
   input.emit('keydown', { key: 'Enter' });
   assert.deepEqual(chosen, [1, 3]);
+});
+
+test('default palette groups only the four contiguous mode choices and navigates across the group', () => {
+  const { dialog, input, list, status, closeButton, doc } = fixture();
+  const chosen = [];
+  let available = [commands[1], ...allModeCommands, cycle];
+  const { refresh } = initQuickSwitcher({
+    dialog, input, list, status, closeButton, getNotes: () => [], getCommands: () => available,
+    onChoose: (item) => chosen.push(item.command),
+  });
+  const open = () => doc.defaultView.emit('keydown', { key: 'p', ctrlKey: true });
+  const key = (key) => input.emit('keydown', { key });
+  open();
+  const [unrelated, group, cycleOption] = list.children;
+  const [title, ...modeOptions] = group.children;
+  assert.equal(group.attrs.get('role'), 'group');
+  assert.equal(group.attrs.get('aria-labelledby'), title.id);
+  assert.equal(title.textContent, 'Modes de l’éditeur');
+  assert.equal(title.attrs.has('role'), false);
+  assert.deepEqual(modeOptions.map((option) => option.children[0].children[0].textContent),
+    ['Édition', 'Édition en direct', 'Édition + aperçu', 'Lecture']);
+
+  const icons = new Set();
+  modeOptions.forEach((option, i) => {
+    assert.equal(option.attrs.get('role'), 'option');
+    assert.equal(option.attrs.get('aria-keyshortcuts'), `Control+${i + 1}`);
+    const { html } = option.children[0].children[0].insertion;
+    assert.match(html, /^<svg aria-hidden="true" focusable="false"/);
+    icons.add(html);
+    key('ArrowDown');
+    assert.equal(input.attrs.get('aria-activedescendant'), option.id);
+    assert.deepEqual(option.scrollOptions, { block: 'nearest' });
+    assert.equal(option.attrs.get('aria-selected'), 'true');
+  });
+  assert.equal(icons.size, 4);
+  key('ArrowDown');
+  assert.equal(cycleOption.attrs.get('aria-keyshortcuts'), 'Control+E');
+  assert.equal(cycleOption.children[0].children[0].insertion, undefined);
+  assert.equal(input.attrs.get('aria-activedescendant'), cycleOption.id);
+  key('ArrowDown');
+  assert.equal(input.attrs.get('aria-activedescendant'), unrelated.id);
+  key('ArrowUp');
+  key('Enter');
+  assert.deepEqual(chosen, ['next-mode']);
+
+  open();
+  key('ArrowDown');
+  key('ArrowDown');
+  refresh();
+  assert.equal(list.children[1].children[2].attrs.get('aria-selected'), 'true');
+  list.children[1].children[2].emit('click');
+  assert.deepEqual(chosen, ['next-mode', 'mode-live']);
+
+  for (const choices of [
+    [commands[1], cycle],
+    [allModeCommands[0], cycle, ...allModeCommands.slice(1)],
+  ]) {
+    available = choices;
+    open();
+    assert.equal(list.children.length, choices.length);
+    assert.ok(list.children.every((option) => option.attrs.get('role') === 'option'));
+    dialog.emit('cancel');
+  }
+});
+
+test('filtered results are flat, keep their ranking and retain decorative mode icons', () => {
+  const { dialog, input, list, status, closeButton, doc } = fixture();
+  const chosen = [];
+  const previewNote = { name: 'Preview', relativePath: 'Preview.md' };
+  initQuickSwitcher({
+    dialog, input, list, status, closeButton, getNotes: () => [previewNote],
+    getCommands: () => [...allModeCommands, cycle],
+    onChoose: (item) => chosen.push(item.command),
+  });
+  doc.defaultView.emit('keydown', { key: 'p', ctrlKey: true });
+  input.value = 'preview';
+  input.emit('input');
+  assert.ok(list.children.every((option) => option.attrs.get('role') === 'option'));
+  const resultLabels = list.children.map((option) => option.children[0].children[0]);
+  assert.deepEqual(resultLabels.map((label) => label.textContent), ['Preview', 'Édition en direct', 'Édition + aperçu']);
+  assert.equal(resultLabels[0].insertion, undefined);
+  for (const label of resultLabels.slice(1)) assert.match(label.insertion.html, /aria-hidden="true"/);
+  input.emit('keydown', { key: 'ArrowUp' });
+  assert.equal(input.attrs.get('aria-activedescendant'), list.children[2].id);
+  input.emit('keydown', { key: 'Enter' });
+  assert.deepEqual(chosen, ['mode-split']);
 });

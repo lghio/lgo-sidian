@@ -50,8 +50,25 @@ export function createThumbnailLoader({
 
   function drop(key) {
     const cached = cache.get(key);
-    if (cached?.url) urls.revokeObjectURL(cached.url);
+    if (cached) {
+      for (const host of cached.hosts ?? []) {
+        if (host.__thumbnailCache !== cached) continue;
+        delete host.__thumbnailCache;
+        host.dataset.state = 'fallback';
+        host.replaceChildren(...(host.__thumbnailFallback ?? []));
+      }
+      cached.hosts?.clear();
+      if (cached.url) urls.revokeObjectURL(cached.url);
+    }
     cache.delete(key);
+  }
+
+  function releaseHost(host) {
+    const cached = host.__thumbnailCache;
+    if (cached) {
+      cached.hosts?.delete(host);
+      delete host.__thumbnailCache;
+    }
   }
 
   function remember(key, cached) {
@@ -93,20 +110,22 @@ export function createThumbnailLoader({
       } catch {
         cached = { failed: true };
       }
-      if (mine !== generation || scope !== getScope()) {
+      if (mine !== generation || scope !== getScope() || host.source?.key !== source.key) {
         if (cached.url) urls.revokeObjectURL(cached.url);
         return;
       }
       remember(source.key, cached);
     }
-    paint(host, cached);
+    if (host.isConnected) paint(host, cached);
   }
 
   function paint(host, cached) {
-    if (!host.isConnected) return;
+    releaseHost(host);
     host.dataset.state = cached.url ? 'ready' : 'fallback';
     if (!cached.url) return;
-    const fallback = [...(host.childNodes ?? host.children ?? [])];
+    (cached.hosts ??= new Set()).add(host);
+    host.__thumbnailCache = cached;
+    const fallback = host.__thumbnailFallback ?? [...(host.childNodes ?? host.children ?? [])];
     const img = doc.createElement('img');
     img.alt = '';
     img.decoding = 'async';
@@ -116,6 +135,7 @@ export function createThumbnailLoader({
     img.addEventListener('error', () => {
       if (cache.get(host.source?.key) === cached) remember(host.source.key, { failed: true });
       host.dataset.state = 'fallback';
+      releaseHost(host);
       host.replaceChildren(...fallback);
     }, { once: true });
     img.src = cached.url;
@@ -124,11 +144,23 @@ export function createThumbnailLoader({
 
   /** Prépare `host` (contenant déjà l'icône de repli) pour `source` ; `null`/type icon = repli. */
   function attach(host, source) {
+    observer?.unobserve(host);
+    visible.delete(host);
+    for (let index = queue.length - 1; index >= 0; index -= 1) {
+      if (queue[index] === host) queue.splice(index, 1);
+    }
+    host.__thumbnailFallback ??= [...(host.childNodes ?? host.children ?? [])];
+    releaseHost(host);
     host.source = source;
     host.dataset.thumb = '';
-    if (!source || source.type === 'icon') host.dataset.state = 'fallback';
+    if (!source || source.type === 'icon') {
+      host.dataset.state = 'fallback';
+      host.replaceChildren(...host.__thumbnailFallback);
+    }
+    // Les cartes neuves sont encore détachées ; un cache hit se peint quand même.
     else if (cache.has(source.key)) paint(host, cache.get(source.key));
     else {
+      host.replaceChildren(...host.__thumbnailFallback);
       host.dataset.state = 'pending';
       if (observer) observer.observe(host);
       else { visible.add(host); enqueue(host); }
@@ -136,11 +168,28 @@ export function createThumbnailLoader({
     return host;
   }
 
-  /** Conteneur re-rendu ou masqué : plus d'observation ni de lecture en attente. */
-  function detach(container) {
-    for (const host of container?.querySelectorAll?.('[data-thumb]') ?? []) observer?.unobserve(host);
+  /** Conteneur rerendu ou masqué : préserve les hôtes si demandé, sans garder l'observation. */
+  function detach(container, { preserve = false } = {}) {
+    const hosts = [
+      ...(container?.dataset?.thumb !== undefined ? [container] : []),
+      ...(container?.querySelectorAll?.('[data-thumb]') ?? []),
+    ];
+    for (const host of hosts) {
+      observer?.unobserve(host);
+      if (!preserve) releaseHost(host);
+    }
     visible.clear();
     queue.length = 0;
+  }
+
+  /** Réactive les vignettes pending d'un DOM conservé pendant que son onglet était masqué. */
+  function resume(container) {
+    for (const host of container?.querySelectorAll?.('[data-thumb]') ?? []) {
+      if (host.dataset.state !== 'pending') continue;
+      if (cache.has(host.source?.key)) paint(host, cache.get(host.source.key));
+      else if (observer) observer.observe(host);
+      else { visible.add(host); enqueue(host); }
+    }
   }
 
   /** Garde seulement les clés encore présentes (catalogue relu). */
@@ -157,5 +206,5 @@ export function createThumbnailLoader({
     for (const key of [...cache.keys()]) drop(key);
   }
 
-  return { attach, detach, prune, reset, has: (key) => cache.has(key), get size() { return cache.size; } };
+  return { attach, detach, resume, prune, reset, has: (key) => cache.has(key), get size() { return cache.size; } };
 }

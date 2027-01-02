@@ -1,10 +1,12 @@
-// Dialogue Paramètres : Général (fichiers sidecar), Modules, Nouveautés
-// (whatsNew.js) et À propos. Tout le texte est inséré via textContent.
+// Onglet Paramètres (menu de rubriques à gauche) et contenus des onglets
+// Nouveautés (whatsNew.js) et À propos. Tout le texte est inséré via textContent.
 
 import { getLanguage, t } from './i18n.js';
 import { WHATS_NEW } from './whatsNew.js';
 
-export const SETTINGS_TABS = ['general', 'modules', 'whats-new', 'about'];
+export const SETTINGS_SECTIONS = ['appearance', 'files', 'spellcheck', 'attachments', 'drawings', 'search', 'modules', 'server-connection'];
+const PREVIOUS = new Set(['ArrowUp', 'ArrowLeft']);
+const NEXT = new Set(['ArrowDown', 'ArrowRight']);
 export const REPOSITORY_URL = 'https://github.com/lghio/lgo-sidian';
 
 /** Version et date de build injectées par Vite (`define`) ; absentes sous Node. */
@@ -41,19 +43,47 @@ export function renderWhatsNew(container, entries = WHATS_NEW, language = getLan
   }
 }
 
+/** Minuscules sans accents ni espaces multiples, pour une recherche tolérante. */
+export function normalizeSearch(text) {
+  return String(text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Filtre les paramètres : `sections` = [{ id, label, items: [texte…] }].
+ * Tous les mots doivent figurer dans le libellé de rubrique ou dans l'élément ;
+ * une rubrique dont le nom correspond garde tous ses éléments.
+ * Retourne Map<id, index des éléments retenus> (rubriques sans résultat absentes).
+ */
+export function matchSettings(query, sections) {
+  const words = normalizeSearch(query).split(' ').filter(Boolean);
+  const result = new Map();
+  if (!words.length) return result;
+  for (const { id, label, items } of sections) {
+    const title = normalizeSearch(label);
+    const kept = [];
+    items.forEach((item, index) => {
+      const text = `${title} ${normalizeSearch(item)}`;
+      if (words.every((word) => text.includes(word))) kept.push(index);
+    });
+    if (kept.length) result.set(id, kept);
+  }
+  return result;
+}
+
 export function initSettings({
-  dialog, closeButton, tabs, panels, sidecarToggle, whatsNew, about,
+  tabs, panels, sidecarToggle, whatsNew, about, search, searchStatus,
   isSidecarShown, onSidecarChange, getRuntimeInfo, openExternal,
   moduleToggles = [], isModuleEnabled, onModuleChange,
   themeSelect, themeStatus, getTheme, onThemeChange,
 }) {
-  const availableTabs = SETTINGS_TABS.filter((tab) => tabs.some((button) => button.dataset.settingsTab === tab));
-  const defaultTab = availableTabs[0] ?? 'general';
+  const sections = SETTINGS_SECTIONS.filter((id) => tabs.some((button) => button.dataset.settingsTab === id));
+  const defaultSection = sections[0] ?? SETTINGS_SECTIONS[0];
   const toggles = isModuleEnabled && onModuleChange ? [...moduleToggles] : [];
-  let selected = defaultTab;
+  let selected = defaultSection;
+  let aboutToken = 0;
 
-  function select(tab) {
-    selected = availableTabs.includes(tab) ? tab : defaultTab;
+  function select(section) {
+    selected = sections.includes(section) ? section : defaultSection;
     for (const button of tabs) {
       const active = button.dataset.settingsTab === selected;
       button.setAttribute('aria-selected', String(active));
@@ -63,14 +93,65 @@ export function initSettings({
     for (const panel of panels) panel.hidden = panel.dataset.settingsPanel !== selected;
   }
 
+  const searchItems = (panel) => [...panel.children].filter((child) => !child.classList.contains('settings-section-title'));
+
+  /** Affiche toutes les rubriques correspondantes, ou restaure la rubrique sélectionnée. */
+  function applySearch() {
+    const query = search?.value ?? '';
+    const layout = tabs[0]?.closest('.settings-layout');
+    for (const panel of panels) for (const item of searchItems(panel)) item.classList.remove('settings-search-miss');
+    for (const button of tabs) button.classList.remove('settings-search-empty');
+    if (!normalizeSearch(query)) {
+      layout?.classList.remove('settings-searching');
+      if (searchStatus) searchStatus.textContent = '';
+      select(selected);
+      return;
+    }
+    const label = (id) => tabs.find((button) => button.dataset.settingsTab === id)?.textContent ?? '';
+    const matches = matchSettings(query, panels.map((panel) => ({
+      id: panel.dataset.settingsPanel,
+      label: label(panel.dataset.settingsPanel),
+      items: searchItems(panel).map((item) => item.textContent),
+    })));
+    layout?.classList.add('settings-searching');
+    let count = 0;
+    for (const panel of panels) {
+      const kept = matches.get(panel.dataset.settingsPanel);
+      panel.hidden = !kept;
+      searchItems(panel).forEach((item, index) => item.classList.toggle('settings-search-miss', !kept?.includes(index)));
+      count += kept?.length ?? 0;
+    }
+    for (const button of tabs) button.classList.toggle('settings-search-empty', !matches.has(button.dataset.settingsTab));
+    if (searchStatus) {
+      searchStatus.textContent = count ? t('settingsSearchResults').replace('{n}', String(count)) : t('settingsSearchNone');
+    }
+  }
+
+  function clearSearch() {
+    if (!search?.value) return;
+    search.value = '';
+    applySearch();
+  }
+
+  if (search) {
+    search.addEventListener('input', applySearch);
+    search.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !search.value) return;
+      clearSearch();
+      event.preventDefault();
+      event.stopPropagation();
+    });
+  }
+
   async function renderAbout() {
+    const token = ++aboutToken;
     const build = getBuildInfo();
     about.version.textContent = build.version || '—';
     about.buildDate.textContent = build.buildDate || '—';
     about.runtimeLabel.hidden = about.runtimeVersion.hidden = true;
     try {
       const runtime = String((await getRuntimeInfo?.())?.version ?? '').replace(/^v/, '');
-      if (runtime && runtime !== build.version && dialog.open) {
+      if (runtime && runtime !== build.version && token === aboutToken) {
         about.runtimeVersion.textContent = runtime;
         about.runtimeLabel.hidden = about.runtimeVersion.hidden = false;
       }
@@ -86,18 +167,26 @@ export function initSettings({
     renderWhatsNew(whatsNew);
   }
 
-  for (const button of tabs) button.addEventListener('click', () => select(button.dataset.settingsTab));
+  for (const button of tabs) {
+    button.addEventListener('click', () => {
+      select(button.dataset.settingsTab);
+      clearSearch();
+    });
+  }
+  // Menu vertical (colonne) ou horizontal (écran étroit) : les deux paires de flèches naviguent.
   tabs[0]?.parentElement?.addEventListener('keydown', (event) => {
-    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
-    if (!availableTabs.length) return;
-    const index = availableTabs.indexOf(selected);
-    const direction = event.key === 'ArrowRight' ? 1 : -1;
-    const next = availableTabs[(index + direction + availableTabs.length) % availableTabs.length];
-    select(next);
-    tabs.find((button) => button.dataset.settingsTab === next)?.focus();
+    if (!sections.length) return;
+    const index = sections.indexOf(selected);
+    const last = sections.length - 1;
+    const target = event.key === 'Home' ? 0 : event.key === 'End' ? last
+      : PREVIOUS.has(event.key) ? (index ? index - 1 : last)
+        : NEXT.has(event.key) ? (index < last ? index + 1 : 0) : -1;
+    if (target < 0) return;
+    select(sections[target]);
+    clearSearch();
+    tabs.find((button) => button.dataset.settingsTab === selected)?.focus();
     event.preventDefault();
   });
-  closeButton.addEventListener('click', () => dialog.close());
   sidecarToggle.addEventListener('change', () => onSidecarChange(sidecarToggle.checked));
   if (themeSelect && getTheme && onThemeChange) {
     // Application immédiate ; « change » suffit (clavier et souris).
@@ -112,20 +201,27 @@ export function initSettings({
       if (onModuleChange(id, toggle.checked) === false) toggle.checked = isModuleEnabled(id);
     });
   }
-  about.link.addEventListener('click', (event) => {
-    if (!openExternal) return;
-    event.preventDefault();
-    void openExternal(REPOSITORY_URL);
-  });
+  for (const link of about.links ?? []) {
+    link.addEventListener('click', (event) => {
+      // Seules les pages du dépôt sont ouvertes dans le navigateur système.
+      const href = link.getAttribute('href') ?? '';
+      if (!openExternal || (href !== REPOSITORY_URL && !href.startsWith(`${REPOSITORY_URL}/`))) return;
+      event.preventDefault();
+      void openExternal(href);
+    });
+  }
+
+  select(defaultSection);
 
   return {
     refresh,
-    open(tab = 'general') {
+    renderAbout,
+    get section() { return selected; },
+    /** Rafraîchit les valeurs ; sans rubrique, garde la dernière consultée. */
+    open(section = selected) {
       refresh();
-      select(tab);
-      void renderAbout();
-      if (!dialog.open) dialog.showModal();
-      tabs.find((button) => button.dataset.settingsTab === selected)?.focus();
+      select(section);
+      clearSearch();
     },
   };
 }

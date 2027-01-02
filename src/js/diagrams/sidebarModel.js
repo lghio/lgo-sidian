@@ -2,6 +2,7 @@
 // Le catalogue vient du cœur Rust (`list_diagram_catalog`) : un item par fichier
 // diagramme et un item par note contenant au moins un bloc ```mermaid.
 import { DIAGRAM_SUFFIXES as SUFFIXES, diagramFileKind } from './paths.js';
+import { sortSidebarEntries } from '../sidebarControls.js';
 
 export { diagramFileKind };
 
@@ -22,6 +23,16 @@ export const isDiagramFileKind = (kind) => ['excalidraw', 'drawio', 'drawioSvg',
 
 /** Notes ouvertes dans l'éditeur (vue dessin `.excalidraw.md`, note Mermaid). */
 export const isNoteKind = (kind) => kind === 'excalidrawMd' || kind === 'mermaid';
+
+/**
+ * Cible de « Révéler dans la vue Fichiers » : l'arborescence liste les notes
+ * et les pièces jointes (`.drawio.svg`/`.drawio.png`), pas les diagrammes natifs.
+ */
+export function diagramRevealTarget(entry) {
+  if (isNoteKind(entry?.kind)) return { path: entry.relativePath, attachment: false };
+  if (entry?.kind === 'drawioSvg' || entry?.kind === 'drawioPng') return { path: entry.relativePath, attachment: true };
+  return null;
+}
 
 /**
  * Entrées valides du catalogue : le type annoncé doit correspondre au nom
@@ -72,15 +83,9 @@ export function filterCatalog(entries, { query = '', families = DIAGRAM_FAMILIES
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const stamp = (entry) => Date.parse(entry.modifiedAt) || 0;
-const byName = (a, b) => collator.compare(diagramTitle(a), diagramTitle(b)) ||
-  collator.compare(a.relativePath, b.relativePath);
-
 /** Tri par nom (naturel) ou par date de modification (récent d'abord, puis nom). */
-export function sortCatalog(entries, sort = 'name') {
-  const sorted = [...entries];
-  sorted.sort(sort === 'date' ? (a, b) => stamp(b) - stamp(a) || byName(a, b) : byName);
-  return sorted;
+export function sortCatalog(entries, sort = 'name', reversed = false) {
+  return sortSidebarEntries(entries, sort, reversed, diagramTitle);
 }
 
 /** Groupes par dossier (racine d'abord), l'ordre des items est conservé. */
@@ -155,7 +160,7 @@ export function extractMermaidBlock(content, line) {
   const lines = String(content ?? '').replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
   const start = lines[Math.trunc(line) - 1];
   if (start === undefined) return null;
-  const open = /^((?:[ \t]*>[ \t]?)*)([ \t]*)(`{3,}|~{3,})[ \t]*mermaid(?:[ \t]|$)/.exec(start);
+  const open = /^((?:[ \t]*>[ \t]?)*)([ \t]*)(`{3,}|~{3,})[ \t]*mermaid(?:[ \t]|$)/i.exec(start);
   if (!open) return null;
   const [, quote, indent, fence] = open;
   const quoteDepth = (quote.match(/>/g) || []).length;

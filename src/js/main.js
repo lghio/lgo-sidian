@@ -7,7 +7,7 @@ import {
   listBookmarks, toggleBookmark, queryTasks, getBacklinks, getOutgoingLinks, getUnlinkedMentions, linkMention,
   subscribeVaultEvents,
   setMenuState, subscribeMenuActions, quitApp,
-  listFolders, moveNote, renameFolder, renameAttachment, updateLinks, createFolder, listDashboard,
+  listFolders, moveNote, moveImage, renameFolder, renameAttachment, updateLinks, createFolder, listDashboard,
   listTags, getTagTree, saveTagTree, getFileStyles, saveFileStyles,
   listAttachments, readAttachment, listGalleryImages, saveAttachment, revealNote, exportDrawing,
   listDiagrams, deleteDiagram, revealDiagram, getIndexStatus, getOcrStatus,
@@ -22,13 +22,17 @@ import {
   normalizeBookmarkList, isBookmarked, bookmarkedNotes,
 } from './bookmarks.js';
 import { getLanguage, setLanguage, t } from './i18n.js';
-import { MODES, modeLabelKey, normalizeMode, nextMode } from './modes.js';
+import { MODES, MODE_ICONS, modeLabelKey, normalizeMode, nextMode } from './modes.js';
 import { createEditor } from './editor.js';
 import {
-  applyAppVersion, decodeWikiTarget, filterSidecarNotes, formatDate, formatDateTime,
+  applyAppVersion, decodeWikiTarget, filterSidecarNotes, formatDate, formatDateTime, isSidecarPath,
   parseStoredStringArray, showToast, SHOW_SIDECAR_KEY,
 } from './utils.js';
 import { initSidebar, renderMarkdownNoteCount, SIDEBAR_STORAGE_KEY } from './sidebar.js';
+import {
+  bindSidebarRail, buildVaultTree, countVaultTreeItems, readSidebarPref, setTreeBranch, sidebarSortKey, sortSidebarEntries,
+  syncSidebarDirection, writeSidebarPref,
+} from './sidebarControls.js';
 import { initSearch } from './search.js';
 import { initTasks } from './tasks.js';
 import { selectFileSafely, navigateToNoteLine } from './noteSelection.js';
@@ -55,10 +59,10 @@ import {
 import { decodeDiagramLink } from './diagrams/paths.js';
 import { createDiagramSidebar } from './diagrams/sidebarView.js';
 import {
-  diagramFileKind, diagramLinkText, diagramRenameSuffix, diagramTitle, isDiagramFileKind, onlyNativeDiagrams,
-  suggestDiagramPath, touchesDiagramView,
+  diagramFileKind, diagramLinkText, diagramRenameSuffix, diagramRevealTarget, diagramTitle, isDiagramFileKind,
+  onlyNativeDiagrams, suggestDiagramPath, touchesDiagramView,
 } from './diagrams/sidebarModel.js';
-import { filterFolders, initMovePicker, moveErrorKey, moveNoteSafely, normalizeRenameInput } from './moveNote.js';
+import { initFolderCombobox, initMovePicker, moveErrorKey, moveNoteSafely, normalizeRenameInput } from './moveNote.js';
 import { absoluteVaultPath, copyText } from './filePath.js';
 import { iconMarkup, setupFormatToolbar } from './formatToolbar.js';
 import { setupTableToolbar } from './tableToolbar.js';
@@ -69,6 +73,7 @@ import {
 import { createFileStylePicker, initFileStyleSettings } from './fileStyleDialog.js';
 import { historyTarget, renameInHistory, stepTabHistory } from './tabHistory.js';
 import { attachmentMime, initAttachmentViewer, matchesAttachment } from './attachments.js';
+import { createVaultGallery } from './vaultGallery.js';
 import { createGalleryHydrator, initGalleryLightbox } from './gallery.js';
 import { createVaultImageHydrator } from './vaultImages.js';
 import { hydrateRich, renderMermaidThumbnail } from './richRender.js';
@@ -77,7 +82,7 @@ import { createThemeController } from './theme.js';
 import { createBuiltinModules } from './builtinModules.js';
 import { copyMarkdownAsHtml } from './copyAsHtml.js';
 import { highlightHtmlForExport } from './codeHighlight.js';
-import { createDashboard } from './dashboard.js';
+import { createDashboard, isDashboardAccessRefusal } from './dashboard.js';
 import { createUtilityTabs, UTILITY_TABS } from './utilityTabs.js';
 import { createIndexStatusView } from './indexStatus.js';
 import { refreshHelpShortcuts } from './help.js';
@@ -94,9 +99,12 @@ import '../css/fileWorkspace.css';
 import '../css/utilityPanels.css';
 import '../css/tagTreeView.css';
 import '../css/diagramSidebar.css';
+import '../css/sidebarControls.css';
+import '../css/vaultGallery.css';
 
 const $ = (id) => document.getElementById(id);
 const drawingButtons = document.querySelectorAll('.format-bar button[data-create-diagram]');
+const topDiagramButtons = ['topNewExcalidrawBtn', 'topNewDrawioBtn', 'topImportDiagramBtn'];
 const modules = createBuiltinModules();
 const spelling = createSpellcheckSettings();
 const attachmentSettings = createAttachmentSettings();
@@ -105,13 +113,27 @@ const drawingExportSettings = createDrawingExportSettings();
 const diagramsEnabled = () => modules.isEnabled('diagrams');
 // « outline » a rejoint le panneau de détails (detailPanel.js) ; ancienne préférence migrée.
 const SIDEBAR_VIEWS = ['files', 'recent', 'bookmarks', 'tags', 'diagrams'];
+const SIDEBAR_FILTER_LABELS = {
+  files: 'filterFiles', recent: 'filterRecent', bookmarks: 'filterFavorites',
+  tags: 'filterTags', diagrams: 'filterDiagrams', images: 'filterImages',
+};
+const BOOKMARK_SORT_KEY = 'bookmarkView.sort';
+const BOOKMARK_REVERSE_KEY = 'bookmarkView.reverseSort';
+let bookmarkSort = sidebarSortKey(readSidebarPref(localStorage, BOOKMARK_SORT_KEY));
+let bookmarkReversed = readSidebarPref(localStorage, BOOKMARK_REVERSE_KEY) === 'true';
+const TAG_SORT_KEY = 'tagView.sort';
+const TAG_REVERSE_KEY = 'tagView.reverseSort';
+let tagSort = sidebarSortKey(readSidebarPref(localStorage, TAG_SORT_KEY));
+let tagReversed = readSidebarPref(localStorage, TAG_REVERSE_KEY) === 'true';
 migrateSidebarView(localStorage);
 
 const state = {
   notes: [],
   attachments: [],
+  attachmentStatus: 'loading',
   folders: [],
   revealedFolder: '',
+  revealedFile: '',
   attachment: null,
   current: null, // { relativePath, content, modifiedAt, revision }
   dirty: false,
@@ -184,6 +206,9 @@ let previewRestore;
 let previewToken = 0;
 let pendingSelection;
 let pendingSave;
+let webSaveRejection;
+let webAccessRejected = false;
+let serverTokenReloading = false;
 let pendingCrud = 0;
 let treeRename = null;
 let headerRename = null;
@@ -197,11 +222,17 @@ let styleRenderPending = false;
 let statusKey = 'noNote';
 let statusClass = '';
 const syncMenu = createMenuStateSync(setMenuState);
-const isLocked = () => state.vaultTransition || state.quitting || state.moving;
+const isLocked = () => state.vaultTransition || state.quitting || state.moving || serverTokenReloading;
 const contextMenu = createFileContextMenu($('fileContextMenu'), t, () => !isLocked() && !hasModal());
 const utilityTabs = createUtilityTabs();
 const indexStatus = createIndexStatusView({
   panel: $('index-panel'), t, getLang: getLanguage, getIndexStatus, getOcrStatus, reindexCurrentVault,
+  onBusyChange: (busy) => {
+    // A running rebuild stays visible on the toolbar even after leaving the Indexing tab.
+    const button = $('indexBtn');
+    button.classList.toggle('is-busy', busy);
+    button.setAttribute('aria-busy', String(busy));
+  },
 });
 const ocrSettings = initOcrSettings({ getOcrStatus, t });
 const dashboard = createDashboard({
@@ -216,8 +247,8 @@ const dashboard = createDashboard({
   },
   canOpenDiagrams: diagramsEnabled,
   // Miniatures : lecture paresseuse via le transport habituel (token côté web).
-  readImage: async (path) => {
-    const { type, bytes } = await readAttachment(path, state.rootPath);
+  readImage: async (path, rootPath) => {
+    const { type, bytes } = await readAttachment(path, rootPath);
     return new Blob([bytes], { type });
   },
 });
@@ -226,6 +257,7 @@ const dashboard = createDashboard({
 const diagramSidebar = createDiagramSidebar({
   list: $('noteList'),
   bar: $('diagramViewBar'),
+  chips: $('diagramFamilies'),
   t,
   listDiagrams,
   readNote,
@@ -242,6 +274,15 @@ const diagramSidebar = createDiagramSidebar({
   dragMime: VAULT_PATH_MIME,
   formatDate,
   renameField: diagramRenameField,
+  requestRender: renderNoteList,
+});
+
+const vaultGallery = createVaultGallery({
+  $, t, getLanguage, readAttachment, canOpen: () => !isLocked() && !hasModal(),
+  onReveal: (path) => revealFileInTree(path, { attachment: true, revealFrom: 'gallery' }),
+  onCopyPath: (path) => void copyFilePath(path),
+  onMove: (path) => void openMovePicker?.(undefined, path),
+  onRefresh: () => void refreshAttachments(),
 });
 
 // Vue « Tags » : arborescence configurable (fichier .lgo-sidian/tag-tree.json).
@@ -255,7 +296,8 @@ const tagTreeView = createTagTreeView({
   renderNote: (note) => {
     const meta = state.notes.find((n) => n.relativePath === note.relativePath) || note;
     const folder = note.relativePath.split('/').slice(0, -1).join('/');
-    return renderNoteItem(meta, folder);
+    const details = [folder, tagSort === 'date' && formatDateTime(meta.modifiedAt)].filter(Boolean).join(' · ');
+    return renderNoteItem(meta, details, 'tags');
   },
   requestRender: () => { if (state.view === 'tags') renderNoteList(); },
   onError: showToast,
@@ -313,10 +355,13 @@ function setStatus(key, cls = '') {
   const el = $('saveStatus');
   el.textContent = t(key);
   el.className = `save-status ${cls}`.trim();
+  refreshServerConnectionHelp();
 }
 
 function showUnsaved() {
-  setStatus(state.noteMissing ? 'noteDeletedDirty' : 'unsaved', state.noteMissing ? 'error' : 'dirty');
+  if (state.noteMissing) setStatus('noteDeletedDirty', 'error');
+  else if (webSaveRejection?.target.current === state.current) setStatus('serverTokenSaveStatus', 'error');
+  else setStatus('unsaved', 'dirty');
 }
 
 // ---- Plan de la note (panneau de détails) et compteur de mots (en-tête) ----
@@ -411,37 +456,13 @@ function applyMode(mode, { remember = true } = {}) {
 
 const TREE_OPEN_KEY = 'vaultTreeOpen';
 const treeOpenFolders = new Set(parseStoredStringArray(localStorage.getItem(TREE_OPEN_KEY)));
+const treeFilterClosed = new Set();
+let treeFilterQuery = '';
+let fileTree = null;
 
 function persistTreeState() {
   try { localStorage.setItem(TREE_OPEN_KEY, JSON.stringify([...treeOpenFolders])); }
   catch { /* The tree stays expanded in memory when storage is unavailable. */ }
-}
-
-// Construit un arbre { name, path, folders[], notes[] } à partir des chemins relatifs.
-function buildVaultTree(notes, physicalFolders) {
-  const root = { name: '', path: '', folders: [], notes: [] };
-  const index = new Map([['', root]]);
-  const ensureFolder = (path) => {
-    if (index.has(path)) return index.get(path);
-    const parts = path.split('/');
-    const name = parts.pop();
-    const parent = ensureFolder(parts.join('/'));
-    const folder = { name, path, folders: [], notes: [] };
-    index.set(path, folder);
-    parent.folders.push(folder);
-    return folder;
-  };
-  for (const path of physicalFolders) ensureFolder(path);
-  for (const note of notes) {
-    const parts = note.relativePath.split('/');
-    const folderPath = parts.slice(0, -1).join('/');
-    (folderPath ? ensureFolder(folderPath) : root).notes.push(note);
-  }
-  return root;
-}
-
-function countNotes(node) {
-  return node.notes.length + node.folders.reduce((n, f) => n + countNotes(f), 0);
 }
 
 // Dossiers parents d'un chemin relatif : 'a/b/c.md' -> ['a', 'a/b']
@@ -452,41 +473,61 @@ function ancestorsOf(relativePath) {
   return out;
 }
 
-function renderTreeFolder(folder, forceExpand, physicalFolders) {
+function expandFileAncestors(path) {
+  const folders = ancestorsOf(path);
+  let changed = false;
+  for (const folder of folders) {
+    if (!treeOpenFolders.has(folder)) {
+      treeOpenFolders.add(folder);
+      changed = true;
+    }
+    if (treeFilterClosed.delete(folder)) changed = true;
+  }
+  if (changed) persistTreeState();
+  return changed;
+}
+
+const treeFolderMatches = (path, filter) => path.toLowerCase().includes(filter);
+
+function renderTreeFolder(folder, filter, physicalFolders, temporarySidecar) {
+  const filtered = Boolean(filter);
   const li = document.createElement('li');
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'tree-folder';
   btn.title = folder.path;
-  const expanded = forceExpand || treeOpenFolders.has(folder.path);
+  const folds = filtered ? treeFilterClosed : treeOpenFolders;
+  const expanded = folds.has(folder.path) !== filtered;
   btn.setAttribute('aria-expanded', String(expanded));
   const arrow = document.createElement('span');
   arrow.className = 'tree-arrow';
+  arrow.setAttribute('aria-hidden', 'true');
   arrow.textContent = '▶';
   const label = document.createElement('span');
   label.className = 'tree-label';
   label.textContent = folder.name;
   const count = document.createElement('span');
   count.className = 'tree-count';
-  count.textContent = String(countNotes(folder));
+  const containsTemporarySidecar = temporarySidecar?.startsWith(`${folder.path}/`);
+  count.textContent = String(countVaultTreeItems(folder) - (containsTemporarySidecar ? 1 : 0));
   btn.append(arrow, label, count);
-  styleTreeButton(btn, folder.path, true);
-  if (btn.firstChild !== arrow) btn.insertBefore(arrow, btn.firstChild);
+  const updateFolderIcon = styleTreeButton(btn, folder.path, true, { folderExpanded: expanded, before: label });
   const group = document.createElement('ul');
   group.className = 'tree-group';
   group.hidden = !expanded;
   btn.addEventListener('click', () => {
-    const open = treeOpenFolders.has(folder.path);
-    if (open) treeOpenFolders.delete(folder.path);
-    else treeOpenFolders.add(folder.path);
-    persistTreeState();
-    btn.setAttribute('aria-expanded', String(!open));
-    group.hidden = open;
+    const next = btn.getAttribute('aria-expanded') !== 'true';
+    setTreeBranch(folds, folder.path, next, filtered);
+    if (!filtered) persistTreeState();
+    btn.setAttribute('aria-expanded', String(next));
+    group.hidden = !next;
+    updateFolderIcon?.(next);
   });
-  for (const sub of folder.folders) group.appendChild(renderTreeFolder(sub, forceExpand, physicalFolders));
-  for (const note of folder.notes) group.appendChild(renderTreeItem(note));
+  for (const sub of folder.folders) group.appendChild(renderTreeFolder(sub, filter, physicalFolders, temporarySidecar));
+  for (const note of folder.notes) group.appendChild(renderTreeItem(note, filtered));
   const row = document.createElement('div');
   row.className = 'file-folder-row';
+  if (filtered && treeFolderMatches(folder.path, filter)) row.classList.add('file-filter-match');
   row.append(btn);
   if (physicalFolders.has(folder.path)) {
     contextMenu.bind(row, btn, folder.name, [
@@ -542,21 +583,26 @@ function renderBookmarkButton(note) {
   return btn;
 }
 
-// Ligne commune aux vues Fichiers, Récents, Favoris et Tags.
-function renderNoteItem(note, subText) {
-  const isAttachment = Boolean(attachmentMime(note.relativePath));
+// Ligne commune aux notes et pièces jointes.
+function renderNoteItem(note, subText, origin) {
+  const path = note.relativePath;
+  const fromCollection = origin === 'bookmarks' || origin === 'tags';
+  const mime = attachmentMime(path);
+  const isAttachment = Boolean(mime);
+  const isImage = mime?.startsWith('image/');
   const li = document.createElement('li');
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'note-item';
-  btn.title = note.relativePath;
-  btn.setAttribute('aria-current', String((state.attachment ?? state.current?.relativePath) === note.relativePath));
+  btn.title = path;
+  if (origin === 'files' && state.revealedFile === path) btn.classList.add('is-revealed');
+  btn.setAttribute('aria-current', String((state.attachment ?? state.current?.relativePath) === path));
   btn.textContent = note.name;
   const sub = document.createElement('span');
   sub.className = 'note-sub';
   sub.textContent = subText;
   btn.appendChild(sub);
-  styleTreeButton(btn, note.relativePath, false);
+  styleTreeButton(btn, path, false, origin === 'files' ? { fallbackPath: path } : undefined);
   // Drag a file onto a drawing (link or image) or into the editor (Obsidian wiki link).
   btn.draggable = true;
   btn.addEventListener('dragstart', (event) => {
@@ -565,15 +611,16 @@ function renderNoteItem(note, subText) {
     event.dataTransfer.setData('text/plain', `${isAttachment ? '!' : ''}[[${target}]]`);
     event.dataTransfer.effectAllowed = 'copyLink';
   });
-  const openFile = (newTab) => void activateFile(note.relativePath, isAttachment ? 'attachment' : 'note', { newTab });
+  const openFile = (newTab, keepSidebarView = false) =>
+    void activateFile(path, isAttachment ? 'attachment' : 'note', { newTab, keepSidebarView });
   btn.addEventListener('click', (event) => {
     // macOS may deliver Ctrl+click as contextmenu; Cmd+click is the direct action.
     if (event.ctrlKey && !event.metaKey && /Mac/.test(navigator.platform)) return;
-    openFile(opensInNewTab(event));
+    const plainClick = event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    openFile(opensInNewTab(event), fromCollection && plainClick);
   });
   li.appendChild(btn);
   if (!isAttachment) li.appendChild(renderBookmarkButton(note));
-  const path = note.relativePath;
   const renamable = /\.md$/i.test(path);
   const rename = () => (isAttachment ? startAttachmentRename : startTreeRename)(note.relativePath);
   if (renamable || isAttachment) btn.addEventListener('keydown', (event) => {
@@ -583,8 +630,13 @@ function renderNoteItem(note, subText) {
   });
   contextMenu.bind(li, btn, note.name, [
     { key: 'openFileInNewTab', run: () => openFile(true) },
+    fromCollection && {
+      key: 'revealInFilesView',
+      run: () => revealFileInTree(path, { attachment: isAttachment, revealFrom: origin }),
+    },
     (renamable || isAttachment) && { key: 'renameFile', run: rename },
     renamable && { key: 'moveFile', run: () => void moveFileTo(note.relativePath) },
+    isImage && { key: 'moveFile', run: () => void openMovePicker?.(undefined, note.relativePath) },
     renamable && { key: 'copyFile', run: () => void openMovePicker?.(note.relativePath) },
     renamable && IS_TAURI && {
       key: 'revealInExplorer',
@@ -606,22 +658,32 @@ function renderNoteItem(note, subText) {
   return li;
 }
 
-function renderTreeItem(note) {
-  return renderNoteItem(note, formatDate(note.modifiedAt));
+function renderTreeItem(note, filtered) {
+  const row = renderNoteItem(note, formatDate(note.modifiedAt), 'files');
+  // Les notes et pièces jointes de l'arbre ont déjà passé leurs filtres respectifs.
+  if (filtered) row.classList.add('file-filter-match');
+  return row;
 }
 
 // ---- Vue « Diagrammes » : ouverture, menu contextuel, renommage, corbeille ----
 
+// Ouvrir depuis la vue « Diagrammes » la laisse affichée (comme Favoris/Tags) ;
+// « Révéler dans la vue Fichiers » reste disponible au clic droit.
 function openDiagramEntry(entry, { newTab = false } = {}) {
   const path = entry.relativePath;
+  const keepSidebarView = true;
   if (entry.kind === 'excalidraw' || entry.kind === 'drawio') {
     if (diagramsEnabled()) diagrams?.open(path);
   } else if (entry.kind === 'drawioSvg' || entry.kind === 'drawioPng') {
-    void activateFile(path, 'attachment', { newTab });
+    void activateFile(path, 'attachment', { newTab, keepSidebarView });
   } else if (entry.kind === 'mermaid' && !newTab) {
-    void openNoteAtLine(path, entry.mermaidLine);
+    void navigateToNoteLine({
+      ...noteLineNavigation,
+      path, line: entry.mermaidLine,
+      selectNote: (target) => activateFile(target, 'note', { keepSidebarView }),
+    });
   } else {
-    void selectNote(path, newTab);
+    void activateFile(path, 'note', { newTab, keepSidebarView });
   }
 }
 
@@ -629,9 +691,14 @@ function diagramMenuEntries(entry) {
   const path = entry.relativePath;
   const file = isDiagramFileKind(entry.kind);
   const tabbable = !['excalidraw', 'drawio'].includes(entry.kind);
+  const reveal = diagramRevealTarget(entry);
   return [
     { key: 'diagramMenuOpen', run: () => openDiagramEntry(entry) },
     tabbable && { key: 'openFileInNewTab', run: () => openDiagramEntry(entry, { newTab: true }) },
+    reveal && {
+      key: 'revealInFilesView',
+      run: () => revealFileInTree(reveal.path, { attachment: reveal.attachment, revealFrom: 'diagrams' }),
+    },
     { key: 'renameFile', run: () => diagramSidebar.startRename(path) },
     { key: 'diagramMenuDelete', run: () => askDelete(path, { diagram: file }) },
     IS_TAURI && {
@@ -712,27 +779,24 @@ async function showDiagramReferences(entry) {
   }
 }
 
-// « + » de la vue : nouvel Excalidraw, nouveau draw.io, importer (fenêtre Diagrammes).
-function toggleDiagramAddMenu() {
-  const button = $('diagramAddBtn');
+// Création autonome depuis la barre du haut, sans embed.
+function showNewDiagramDialog(format) {
   const folder = state.current?.relativePath.includes('/')
     ? state.current.relativePath.slice(0, state.current.relativePath.lastIndexOf('/'))
     : '';
   const existing = [...state.notes, ...state.attachments, ...diagramSidebar.entries()].map((file) => file.relativePath);
-  const create = (format) => diagrams?.create(suggestDiagramPath(existing, { folder, base: t('diagramDefaultName'), format }));
-  contextMenu.toggleFor(button, [
-    { key: 'diagramNewExcalidraw', run: () => create('excalidraw') },
-    { key: 'diagramNewDrawio', run: () => create('drawio') },
-    { key: 'diagramImport', run: () => diagrams?.importDiagram() },
-  ]);
+  return diagrams?.create(suggestDiagramPath(existing, { folder, base: t('diagramDefaultName'), format }));
 }
+
+const importDiagramFile = () => diagrams?.importDiagram();
 
 let deleteTarget = null;
 const pendingNoteDeletes = new Map();
 
 function deleteCurrentNote() {
-  if (isLocked() || utilityTabs.active || !state.current || state.noteMissing) return;
-  if ($('settingsDialog').open) $('settingsDialog').close();
+  if (isLocked() || !canDeleteFromSettings() || !state.current || state.noteMissing) return;
+  // Comme l'ancien dialogue : quitter Paramètres pour revenir à la note, puis confirmer.
+  if (utilityTabs.active) closeUtilityTab(utilityTabs.active);
   askDelete(state.current.relativePath);
 }
 
@@ -1064,6 +1128,7 @@ function copySvgNode() {
 function revealFolder(folder) {
   if (isLocked() || !state.rootPath) return;
   for (const path of [...ancestorsOf(folder), folder]) treeOpenFolders.add(path);
+  for (const path of [...ancestorsOf(folder), folder]) treeFilterClosed.delete(path);
   persistTreeState();
   const filter = state.filter.trim().toLowerCase();
   if (filter && !folder.toLowerCase().includes(filter)) {
@@ -1256,8 +1321,9 @@ function rerenderAfterIcons() {
   });
 }
 
-const styleTreeButton = (button, path, isFolder) =>
-  applyFileStyle(button, resolveFileStyle(state.fileStyles, path, isFolder, state.fileMeta), rerenderAfterIcons);
+const styleTreeButton = (button, path, isFolder, iconOptions) =>
+  applyFileStyle(button, resolveFileStyle(state.fileStyles, path, isFolder, state.fileMeta),
+    rerenderAfterIcons, iconOptions);
 
 function renderNoteList() {
   contextMenu.close();
@@ -1273,24 +1339,42 @@ function renderNoteList() {
   const q = state.filter.trim().toLowerCase();
   const filterActive = Boolean(q);
   const visible = notes.filter((n) => !filterActive || n.relativePath.toLowerCase().includes(q));
-  if (state.view !== 'diagrams') diagramSidebar.release();
-  if (state.view === 'recent') renderRecentList(visible);
+  syncSidebarControls();
+  if (state.view !== 'diagrams' || !state.rootPath) diagramSidebar.release();
+  if (!state.rootPath) $('noteList').replaceChildren(sidebarListMessage('noVault'));
+  else if (state.view === 'recent') renderRecentList(visible);
   else if (state.view === 'bookmarks') renderBookmarkList(visible);
-  else if (state.view === 'tags') tagTreeView.render($('noteList'), state.filter);
+  else if (state.view === 'tags') renderTagList();
   else if (state.view === 'diagrams') diagramSidebar.render();
-  else renderTreeList([...visible, ...state.attachments.filter((file) => !filterActive ||
-    matchesAttachment(file.relativePath, q))], q);
+  else {
+    const attachments = state.attachments.filter((file) => !filterActive || matchesAttachment(file.relativePath, q));
+    const path = state.revealedFile;
+    let temporarySidecar;
+    if (path && !visible.some((note) => note.relativePath === path) &&
+        !attachments.some((file) => file.relativePath === path)) {
+      // Uniquement la cible révélée depuis Tags, hors des autres listes et compteurs.
+      const sidecar = !state.showSidecar && isSidecarPath(path) && path.toLowerCase().includes(q)
+        && state.notes.find((note) => note.relativePath === path);
+      if (sidecar) {
+        temporarySidecar = path;
+        visible.push(sidecar);
+      } else state.revealedFile = '';
+    }
+    renderTreeList([...visible, ...attachments], q, temporarySidecar);
+  }
   syncDeleteNoteButton();
-  $('newNoteBtn').disabled = isLocked() || !state.rootPath;
+  $('topNewNoteBtn').disabled = isLocked() || !state.rootPath;
   syncDashboard();
   switcher?.refresh();
 }
 
 function revealSelectedFile() {
+  revealFileInTree(state.attachment ?? state.current?.relativePath, { attachment: Boolean(state.attachment) });
+}
 
-  const path = state.attachment ?? state.current?.relativePath;
-  const attachment = Boolean(state.attachment);
-  const files = attachment ? state.attachments : listedNotes();
+function revealFileInTree(path, { attachment = false, revealFrom } = {}) {
+  const allowHiddenSidecar = revealFrom === 'tags' && isSidecarPath(path);
+  const files = attachment ? state.attachments : (allowHiddenSidecar ? state.notes : listedNotes());
   if (!files.some((file) => file.relativePath === path)) return;
 
   const filter = state.filter.trim().toLowerCase();
@@ -1299,37 +1383,66 @@ function revealSelectedFile() {
     state.filter = '';
     $('noteFilter').value = '';
   }
-  if (state.view !== 'files' || !matches) applySidebarView('files');
+  const expanded = expandFileAncestors(path);
+  if (revealFrom) {
+    if (treeRename?.path === path) treeRename = null;
+    applySidebarView('files', { revealedFile: path });
+  } else if (state.view !== 'files' || !matches) applySidebarView('files');
+  else if (expanded) renderNoteList();
 
   const list = $('noteList');
-  const selected = list.querySelector('.note-item[aria-current="true"]');
-  if (!selected) return;
-  const row = selected.getBoundingClientRect();
+  const target = list.querySelector(`.note-item[title="${CSS.escape(path)}"]`);
+  if (!target) return;
+  const row = target.getBoundingClientRect();
   const top = list.getBoundingClientRect().top + list.clientTop;
   const bottom = top + list.clientHeight;
   if (row.top < top) list.scrollTop += row.top - top;
   else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom;
+  if (revealFrom) target.focus({ preventScroll: true });
 }
 
 // Vue arborescente : dossiers pliables + notes.
-function renderTreeList(visible, filter) {
+function renderTreeList(visible, filter, temporarySidecar) {
   const list = $('noteList');
   list.innerHTML = '';
 
-  const selectedPath = state.attachment ?? state.current?.relativePath;
-  if (selectedPath) {
-    const revealed = ancestorsOf(selectedPath);
-    if (revealed.some((f) => !treeOpenFolders.has(f))) {
-      revealed.forEach((f) => treeOpenFolders.add(f));
-      persistTreeState();
-    }
+  if (filter !== treeFilterQuery) {
+    treeFilterQuery = filter;
+    treeFilterClosed.clear();
   }
-
   const physical = new Set(state.folders);
-  const tree = buildVaultTree(visible, state.folders.filter((path) => path &&
-    (!filter || path === state.revealedFolder || path.toLowerCase().includes(filter))));
-  for (const folder of tree.folders) list.appendChild(renderTreeFolder(folder, Boolean(filter), physical));
-  for (const note of tree.notes) list.appendChild(renderTreeItem(note));
+  fileTree = buildVaultTree(visible, state.folders.filter((path) => path &&
+    (!filter || path === state.revealedFolder || treeFolderMatches(path, filter))));
+  for (const folder of fileTree.folders) list.appendChild(renderTreeFolder(folder, filter, physical, temporarySidecar));
+  for (const note of fileTree.notes) list.appendChild(renderTreeItem(note, Boolean(filter)));
+  if (!list.childElementCount && filter) list.appendChild(sidebarListMessage('sidebarNoMatches'));
+}
+
+// `depth` : nombre de niveaux de dossiers ouverts (0 = tout replier, Infinity = tout déplier).
+function setSidebarTreeExpanded(expand, depth = expand ? Infinity : 0) {
+  if (!state.rootPath) return;
+  if (state.view === 'tags') tagTreeView.setAllExpanded(expand);
+  else if (state.view === 'diagrams') diagramSidebar.setAllExpanded(expand);
+  else if (state.view === 'files' && fileTree) {
+    const filtered = Boolean(treeFilterQuery);
+    const folds = filtered ? treeFilterClosed : treeOpenFolders;
+    const visit = (node, level) => {
+      for (const folder of node.folders) {
+        setTreeBranch(folds, folder.path, level <= depth, filtered);
+        visit(folder, level + 1);
+      }
+    };
+    visit(fileTree, 1);
+    if (!filtered) persistTreeState();
+    renderNoteList();
+  }
+}
+
+function sidebarListMessage(key) {
+  const item = document.createElement('li');
+  item.className = 'note-list-empty';
+  item.textContent = t(key);
+  return item;
 }
 
 // Vue « Récents » : dernières notes modifiées, date + heure.
@@ -1343,52 +1456,96 @@ function renderRecentList(visible) {
     const subText = note.relativePath.includes('/')
       ? `${note.relativePath.split('/').slice(0, -1).join('/')} · ${dt}`
       : dt;
-    list.appendChild(renderNoteItem(note, subText));
+    list.appendChild(renderNoteItem(note, subText, 'recent'));
   }
+  if (!sorted.length && state.filter.trim()) list.appendChild(sidebarListMessage('sidebarNoMatches'));
 }
 
 // Vue « Bookmarks » : notes favorites du vault (fichier .lgo-sidian/bookmarks.json).
 function renderBookmarkList(visible) {
   const list = $('noteList');
   list.innerHTML = '';
-  const favorites = bookmarkedNotes(visible, state.bookmarks);
+  const favorites = sortSidebarEntries(bookmarkedNotes(visible, state.bookmarks),
+    bookmarkSort, bookmarkReversed, (note) => note.name);
   if (!favorites.length) {
-    const empty = document.createElement('li');
-    empty.className = 'note-list-empty';
-    empty.textContent = t('bookmarksEmpty');
-    list.appendChild(empty);
+    list.appendChild(sidebarListMessage(state.filter.trim() ? 'sidebarNoMatches' : 'bookmarksEmpty'));
     return;
   }
   for (const note of favorites) {
-    list.appendChild(renderNoteItem(note, note.relativePath));
+    const details = [note.relativePath, bookmarkSort === 'date' && formatDateTime(note.modifiedAt)]
+      .filter(Boolean).join(' · ');
+    list.appendChild(renderNoteItem(note, details, 'bookmarks'));
   }
 }
 
-function applySidebarView(view) {
+function renderTagList() {
+  // Tag rows only carry name and path; use the same catalog dates as Favorites.
+  const dates = tagSort === 'date' ? new Map(state.notes.map((note) => [note.relativePath, note.modifiedAt])) : null;
+  tagTreeView.render($('noteList'), state.filter, (notes) => {
+    const entries = dates ? notes.map((note) => ({
+      ...note, modifiedAt: dates.get(note.relativePath) ?? note.modifiedAt,
+    })) : notes;
+    return sortSidebarEntries(entries, tagSort, tagReversed, (note) => note.name);
+  });
+}
+
+function syncSidebarControls() {
+  const filter = $('noteFilter');
+  filter.placeholder = t(state.view === 'tags' ? 'sidebarTagsPlaceholder' : 'sidebarPathPlaceholder');
+  filter.title = t(SIDEBAR_FILTER_LABELS[state.view]);
+  filter.setAttribute('aria-label', filter.title);
+  $('clearNoteFilter').hidden = !filter.value;
+  $('bookmarkViewBar').hidden = !(state.rootPath && state.view === 'bookmarks');
+  for (const button of $('bookmarkSort').querySelectorAll('[data-sort]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.sort === bookmarkSort));
+  }
+  syncSidebarDirection($('bookmarkSortDirection'), t, bookmarkSort, bookmarkReversed);
+  $('tagViewBar').hidden = !(state.rootPath && state.view === 'tags');
+  for (const button of $('tagSort').querySelectorAll('[data-sort]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.sort === tagSort));
+  }
+  syncSidebarDirection($('tagSortDirection'), t, tagSort, tagReversed);
+  $('sidebarTreeActions').hidden = !(state.rootPath && (
+    state.view === 'files' || state.view === 'tags' ||
+    (state.view === 'diagrams' && diagramSidebar.isTree())));
+  for (const id of ['sidebarExpandLevel1', 'sidebarExpandLevel2']) $(id).hidden = state.view !== 'files';
+}
+
+function applySidebarView(view, { revealedFile = '' } = {}) {
+  state.revealedFile = revealedFile;
   state.view = SIDEBAR_VIEWS.includes(view) ? view : 'files';
   // Module Diagrammes désactivé : la vue est masquée, retour à l'explorateur.
   if (state.view === 'diagrams' && !diagramsEnabled()) state.view = 'files';
   localStorage.setItem('sidebarView', state.view);
-  $('viewFilesBtn').setAttribute('aria-pressed', String(state.view === 'files'));
-  $('viewRecentBtn').setAttribute('aria-pressed', String(state.view === 'recent'));
-  $('viewBookmarksBtn').setAttribute('aria-pressed', String(state.view === 'bookmarks'));
-  $('viewTagsBtn').setAttribute('aria-pressed', String(state.view === 'tags'));
-  $('viewDiagramsBtn').setAttribute('aria-pressed', String(state.view === 'diagrams'));
+  const content = $('sidebarContent');
+  const tabs = [...$('sidebarTabs').querySelectorAll('[role="tab"]')];
+  const active = document.activeElement;
+  const activeTab = tabs.find((tab) => tab.dataset.view === state.view);
+  const activePanel = $(activeTab.getAttribute('aria-controls'));
+  const restoreFocus = (tabs.includes(active) && active !== activeTab) ||
+    (content.contains(active) && content.parentElement !== activePanel);
   $('viewDiagramsBtn').hidden = !diagramsEnabled();
-  // Le filtre unique #noteFilter garde sa valeur ; seul son libellé suit la vue.
-  const filter = $('noteFilter');
-  filter.dataset.i18nPlaceholder = state.view === 'diagrams' ? 'filterDiagrams' : 'filterNotes';
-  filter.dataset.i18nAriaLabel = filter.dataset.i18nPlaceholder;
-  filter.placeholder = t(filter.dataset.i18nPlaceholder);
-  filter.setAttribute('aria-label', filter.placeholder);
+  for (const tab of tabs) {
+    const selected = tab === activeTab;
+    tab.tabIndex = selected ? 0 : -1;
+    tab.setAttribute('aria-selected', String(selected));
+    $(tab.getAttribute('aria-controls')).hidden = !selected;
+  }
+  if (content.parentElement !== activePanel) {
+    activePanel.appendChild(content);
+    $('noteList').scrollTop = 0;
+  }
+  if (restoreFocus) activeTab.focus();
   updateWorkspace();
   renderTabs();
   renderNoteList();
 }
 
 function syncDashboard() {
+  if (serverTokenReloading) return;
   dashboard.setContext({
-    rootPath: state.rootPath, visible: utilityTabs.active?.id === 'dashboard',
+    rootPath: state.rootPath, vaultEpoch: state.vaultEpoch,
+    visible: utilityTabs.active?.id === 'dashboard' && !state.vaultTransition && !document.hidden,
     bookmarks: state.bookmarks, recentOpened: state.recentOpened,
   });
 }
@@ -1397,8 +1554,11 @@ function workspaceTabs() {
   return [...utilityTabs.entries(), ...state.tabs];
 }
 
-function showUtilityTab(tab, { focusTab = false } = {}) {
+function showUtilityTab(tab, { focusTab = false, section } = {}) {
   if (isLocked() || (tab.needsVault && !state.rootPath) || hasModal() || inlineDiagram?.redirectToSession()) return;
+  if (utilityTabs.active?.id === 'gallery' && tab.id !== 'gallery') vaultGallery.captureScroll();
+  if (tab.id === 'settings') prepareSettings(section, !utilityTabs.has(tab));
+  else if (tab.id === 'about') void settings?.renderAbout();
   utilityTabs.activate(tab);
   // Invalidate the pending selection without changing the watcher's file token or saving the note.
   pendingSelection = undefined;
@@ -1407,11 +1567,13 @@ function showUtilityTab(tab, { focusTab = false } = {}) {
   if (focusTab) focusWorkspaceTab(tab);
   else if (tab.id === 'dashboard') dashboard.focus();
   else $(tab.panelId).querySelector('[data-utility-title]').focus();
+  if (tab.id === 'gallery') vaultGallery.restoreScroll();
 }
 
 function closeUtilityTab(tab) {
   if (!utilityTabs.has(tab) || isLocked() || hasModal()) return;
   const wasActive = utilityTabs.active === tab;
+  if (wasActive && tab.id === 'gallery') vaultGallery.captureScroll();
   utilityTabs.close(tab);
   if (!wasActive) { renderTabs(); return; }
   const file = state.activeTab ?? state.tabs[0];
@@ -1425,8 +1587,11 @@ function closeUtilityTab(tab) {
 }
 
 function syncDeleteNoteButton() {
-  $('deleteNoteBtn').disabled = isLocked() || Boolean(utilityTabs.active) || !state.current || state.noteMissing;
+  $('deleteNoteBtn').disabled = isLocked() || !canDeleteFromSettings() || !state.current || state.noteMissing;
 }
+
+// La note ouverte reste chargée derrière l'onglet Paramètres ; aucun autre onglet utilitaire ne la vise.
+const canDeleteFromSettings = () => !utilityTabs.active || utilityTabs.active.id === 'settings';
 
 function updateWorkspace() {
   const active = utilityTabs.active;
@@ -1442,11 +1607,22 @@ function updateWorkspace() {
     $(tab.panelId).inert = locked;
   }
   syncDashboard();
+  syncVaultGallery();
   indexStatus.setContext({
     rootPath: state.rootPath, vaultEpoch: state.vaultEpoch, visible: active?.id === 'index', suspended: locked,
   });
   document.querySelectorAll('.mode-btn').forEach((button) => { button.disabled = locked || Boolean(active || state.attachment); });
   syncDeleteNoteButton();
+  // Un module basculé depuis l'onglet Paramètres est recalculé au retour sur la note.
+  updateTableTools();
+}
+
+function syncVaultGallery() {
+  vaultGallery.setContext({
+    rootPath: state.rootPath, vaultEpoch: state.vaultEpoch,
+    visible: utilityTabs.active?.id === 'gallery' && !isLocked(),
+    files: state.attachments, status: state.attachmentStatus,
+  });
 }
 
 function updateHistoryButtons() {
@@ -1578,10 +1754,10 @@ function updateInputLock() {
   document.querySelectorAll('.format-bar button').forEach((button) => { button.disabled = locked || !state.current; });
   updateDrawingButtons();
   updateTableTools();
-  for (const id of ['openVaultBtn', 'welcomeOpenBtn', 'welcomeDefaultBtn', 'tokenInput']) {
+  for (const id of ['openVaultBtn', 'welcomeOpenBtn', 'welcomeDefaultBtn']) {
     $(id).disabled = locked;
   }
-  $('checkUpdatesBtn').inert = locked;
+  $('updateBellBtn').inert = locked;
   renderTabs();
   renderNoteList();
 }
@@ -1590,11 +1766,15 @@ function setVault(info) {
   state.vaultEpoch += 1;
   selectToken += 1;
   state.rootPath = info.rootPath;
+  webAccessRejected = false;
   diagramSidebar.reset();
   state.notes = info.notes;
   state.attachments = [];
+  state.attachmentStatus = 'loading';
   state.folders = [];
   state.revealedFolder = '';
+  state.revealedFile = '';
+  treeFilterClosed.clear();
   state.bookmarks = [];
   state.fileStyles = emptyFileStyles();
   state.fileMeta = null;
@@ -1624,6 +1804,7 @@ function clearCurrent(status = 'noNote') {
   state.current = null;
   state.dirty = false;
   state.noteMissing = false;
+  webSaveRejection = undefined;
   embedContext = undefined;
   previewRestore = undefined;
   editor.setValue('');
@@ -1641,6 +1822,7 @@ function clearCurrent(status = 'noNote') {
 
 function markCurrentMissing() {
   state.noteMissing = true;
+  webSaveRejection = undefined;
   showUnsaved();
   $('deleteNoteBtn').disabled = true;
   updateDrawingButtons();
@@ -1856,7 +2038,7 @@ function scheduleSave() {
 }
 
 async function saveCurrent(manual, allowLocked = false) {
-  if (isLocked() && !allowLocked) return false;
+  if (serverTokenReloading || (isLocked() && !allowLocked)) return false;
   if (pendingSave) return pendingSave;
   drawingView?.flush();
   clearTimeout(state.saveTimer);
@@ -1870,11 +2052,16 @@ async function saveCurrent(manual, allowLocked = false) {
   finally { pendingSave = undefined; }
 }
 
+function captureSaveTarget() {
+  const { current, vaultEpoch, rootPath, activeTab } = state;
+  return { ...current, current, vaultEpoch, rootPath, activeTab, editRevision };
+}
+
 async function writeCurrent(manual) {
-  const epoch = state.vaultEpoch;
-  const rootPath = state.rootPath;
-  const current = state.current;
-  const target = { ...state.current };
+  const target = captureSaveTarget();
+  const { vaultEpoch: epoch, rootPath, current } = target;
+  const identity = IS_TAURI ? null : getWebToken();
+  webSaveRejection = undefined;
   setStatus('saving');
   try {
     const saved = await saveNote(target.relativePath, target.content, target.modifiedAt, rootPath, target.revision);
@@ -1895,20 +2082,31 @@ async function writeCurrent(manual) {
     } else {
       setStatus('saved');
     }
-    // La vue arborescente ne dépend pas de la date : seul « Récents » réordonne.
-    if (state.view === 'recent') renderNoteList();
+    if (state.view === 'recent' || (state.view === 'bookmarks' && bookmarkSort === 'date')) renderNoteList();
     return !state.dirty;
   } catch (e) {
     if (epoch !== state.vaultEpoch || rootPath !== state.rootPath || current !== state.current) return false;
     if (state.noteMissing) { showUnsaved(); return false; }
-    const msg = String(e);
+    if (isWebUnauthorized(e)) {
+      webSaveRejection = { target, identity };
+      showUnsaved();
+      showToast(t('serverTokenSaveRejected'));
+      if (!manual) clearTimeout(state.saveTimer);
+      return false;
+    }
+    const msg = String(e?.message ?? e);
     if (msg.includes('VAULT_CHANGED')) {
       setStatus('unsaved', 'dirty');
       showToast(t('noteSaveRequired'));
       return false;
     }
-    setStatus('conflict', 'error');
-    showToast(msg.startsWith('CONFLICT:') ? t('conflict') : msg);
+    if (!IS_TAURI && e?.status !== 409) {
+      setStatus('unsaved', 'error');
+      showToast(t(e?.status === 403 ? 'webNoteSaveForbidden' : 'webNoteSaveFailed'));
+    } else {
+      setStatus('conflict', 'error');
+      showToast(!IS_TAURI || msg.startsWith('CONFLICT:') ? t('conflict') : String(e));
+    }
     if (!manual) clearTimeout(state.saveTimer);
     return false;
   }
@@ -1919,7 +2117,10 @@ async function refreshList(isRelevant = () => !state.vaultTransition) {
   const token = ++listToken;
   const epoch = state.vaultEpoch;
   const rootPath = state.rootPath;
-  const notes = await listNotes(rootPath);
+  const notes = await listNotes(rootPath).catch((error) => {
+    if (isRelevant()) rejectDashboardAccess(error, rootPath, epoch);
+    throw error;
+  });
   if (!isRelevant() || epoch !== state.vaultEpoch || rootPath !== state.rootPath || token !== listToken) return false;
   state.notes = notes;
   renderNoteList();
@@ -1938,12 +2139,22 @@ async function refreshAttachments() {
     const shouldClose = state.activeTab?.kind === 'attachment' && removed.has(state.attachment);
     state.tabs = state.tabs.filter((tab) => tab === state.activeTab || tab.kind !== 'attachment' || !removed.has(tab.path));
     state.attachments = files;
-    if (shouldClose && !isLocked()) void closeFileTab(state.activeTab);
+    state.attachmentStatus = 'ready';
+    syncVaultGallery();
+    if (shouldClose && !isLocked()) {
+      void closeFileTab(state.activeTab, { catalogChange: true });
+    }
     renderTabs();
-    if (state.view === 'files') renderNoteList();
+    if (state.view === 'diagrams') diagramSidebar.refreshThumbnails();
+    else if (state.view === 'files') renderNoteList();
     return true;
-  } catch {
-    if (current()) showToast(t('attachmentListError'));
+  } catch (error) {
+    rejectDashboardAccess(error, rootPath, vaultEpoch);
+    if (current()) {
+      state.attachmentStatus = 'error';
+      syncVaultGallery();
+      showToast(t('attachmentListError'));
+    }
   }
   return false;
 }
@@ -1952,7 +2163,10 @@ async function refreshFolders() {
   const token = ++folderListToken;
   const { rootPath, vaultEpoch } = state;
   if (!rootPath) return;
-  const paths = await listFolders(rootPath).catch(() => null);
+  const paths = await listFolders(rootPath).catch((error) => {
+    rejectDashboardAccess(error, rootPath, vaultEpoch);
+    return null;
+  });
   if (paths && token === folderListToken && rootPath === state.rootPath && vaultEpoch === state.vaultEpoch) {
     const previous = new Set(state.folders);
     if (paths.length === previous.size && paths.every((path) => previous.has(path))) return;
@@ -1961,9 +2175,9 @@ async function refreshFolders() {
   }
 }
 
-function refreshDerivedViews() {
+function refreshDerivedViews({ invalidateDashboard = true } = {}) {
   if (state.vaultTransition) return;
-  dashboard.invalidate();
+  if (invalidateDashboard) dashboard.invalidate();
   // Vue Diagrammes : pas d'invalidation ici (appelé à chaque autosave) ; le watcher
   // remonte aussi les écritures de l'app (touchesDiagramView, debounce).
   if (state.fileMeta) scheduleFileMeta();
@@ -1996,12 +2210,12 @@ function watchVault() {
   const sameVault = () => !signal.aborted && vaultEpoch === state.vaultEpoch && rootPath === state.rootPath;
   const receive = batchVaultEvents({
     rootPath, signal,
+    onChange: dashboard.invalidate,
     reconcile: async ({ paths, resync }) => {
       // Vue Diagrammes : rafraîchissement différé (debounce) et miniatures invalidées.
       if (resync || touchesDiagramView(paths)) diagramSidebar.invalidate();
       // Diagrammes natifs seuls : ni notes ni pièces jointes à relire.
       if (!resync && onlyNativeDiagrams(paths)) {
-        dashboard.invalidate();
         if (state.current?.content.includes('![[')) {
           diagramPreviewReads = undefined;
           refreshLiveEmbeds();
@@ -2014,7 +2228,6 @@ function watchVault() {
         if (!sameVault()) return;
         if (!resync && [...paths].every(attachmentMime)) {
           searchController?.refreshActive();
-          dashboard.invalidate();
           return;
         }
       }
@@ -2030,7 +2243,7 @@ function watchVault() {
       const listed = await refreshList(sameVault);
       if (!sameVault()) return;
       if (!listed) {
-        receive({ resync: true });
+        receive({ resync: true }, { notify: false });
         return;
       }
       if (resync || previousPaths.length !== state.notes.length ||
@@ -2075,12 +2288,14 @@ function watchVault() {
       }
       if (!sameVault()) return;
       if (token !== selectToken && (resync || paths.has(state.current?.relativePath) || pendingSelection)) {
-        receive({ resync: true });
+        receive({ resync: true }, { notify: false });
       }
-      refreshDerivedViews();
+      refreshDerivedViews({ invalidateDashboard: false });
     },
   });
-  void subscribeVaultEvents(receive, signal)?.catch(() => {
+  void subscribeVaultEvents(receive, signal, {
+    onError: (error) => { if (sameVault()) rejectDashboardAccess(error, rootPath, vaultEpoch); },
+  })?.catch(() => {
     if (!signal.aborted) console.warn('Could not subscribe to desktop vault events.');
   });
 }
@@ -2100,7 +2315,7 @@ async function selectFile(relativePath, { readFile, onSelected, onReadError }) {
     isDirty: () => state.dirty,
     saveCurrent: () => saveCurrent(false),
     readFile: readFile && ((path) => readFile(path, rootPath)),
-    onSaveError: () => showToast(t('noteSaveRequired')),
+    onSaveError: showBlockedNoteNavigation,
     onReadError,
     onSelected: (file) => onSelected(file, rootPath),
   });
@@ -2121,13 +2336,16 @@ function focusTabOrFilter() {
   else $('noteFilter').focus();
 }
 
-function activateFile(path, kind, { newTab = false, targetTab, closing, focusTab = false, historyStep = 0 } = {}) {
+function activateFile(path, kind, {
+  newTab = false, targetTab, closing, focusTab = false, historyStep = 0, keepSidebarView = false,
+} = {}) {
   if (!['note', 'attachment'].includes(kind) || hasModal() || isLocked() || !state.rootPath) return 'stale';
   if (kind === 'note' && sameDialogVault(pendingNoteDeletes.get(path))) return 'stale';
   const existing = targetTab ?? state.tabs.find((tab) => tab.path === path && tab.kind === kind);
   if (existing && existing === state.activeTab && !closing) {
     if (inlineDiagram?.redirectToSession()) return 'stale';
     selectToken += 1;
+    if (utilityTabs.active?.id === 'gallery') vaultGallery.captureScroll();
     utilityTabs.leave();
     updateWorkspace();
     renderTabs();
@@ -2135,15 +2353,25 @@ function activateFile(path, kind, { newTab = false, targetTab, closing, focusTab
     else if (kind === 'attachment') $('attachmentTitle').focus();
     else if (state.mode === 'view') $('previewPane').focus();
     else editor.focus();
-    revealSelectedFile();
+    if (!keepSidebarView) {
+      if (state.revealedFile) {
+        state.revealedFile = '';
+        renderNoteList();
+      }
+      revealSelectedFile();
+    }
     updateNoteInfo();
     return 'selected';
   }
   return selectFile(path, {
     readFile: kind === 'note' ? readNote : null,
-    onReadError: (error) => showToast(String(error)),
+    onReadError: (error) => {
+      if (!reportServerAccessRejection(error)) showToast(String(error));
+    },
     onSelected: (note, rootPath) => {
       if (targetTab && !state.tabs.includes(targetTab)) return;
+      // Un clic simple depuis Favoris/Tags laisse la vue courante intacte, même si elle a changé pendant l'attente.
+      if (!keepSidebarView) state.revealedFile = '';
       const previous = state.activeTab;
       const tab = existing ?? { id: ++tabId, kind, path, mode: state.defaultMode, history: [{ path, kind }], historyIndex: 0 };
       if (!existing) {
@@ -2156,19 +2384,22 @@ function activateFile(path, kind, { newTab = false, targetTab, closing, focusTab
       if (!closing && state.tabs.includes(previous)) rememberActiveTab(previous);
       forgetTab(closing);
       state.activeTab = tab;
+      if (utilityTabs.active?.id === 'gallery') vaultGallery.captureScroll();
       utilityTabs.leave();
       recordOpened(path);
 
       if (kind === 'attachment') {
         state.attachment = path;
         clearCurrent();
-        revealSelectedFile();
+        if (!keepSidebarView) revealSelectedFile();
         void attachmentViewer.open(path, rootPath, { snapshot: tab.preview, focus: !focusTab });
       } else {
         clearAttachment();
         state.current = note;
         state.dirty = false;
         state.noteMissing = false;
+        webSaveRejection = undefined;
+        webAccessRejected = false;
         embedContext = newEmbedContext();
         const unchanged = Boolean(tab.revision && tab.revision === note.revision);
         editor.setValue(note.content, embedContext, unchanged ? tab.snapshot : undefined);
@@ -2191,7 +2422,7 @@ function activateFile(path, kind, { newTab = false, targetTab, closing, focusTab
           if (state.mode === 'view') $('previewPane').focus();
           else editor.focus();
         }
-        revealSelectedFile();
+        if (!keepSidebarView) revealSelectedFile();
       }
       if (focusTab) focusWorkspaceTab(tab);
     },
@@ -2201,8 +2432,10 @@ function activateFile(path, kind, { newTab = false, targetTab, closing, focusTab
 function selectNote(path, newTab = false) { return activateFile(path, 'note', { newTab }); }
 function openAttachment(path) { return activateFile(path, 'attachment'); }
 
-async function closeFileTab(tab) {
-  if (!tab || isLocked() || hasModal() || !state.tabs.includes(tab)) return;
+async function closeFileTab(tab, { catalogChange = false } = {}) {
+  // A removed attachment retained behind Gallery is not the image displayed by its modal.
+  const retainedBehindGallery = catalogChange && utilityTabs.active?.id === 'gallery' && $('vaultGalleryLightbox').open;
+  if (!tab || isLocked() || (hasModal() && !retainedBehindGallery) || !state.tabs.includes(tab)) return;
   if (tab !== state.activeTab) {
     // A read already in flight must not reopen an explicitly closed tab.
     if (pendingSelection?.relativePath === tab.path) selectToken += 1;
@@ -2238,6 +2471,15 @@ async function closeFileTab(tab) {
     else $('noteFilter').focus();
   } });
 }
+function showVaultOpenError(error) {
+  if (!reportServerAccessRejection(error)) showToast(String(error?.message || error));
+}
+
+function showBlockedNoteNavigation() {
+  // Ne pas remplacer le diagnostic 401 de l'enregistrement par le rappel générique.
+  if (webSaveRejection?.target.current !== state.current) showToast(t('noteSaveRequired'));
+}
+
 function vaultTransitionOptions(openSelectedVault, previousRoot) {
   return {
     isTransitioning: isLocked,
@@ -2251,8 +2493,8 @@ function vaultTransitionOptions(openSelectedVault, previousRoot) {
       selectToken += 1;
     },
     onOpened: setVault,
-    onSaveError: () => showToast(t('noteSaveRequired')),
-    onOpenError: (error) => showToast(String(error?.message || error)),
+    onSaveError: showBlockedNoteNavigation,
+    onOpenError: showVaultOpenError,
   };
 }
 
@@ -2270,7 +2512,7 @@ async function openVaultDialog() {
     }
     await changeVaultSafely(vaultTransitionOptions(openSelectedVault, previousRoot));
   } catch (e) {
-    showToast(String(e.message || e));
+    showVaultOpenError(e);
   }
 }
 
@@ -2300,8 +2542,7 @@ async function queryTasksForVault(query) {
 }
 
 // Résultats Tasks et backlinks : jamais de saut dans une note différente.
-const openNoteAtLine = (path, line) => navigateToNoteLine({
-  path, line, selectNote,
+const noteLineNavigation = {
   getSelection: () => ({
     token: selectToken, epoch: state.vaultEpoch, path: state.current?.relativePath,
     dirty: state.dirty || Boolean(utilityTabs.active) || isLocked(),
@@ -2311,7 +2552,8 @@ const openNoteAtLine = (path, line) => navigateToNoteLine({
     editor.moveToLine(index, true);
   },
   onError: (error) => showToast(String(error?.message || error)),
-});
+};
+const openNoteAtLine = (path, line) => navigateToNoteLine({ ...noteLineNavigation, path, line, selectNote });
 
 async function reindexCurrentVault() {
   const epoch = state.vaultEpoch;
@@ -2403,8 +2645,11 @@ function updateDrawingButtons() {
   const disabled = !enabled || creatingDrawing || isLocked() || !state.current || state.noteMissing || state.mode === 'view';
   drawingButtons.forEach((button) => { button.hidden = !enabled; button.disabled = disabled; });
   $('diagramMenu').hidden = !enabled;
-  $('viewDiagramsBtn').hidden = !enabled;
-  $('diagramAddBtn').disabled = !enabled || isLocked() || !state.rootPath;
+  const topDisabled = !enabled || isLocked() || !state.rootPath;
+  for (const id of topDiagramButtons) {
+    $(id).hidden = !enabled;
+    $(id).disabled = topDisabled;
+  }
 }
 
 function updateInlineDiagramTools() {
@@ -2516,18 +2761,19 @@ function canMoveNote() {
   return !isLocked() && !utilityTabs.active && !pendingCrud && !state.noteMissing && /\.md$/i.test(state.current?.relativePath || '');
 }
 
-function beginNoteDestination(copyPath) {
+function beginNoteDestination(copyPath, imagePath) {
   const copy = typeof copyPath === 'string';
-  if (!(copy ? canRenameNote() : canMoveNote()) || inlineDiagram?.redirectToSession()) return null;
+  const image = typeof imagePath === 'string';
+  if (!(copy || image ? canRenameNote() : canMoveNote()) || (!image && inlineDiagram?.redirectToSession())) return null;
   const { current, vaultEpoch, rootPath } = state;
-  const path = copy ? copyPath : current.relativePath;
+  const path = copy ? copyPath : image ? imagePath : current.relativePath;
   if (copy && state.noteMissing && current?.relativePath === path) return null;
   selectToken += 1; // Invalidate a read/navigation that started before the modal.
   stopWatchingVault();
   state.moving = true;
   updateInputLock();
   const slash = path.lastIndexOf('/');
-  return { copy, path, current, vaultEpoch, rootPath, sourceFolder: slash < 0 ? '' : path.slice(0, slash) };
+  return { copy, image, path, current, vaultEpoch, rootPath, sourceFolder: slash < 0 ? '' : path.slice(0, slash) };
 }
 
 const sameDestinationVault = ({ vaultEpoch, rootPath }) =>
@@ -2580,6 +2826,32 @@ async function commitMoveNote({ current, vaultEpoch, rootPath }, folder, name) {
   return { notice: name === undefined ? 'moveDone' : 'renameDone' };
 }
 
+async function commitMoveImage(context, folder) {
+  const { path, vaultEpoch, rootPath } = context;
+  if (!isDestinationCurrent(context)) return { message: 'moveConflict' };
+  if (state.dirty && !await saveCurrent(true, true)) return { message: 'moveSaveRequired' };
+  if (!isDestinationCurrent(context) || state.dirty) return { message: 'moveConflict' };
+  try {
+    const moved = await moveImage({ relativePath: path, folder }, rootPath);
+    if (!isDestinationCurrent(context) || vaultEpoch !== state.vaultEpoch || rootPath !== state.rootPath) {
+      return { message: 'moveConflict' };
+    }
+    const nextPath = moved.relativePath;
+    const wasOpen = state.attachment === path;
+    applyRenamedPaths((item) => item === path ? nextPath : item);
+    if (wasOpen) {
+      attachmentViewer.close();
+      void attachmentViewer.open(nextPath, rootPath);
+    }
+    await Promise.all([refreshAttachments(), refreshFolders(), loadFileStylesForVault()]);
+    if (!isDestinationCurrent(context)) return { message: 'moveConflict' };
+    rewriteLinksLater([{ from: path, to: nextPath }], { attachment: true, movedPath: nextPath });
+    return { notice: 'moveImageDone' };
+  } catch (error) {
+    return { message: moveErrorKey(error) };
+  }
+}
+
 // Without an explicit folder, a new note goes next to the open note.
 async function showNewNoteDialog(folder) {
   if (typeof folder !== 'string') {
@@ -2592,24 +2864,19 @@ async function showNewNoteDialog(folder) {
   newNoteContext = context;
   dialog.returnValue = '';
   $('newNoteTitleInput').value = '';
-  $('newNoteFolder').replaceChildren(new Option(t('moveRoot'), ''));
-  $('newNoteFolder').disabled = $('newNoteCreate').disabled = true;
-  $('newNoteFolderStatus').textContent = t('moveLoading');
   dialog.showModal();
   $('newNoteTitleInput').focus();
-  try {
-    const folders = await listFolders(context.rootPath);
-    if (!dialog.open || newNoteContext !== context || !sameDialogVault(context)) return;
-    $('newNoteFolder').replaceChildren(...filterFolders(folders, '', t('moveRoot')).map(({ path, label }) => new Option(label, path)));
-    if (folders.includes(folder)) $('newNoteFolder').value = folder;
-    $('newNoteFolder').disabled = $('newNoteCreate').disabled = false;
-    $('newNoteFolderStatus').textContent = '';
-  } catch {
-    if (newNoteContext === context && dialog.open) $('newNoteFolderStatus').textContent = t('moveFoldersFailed');
-  }
+  await newNoteFolders.load(context, listFolders, folder);
+}
+
+function syncNewNoteButtons() {
+  if (!newNoteFolders) return;
+  $('newNoteCreate').disabled = newNoteFolders.selected() === null;
+  $('newNoteCancel').disabled = newNoteFolders.busy;
 }
 
 let newNoteContext;
+let newNoteFolders;
 let folderContext;
 let externalLinkContext;
 const sameDialogVault = (context) => context && !isLocked() &&
@@ -2754,18 +3021,144 @@ function submitExternalLink(event) {
   dialog.close('inserted');
 }
 
-function showPreferences(tab = 'general') {
-  if (isLocked() || hasModal()) return;
-  $('settingsModulesStatus').textContent = '';
-  $('spellcheckStatus').textContent = '';
-  const enabled = spelling.getLanguages();
-  document.querySelectorAll('[data-spellcheck-language]').forEach((input) => {
-    input.checked = enabled.includes(input.dataset.spellcheckLanguage);
-  });
-  renderAttachmentSettings();
-  fileStyleSettings?.reset();
-  settings?.open(tab);
-  void ocrSettings?.refresh();
+const isWebUnauthorized = (error) => !IS_TAURI && error?.status === 401;
+
+function rejectDashboardAccess(error, rootPath, vaultEpoch) {
+  if (!serverTokenReloading && rootPath === state.rootPath && vaultEpoch === state.vaultEpoch &&
+      isDashboardAccessRefusal(error)) dashboard.rejectAccess();
+}
+
+function reportServerAccessRejection(error) {
+  if (!isWebUnauthorized(error)) return false;
+  webAccessRejected = true;
+  refreshServerConnectionHelp();
+  showToast(t('serverTokenRejected'));
+  return true;
+}
+
+function refreshServerConnectionHelp() {
+  if (IS_TAURI) return;
+  $('welcomeServerAuth').hidden = !webAccessRejected;
+  const status = $('serverConnectionAuthStatus');
+  const key = webSaveRejection?.target.current === state.current ? 'serverTokenSaveRejected'
+    : webAccessRejected ? 'serverTokenRejected' : '';
+  const message = key ? t(key) : '';
+  if (status.textContent !== message) status.textContent = message;
+  status.hidden = !key;
+}
+
+function setServerTokenApplyStatus(key = '') {
+  const status = $('serverTokenApplyStatus');
+  if (key) status.dataset.i18n = key;
+  else delete status.dataset.i18n;
+  status.textContent = key ? t(key) : '';
+  status.hidden = !key;
+}
+
+async function confirmServerTokenDraft(content) {
+  const dialog = $('serverTokenDraftDialog');
+  const draft = $('serverTokenDraft');
+  const confirmed = $('serverTokenDraftConfirmed');
+  const proceed = $('serverTokenDraftContinue');
+  dialog.returnValue = 'cancel'; // Échap et une soumission implicite annulent.
+  confirmed.checked = false;
+  proceed.disabled = true;
+  draft.value = content;
+  try {
+    dialog.showModal();
+    await new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+    return dialog.returnValue === 'continue' && confirmed.checked;
+  } finally {
+    draft.value = '';
+  }
+}
+
+async function applyServerToken(event) {
+  event.preventDefault();
+  const input = $('tokenInput');
+  const button = $('serverTokenApply');
+  const previous = getWebToken();
+  const next = input.value.trim();
+  if (input.disabled || next === previous) return;
+  const ready = () => !isLocked() && !hasModal() && !inlineDiagram.active && !state.noteMissing &&
+    !pendingCrud && !pendingSelection && !creatingDrawing && utilityTabs.active?.id === 'settings';
+  const blocked = () => setServerTokenApplyStatus('serverTokenApplyBlocked');
+  if (!ready()) return blocked();
+
+  input.disabled = button.disabled = true;
+  setServerTokenApplyStatus('serverTokenApplying');
+  try {
+    drawingView?.flush();
+    const snapshot = captureSaveTarget();
+    const previousRejection = webSaveRejection;
+    const selection = selectToken;
+    const navigation = utilityTabs.generation;
+    const sameDraft = (target) => target.current === state.current && target.activeTab === state.activeTab &&
+      target.rootPath === state.rootPath && target.vaultEpoch === state.vaultEpoch && target.editRevision === editRevision &&
+      target.relativePath === state.current?.relativePath && target.content === state.current?.content;
+    const canApply = () => ready() && !pendingSave && getWebToken() === previous &&
+      selection === selectToken && navigation === utilityTabs.generation && sameDraft(snapshot);
+
+    // Toute écriture (nouvelle ou déjà en vol) se termine sous l'ancienne identité.
+    const saved = await saveCurrent(true);
+    drawingView?.flush();
+    if (!canApply()) return blocked();
+    if (!saved) {
+      const rejection = webSaveRejection;
+      const sameRevision = (target) => target.revision === state.current?.revision &&
+        target.modifiedAt === state.current?.modifiedAt;
+      const canCopy = () => state.dirty && rejection && rejection !== previousRejection && rejection === webSaveRejection &&
+        rejection.identity === previous && sameDraft(rejection.target) &&
+        sameRevision(rejection.target) && sameRevision(snapshot);
+      if (!canCopy()) return blocked();
+      setServerTokenApplyStatus();
+      if (!await confirmServerTokenDraft(snapshot.content)) {
+        input.value = previous;
+        return;
+      }
+      drawingView?.flush();
+      if (!canApply() || !canCopy()) return blocked();
+    } else if (state.dirty) {
+      return blocked();
+    }
+
+    try {
+      localStorage.removeItem(SIDEBAR_STORAGE_KEY);
+      setWebToken(next);
+    } catch {
+      setServerTokenApplyStatus('serverTokenStorageError');
+      return;
+    }
+    // Aucun autosave de cet onglet ne doit pouvoir partir sous la nouvelle identité.
+    serverTokenReloading = true;
+    dashboard.setContext();
+    stopWatchingVault();
+    clearTimeout(state.saveTimer);
+  } catch {
+    return blocked();
+  } finally {
+    if (!serverTokenReloading) {
+      input.disabled = button.disabled = false;
+      if (utilityTabs.active?.id === 'settings' && document.activeElement === document.body) button.focus();
+    }
+  }
+  window.location.reload();
+}
+
+// Prépare l'onglet Paramètres : valeurs relues à l'ouverture, brouillons conservés s'il est déjà ouvert.
+function prepareSettings(section, fresh) {
+  if (fresh) {
+    $('settingsModulesStatus').textContent = '';
+    $('spellcheckStatus').textContent = '';
+    const enabled = spelling.getLanguages();
+    document.querySelectorAll('[data-spellcheck-language]').forEach((input) => {
+      input.checked = enabled.includes(input.dataset.spellcheckLanguage);
+    });
+    renderAttachmentSettings();
+    fileStyleSettings?.reset();
+    void ocrSettings?.refresh();
+  }
+  if (fresh || section) settings?.open(section);
 }
 
 function renderAttachmentSettings() {
@@ -2963,9 +3356,6 @@ const actions = [
   { id: 'add-property', labelKey: 'propertiesAdd', run: addPropertyCommand,
     available: () => Boolean(state.current) && !utilityTabs.active && !state.attachment && !isLocked() },
   { id: 'open-vault', labelKey: IS_TAURI ? 'openVault' : 'connectServer', run: openVaultDialog },
-  { id: 'settings', labelKey: 'settings', run: () => showPreferences('general') },
-  { id: 'whats-new', labelKey: 'settingsWhatsNew', run: () => showPreferences('whats-new') },
-  { id: 'about', labelKey: 'settingsAbout', run: () => showPreferences('about') },
   { id: 'search', labelKey: 'searchTitle', run: () => searchController?.open() },
   { id: 'view-files', labelKey: 'viewFilesTooltip', run: () => applySidebarView('files') },
   { id: 'view-recent', labelKey: 'viewRecentTooltip', run: () => applySidebarView('recent') },
@@ -3009,16 +3399,24 @@ function onNativeAction(action) {
 }
 
 async function init() {
+  if (IS_TAURI) {
+    document.querySelectorAll('[data-web-server-connection]').forEach((element) => element.remove());
+  } else {
+    $('settingsTabServerConnection').hidden = false;
+    $('welcomeOpenBtn').dataset.i18n = 'connectServer';
+  }
   setLanguage(localStorage.getItem('uiLanguage') || 'fr');
   $('languageSelect').value = getLanguage();
   refreshHelpShortcuts($('help-panel'), getLanguage());
   indexStatus.refreshLocale();
+  vaultGallery.refreshLocale();
   void showAppVersion();
   applyMode(state.mode);
   applySidebarView(state.view);
   initSidebar({
     loadPreferences,
     savePreferences,
+    isCurrent: () => !serverTokenReloading,
     onRefresh: () => editor.refresh(),
     onPersistenceError: () => showToast(t('preferencesSaveFailed')),
   });
@@ -3038,21 +3436,22 @@ async function init() {
   });
   const theme = createThemeController();
   settings = initSettings({
-    dialog: $('settingsDialog'),
-    closeButton: $('settingsCloseBtn'),
-    tabs: [...document.querySelectorAll('#settingsDialog [data-settings-tab]')],
-    panels: [...document.querySelectorAll('#settingsDialog [data-settings-panel]')],
+    tabs: [...document.querySelectorAll('#settings-panel [data-settings-tab]')],
+    panels: [...document.querySelectorAll('#settings-panel [data-settings-panel]')],
+    search: $('settingsSearch'), searchStatus: $('settingsSearchStatus'),
     sidecarToggle: $('showSidecarToggle'),
     themeSelect: $('themeSelect'), themeStatus: $('themeStatus'), getTheme: theme.get, onThemeChange: theme.set,
     moduleToggles: document.querySelectorAll('[data-builtin-module]'),
-    whatsNew: $('settingsPanelWhatsNew'),
+    whatsNew: $('whatsNewList'),
     about: {
       version: $('aboutVersion'), buildDate: $('aboutBuildDate'),
-      runtimeLabel: $('aboutRuntimeLabel'), runtimeVersion: $('aboutRuntimeVersion'), link: $('aboutRepoLink'),
+      runtimeLabel: $('aboutRuntimeLabel'),       runtimeVersion: $('aboutRuntimeVersion'),
+            links: [...document.querySelectorAll('#about-panel [data-external-link]')],
     },
     isSidecarShown: () => state.showSidecar,
     onSidecarChange: (show) => {
       state.showSidecar = show;
+      state.revealedFile = '';
       try { localStorage.setItem(SHOW_SIDECAR_KEY, String(show)); } catch { /* préférence locale best-effort */ }
       renderNoteList();
     },
@@ -3070,7 +3469,6 @@ async function init() {
       }
     } : undefined,
   });
-  $('settingsBtn').addEventListener('click', () => showPreferences('general'));
   fileStylePicker = createFileStylePicker($('fileStyleDialog'), { t });
   fileStyleSettings = initFileStyleSettings($('fileStyleSettings'), {
     t,
@@ -3081,7 +3479,7 @@ async function init() {
   fileStyleSettings.render();
   searchController = initSearch({
     searchNotes: searchCurrentVault,
-    reindexVault: reindexCurrentVault,
+    onOpenIndex: () => showUtilityTab(UTILITY_TABS.find(({ id }) => id === 'index')),
     onOpen: selectNote,
     // Résultat PDF : la page trouvée s'affiche à l'ouverture (ou tout de suite si déjà ouvert).
     onOpenAttachment: (path, options) => {
@@ -3114,6 +3512,7 @@ async function init() {
     resolveFile: (target) => resolveLinkTarget(target, state.attachments),
     openLink: openDrawingLink,
     exportImage: async (notePath, format, bytes) => {
+      if (serverTokenReloading) return;
       const rootPath = state.rootPath;
       await exportDrawing(notePath, format, bytes, rootPath);
       if (rootPath === state.rootPath) diagramsSaved();
@@ -3157,9 +3556,12 @@ async function init() {
     dialog: $('moveDialog'), input: $('moveInput'), list: $('moveFolders'), status: $('moveStatus'),
     source: $('moveSource'), closeButton: $('moveCloseBtn'), submitButton: $('moveSubmitBtn'),
     title: $('moveTitle'), createButton: $('moveCreateFolderBtn'),
-    begin: beginNoteDestination, end: endMoveNote, getFolders: listFolders,
+    begin: (copyPath, imagePath) => beginNoteDestination(copyPath, imagePath),
+    end: endMoveNote, getFolders: listFolders,
     createFolder, onFolderCreated: addDestinationFolder, isCurrent: isDestinationCurrent,
-    onMove: commitMoveNote, onCopy: commitCopyNote,
+    onMove: (context, folder) => context.image
+      ? commitMoveImage(context, folder) : commitMoveNote(context, folder),
+    onCopy: commitCopyNote,
     openCopy: (context, path) => { if (sameDestinationVault(context)) void selectNote(path); },
     focusNote: () => {
       if (utilityTabs.active || state.attachment || !state.current) $('noteFilter').focus();
@@ -3194,6 +3596,7 @@ async function init() {
     });
   }
   listenToMenu();
+  document.addEventListener('visibilitychange', syncDashboard);
   window.addEventListener('pagehide', () => { stopWatchingVault(); menuLifetime?.abort(); });
   window.addEventListener('pageshow', (event) => {
     if (!event.persisted) return;
@@ -3206,6 +3609,7 @@ async function init() {
       isDirty: () => state.dirty || state.moving || inlineDiagram.active,
       saveCurrent: () => inlineDiagram.active ? false : saveCurrent(true),
       t,
+      getCurrentVersion: async () => (await getAppInfo())?.version,
     });
     updaterController.init();
   }
@@ -3213,40 +3617,14 @@ async function init() {
   if (!IS_TAURI) {
     $('openVaultBtn').hidden = true;
     $('welcomeDefaultBtn').hidden = true;
-    $('welcomeOpenBtn').textContent = t('connectServer');
-    $('tokenField').hidden = false;
     $('tokenInput').value = getWebToken();
-    $('tokenInput').addEventListener('change', async (e) => {
-      const input = e.target;
-      const previous = getWebToken();
-      const next = (input.value || '').trim();
-      if (next === previous) return;
-      if (inlineDiagram.redirectToSession()) { input.value = previous; return; }
-
-      // L'ancienne identité doit rester active jusqu'à la fin de la sauvegarde.
-      input.disabled = true;
-      let saved = false;
-      try {
-        saved = await saveCurrent(true);
-      } catch {
-        // Une sauvegarde interrompue interdit tout changement d'identité.
-      }
-      if (!saved || state.dirty || isLocked() || inlineDiagram.active) {
-        input.value = previous;
-        input.disabled = false;
-        return;
-      }
-
-      try {
-        localStorage.removeItem(SIDEBAR_STORAGE_KEY);
-      } catch {
-        input.value = previous;
-        input.disabled = false;
-        return;
-      }
-      setWebToken(next);
-      // Change d'identité runtime : recharge les préférences sans réutiliser celles du token précédent.
-      window.location.reload();
+    $('tokenField').addEventListener('submit', applyServerToken);
+    $('serverTokenDraftConfirmed').addEventListener('change', (event) => {
+      $('serverTokenDraftContinue').disabled = !event.target.checked;
+    });
+    $('welcomeServerSettings').addEventListener('click', () => {
+      const tab = UTILITY_TABS.find((entry) => entry.id === 'settings');
+      showUtilityTab(tab, { section: 'server-connection' });
     });
   }
 
@@ -3254,6 +3632,7 @@ async function init() {
   $('welcomeOpenBtn').addEventListener('click', openVaultDialog);
   $('welcomeDefaultBtn').addEventListener('click', openDefaultVault);
   document.querySelectorAll('.mode-btn').forEach((btn) => {
+    btn.insertAdjacentHTML('afterbegin', iconMarkup(MODE_ICONS[btn.dataset.mode]));
     btn.addEventListener('click', () => applyMode(btn.dataset.mode));
   });
   setupFormatToolbar($('formatBar'));
@@ -3362,22 +3741,68 @@ async function init() {
     translateEmbedErrors($('cmHost'));
     if (IS_TAURI) void syncMenu(getLanguage(), state.mode);
   });
-  $('noteFilter').addEventListener('input', (e) => {
+  const filter = $('noteFilter');
+  const updateSidebarFilter = () => {
     state.revealedFolder = '';
-    state.filter = e.target.value;
+    state.revealedFile = '';
+    state.filter = filter.value;
+    renderNoteList();
+  };
+  filter.addEventListener('input', updateSidebarFilter);
+  $('clearNoteFilter').addEventListener('click', () => {
+    filter.value = '';
+    filter.focus();
+    updateSidebarFilter();
+  });
+  bindSidebarRail($('sidebarTabs'), applySidebarView);
+  $('sidebarExpandAll').addEventListener('click', () => setSidebarTreeExpanded(true));
+  $('sidebarCollapseAll').addEventListener('click', () => setSidebarTreeExpanded(false));
+  $('sidebarExpandLevel1').addEventListener('click', () => setSidebarTreeExpanded(true, 1));
+  $('sidebarExpandLevel2').addEventListener('click', () => setSidebarTreeExpanded(true, 2));
+  $('bookmarkSort').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-sort]');
+    if (!button) return;
+    bookmarkSort = sidebarSortKey(button.dataset.sort);
+    writeSidebarPref(localStorage, BOOKMARK_SORT_KEY, bookmarkSort);
     renderNoteList();
   });
-  $('viewFilesBtn').addEventListener('click', () => applySidebarView('files'));
-  $('viewRecentBtn').addEventListener('click', () => applySidebarView('recent'));
-  $('viewBookmarksBtn').addEventListener('click', () => applySidebarView('bookmarks'));
-  $('viewTagsBtn').addEventListener('click', () => applySidebarView('tags'));
-  $('viewDiagramsBtn').addEventListener('click', () => applySidebarView('diagrams'));
-  $('diagramAddBtn').addEventListener('click', toggleDiagramAddMenu);
+  $('bookmarkSortDirection').addEventListener('click', () => {
+    bookmarkReversed = !bookmarkReversed;
+    writeSidebarPref(localStorage, BOOKMARK_REVERSE_KEY, String(bookmarkReversed));
+    renderNoteList();
+  });
+  $('tagSort').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-sort]');
+    if (!button) return;
+    tagSort = sidebarSortKey(button.dataset.sort);
+    writeSidebarPref(localStorage, TAG_SORT_KEY, tagSort);
+    renderNoteList();
+  });
+  $('tagSortDirection').addEventListener('click', () => {
+    tagReversed = !tagReversed;
+    writeSidebarPref(localStorage, TAG_REVERSE_KEY, String(tagReversed));
+    renderNoteList();
+  });
+  $('topNewExcalidrawBtn').addEventListener('click', () => showNewDiagramDialog('excalidraw'));
+  $('topNewDrawioBtn').addEventListener('click', () => showNewDiagramDialog('drawio'));
+  $('topImportDiagramBtn').addEventListener('click', importDiagramFile);
+  $('topNewNoteBtn').addEventListener('click', showNewNoteDialog);
   $('diagramRefsClose').addEventListener('click', () => $('diagramRefsDialog').close());
   for (const tab of UTILITY_TABS) $(tab.buttonId).addEventListener('click', () => showUtilityTab(tab));
+  for (const button of document.querySelectorAll('[data-open-utility]')) {
+    const tab = UTILITY_TABS.find((item) => item.id === button.dataset.openUtility);
+    if (tab) button.addEventListener('click', () => showUtilityTab(tab));
+  }
   applySidebarView(state.view);
-  $('newNoteBtn').addEventListener('click', showNewNoteDialog);
   $('newNoteCancel').addEventListener('click', () => $('newNoteDialog').close('cancel'));
+  newNoteFolders = initFolderCombobox({
+    input: $('newNoteFolderInput'), list: $('newNoteFolders'), status: $('newNoteFolderStatus'),
+    createButton: $('newNoteCreateFolderBtn'), createFolder, onFolderCreated: addDestinationFolder,
+    isCurrent: (context) => newNoteContext === context && $('newNoteDialog').open && sameDialogVault(context),
+    onChange: syncNewNoteButtons, idPrefix: 'new-note-folder',
+  });
+  $('newNoteDialog').addEventListener('cancel', (event) => { if (newNoteFolders.busy) event.preventDefault(); });
+  $('newNoteDialog').addEventListener('close', () => { newNoteFolders.reset(); });
   $('newFolderCancel').addEventListener('click', () => $('newFolderDialog').close('cancel'));
   $('newFolderDialog').addEventListener('cancel', (event) => { if (folderContext?.busy) event.preventDefault(); });
   $('newFolderForm').addEventListener('submit', submitNewFolder);
@@ -3387,7 +3812,8 @@ async function init() {
     if (!dialog.open || $('newNoteCreate').disabled || !sameDialogVault(newNoteContext)) return;
     const title = $('newNoteTitleInput').value.trim();
     if (!title) return;
-    const folder = $('newNoteFolder').value;
+    const folder = newNoteFolders.selected();
+    if (folder === null) return;
     dialog.close('create');
     const epoch = state.vaultEpoch;
     const rootPath = state.rootPath;
@@ -3504,7 +3930,7 @@ async function init() {
     try { setVault(await (IS_TAURI ? openVault(savedPath) : openServerVault())); }
     catch (e) {
       if (IS_TAURI) localStorage.removeItem('vaultPath');
-      if (e.status === 401) showToast(t('tokenRequired'));
+      else reportServerAccessRejection(e);
     } finally {
       setVaultTransition(false);
     }

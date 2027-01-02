@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addNode, canIndent, collectIds, countNodes, errorCode, errorKey, filterTagTree, indentNode,
-  MAX_TREE_DEPTH, moveNode, newNodeId, normalizeLabel, normalizeTag, outdentNode, removeNode,
+  MAX_TREE_DEPTH, moveNode, newNodeId, normalizeLabel, normalizeTag, normalizeTagQuery, outdentNode, removeNode,
   renameNode, toConfig,
 } from '../src/js/tagTree.js';
 
@@ -15,6 +15,15 @@ test('normalizeTag: # optionnel, minuscules, caractères interdits du cœur', ()
   assert.equal(normalizeTag('#Été-2026_x'), 'été-2026_x');
   for (const invalid of ['', '#', '  ', 'a b', 'a,b', '##a', 'a#b', 'a.b', 'x'.repeat(201)]) {
     assert.equal(normalizeTag(invalid), '', JSON.stringify(invalid));
+  }
+});
+
+test('une combinaison de tags déduplique sans accepter des éléments manquants ou invalides', () => {
+  for (const input of ['#p1, #lgo', 'p1 lgo', 'p1, lgo', '  #P1 , Lgo #p1  ']) {
+    assert.equal(normalizeTagQuery(input), 'p1,lgo', input);
+  }
+  for (const invalid of ['p1,', ',p1', 'p1,,lgo', 'p1, #', 'p1, invalide?', `a,${'b'.repeat(199)}`]) {
+    assert.equal(normalizeTagQuery(invalid), '', invalid);
   }
 });
 

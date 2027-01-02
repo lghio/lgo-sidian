@@ -4,16 +4,17 @@ import { attachmentMime } from './attachments.js';
 
 export const IS_TAURI = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-let webToken = localStorage.getItem('serverToken') || '';
+let webToken = IS_TAURI ? '' : localStorage.getItem('serverToken') || '';
 
 export function getWebToken() {
   return webToken;
 }
 
 export function setWebToken(value) {
-  webToken = (value || '').trim();
-  if (webToken) localStorage.setItem('serverToken', webToken);
+  const next = (value || '').trim();
+  if (next) localStorage.setItem('serverToken', next);
   else localStorage.removeItem('serverToken');
+  webToken = next;
 }
 
 function encodeRelativePath(relativePath) {
@@ -195,6 +196,11 @@ export function moveNote(move, expectedRoot) {
     : request('POST', `/api/vault/move-note?${new URLSearchParams({ expectedRoot })}`, move);
 }
 
+export function moveImage(move, expectedRoot) {
+  return IS_TAURI ? invoke('move_image_cmd', { request: move, expectedRoot })
+    : request('POST', `/api/vault/move-image?${new URLSearchParams({ expectedRoot })}`, move);
+}
+
 export function renameFolder(rename, expectedRoot) {
   return IS_TAURI ? invoke('rename_folder_cmd', { request: rename, expectedRoot })
     : request('POST', `/api/vault/rename-folder?${new URLSearchParams({ expectedRoot })}`, rename);
@@ -308,23 +314,26 @@ export function quitApp() {
 }
 
 // One request at a time. Back off on errors (including auth) without blocking editing.
-export function subscribeVaultEvents(receive, signal, { interval = 1000 } = {}) {
+export function subscribeVaultEvents(receive, signal, { interval = 1000, onError } = {}) {
   if (IS_TAURI) {
     return listenScoped('vault://event', (event) => receive({ events: [event] }), signal)
       .then(() => { if (!signal.aborted) receive({ resync: true }); });
   }
   let cursor;
+  let disconnected = false;
   let delay = interval;
   let timer;
   let requestController;
-  if (signal.aborted) return;
+  const identity = getWebToken();
+  const isCurrent = () => !signal.aborted && identity === getWebToken();
+  if (!isCurrent()) return;
   signal.addEventListener('abort', () => {
     clearTimeout(timer);
     requestController?.abort();
   }, { once: true });
 
   async function poll() {
-    if (signal.aborted) return;
+    if (!isCurrent()) return;
     const query = cursor === undefined ? '' : `?since=${cursor}`;
     requestController = new AbortController();
     const timeout = setTimeout(() => requestController.abort(), Math.max(5000, interval * 5));
@@ -333,24 +342,28 @@ export function subscribeVaultEvents(receive, signal, { interval = 1000 } = {}) 
         signal: requestController.signal,
         cache: 'no-store',
       });
-      if (signal.aborted) return;
+      if (!isCurrent()) return;
       // request() can consume a JSON-body abort as a parse failure. Treat
       // the request deadline as a retryable failure, not a subscription stop.
       requestController.signal.throwIfAborted();
       if (!Number.isSafeInteger(data?.cursor) || data.cursor < 0 || !Array.isArray(data.events)) {
         throw new Error('Invalid vault event batch');
       }
-      // Bridge the gap between listing the vault and acquiring the initial cursor.
-      receive({ events: data.events, resync: cursor === undefined || Boolean(data.resync) || data.cursor < cursor });
+      // Bridge the initial listing gap and verify disk state after a connection loss.
+      receive({ events: data.events, resync: disconnected || cursor === undefined || Boolean(data.resync) || data.cursor < cursor });
       cursor = data.cursor;
+      disconnected = false;
       delay = interval;
-    } catch {
-      if (!signal.aborted && delay === interval) console.warn('Vault event polling failed; retrying.');
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (!disconnected) console.warn('Vault event polling failed; retrying.');
+      disconnected = true;
       delay = Math.min(delay * 2, 30_000);
+      onError?.(error);
     } finally {
       clearTimeout(timeout);
       requestController = null;
-      if (!signal.aborted) timer = setTimeout(poll, delay);
+      if (isCurrent()) timer = setTimeout(poll, delay);
     }
   }
   void poll();

@@ -1,16 +1,64 @@
 # Changelog — LGO Sidian
 
-Historique technique chronologique des modifications (source : skill `update-context`). Les notes utilisateur bilingues sont conservées séparément dans `src/js/whatsNew.js` (entrée `unreleased` jusqu'à la publication), affichées dans Paramètres → Nouveautés.
+Historique technique chronologique des modifications (source : skill `update-context`). Les notes utilisateur bilingues sont conservées séparément dans `src/js/whatsNew.js` (entrée `unreleased` avant versionnement), affichées dans l’onglet **Nouveautés** (bouton du haut).
 
-## 0.9.2 — 2027-01-02 (non publiée)
+## v0.10.0 — 2027-01-02
 
-- **Aide** : retrouvez hors ligne les modes, la recherche et les raccourcis, même sans coffre.
-- **Indexation** : consultez l’état des notes, PDF et images sans lancer de scan ; actualisez ou reconstruisez l’index à la demande.
+### Added
+- `feat(gallery)` : dans **Galerie**, combinez le filtre de dossier (sous-dossiers inclus) et celui du format (JPG/JPEG regroupés), choisissez trois tailles de miniatures, zoomez à 100 % et révélez, copiez ou déplacez l’image depuis sa visionneuse.
+- `perf(gallery)` : au retour dans l’onglet, réutilise la grille et le cache blob borné partagé avec Dashboard/Diagrammes pendant la relecture du catalogue ; seules les miniatures modifiées sont relues et les changements de coffre purgent le cache.
+- `feat(explorer)` : le filtre de **Fichiers** surligne les lignes correspondantes, sans surligner les dossiers parents affichés pour le contexte.
+- `feat(indexation)` : l’onglet affiche jusqu’à 10 chemins distincts, du dernier fichier indexé au plus ancien ; les anciens index n’inventent pas d’ordre pour les entrées historiques.
+- `feat(tags)` : tri des notes par nom ou date de modification (`modifiedAt`, comme dans **Favoris** sous Windows et Docker), dans les deux sens, sans réordonner les entrées.
+- `feat(tags)` : **Ajouter** accepte plusieurs tags séparés par des espaces ou des virgules et crée une entrée qui liste uniquement les notes portant tous ces tags.
+- `feat(toolbar)` : quatre raccourcis près de Dashboard Navigator pour créer un Excalidraw, un draw.io ou une note, ou importer un diagramme.
 
-## Historique
+### Changed
+- `feat(updater)` : au démarrage, la recherche de mise à jour ne s’ouvre plus en fenêtre ; une pastille sur la nouvelle cloche (tout à droite de la barre du haut) la signale. Clic : version actuelle, nouvelle version, notes, **Mettre à jour** / **Plus tard**, ou **Vérifier** si l’application est à jour. Masquée en web.
+- `perf(dashboard)` : réouverture immédiate sur le dernier catalogue de la session ; actualisation en arrière-plan si périmé, bouton **Actualiser**, et **Réessayer** en cas d’échec. Les rafales de changements sont regroupées ; le catalogue est purgé au changement de session ou sur refus d’accès.
+- `feat(branding)` : le logo d’**À propos** est aussi celui de l’application Windows, de la barre web et du favicon.
+- `feat(editor)` : les quatre modes ont chacun une icône et sont regroupés dans la palette de commandes.
+- `feat(toolbar)` : **Dashboard Navigator** et **Indexation** ont chacun une icône dans le groupe **Exploration et indexation**.
+- `feat(settings)` : en web, le champ **Token serveur** passe dans **Paramètres → Connexion serveur**.
+- `fix(search)` : **Ouvrir l’indexation** ferme la recherche et affiche l’état de l’index sans le reconstruire. La reconstruction reste une action explicite dans cet onglet.
+- `feat(diagrams)` : ouvrir un diagramme depuis **Diagrammes** ne bascule plus sur **Fichiers** ; clic droit → **Révéler dans la vue Fichiers** (notes Mermaid/Excalidraw, `.drawio.svg`/`.png`).
+- `feat(toolbar)` : **Aide** devient une icône « ? » juste avant **À propos**.
+- `feat(settings)` : **Paramètres**, **Nouveautés** et **À propos** s’ouvrent en onglets depuis trois boutons du haut. Paramètres : menu de rubriques à gauche et recherche de réglage ; À propos : logo, description et liens GitHub, tickets, Nouveautés, Aide.
+- `feat(sidebar)` : onglets de vue remis en haut du panneau (onglet actif entièrement surligné), commandes adaptées à chaque vue, filtre effaçable et tri inversable dans Favoris et Diagrammes. La création et l’import restent dans la barre du haut.
+- `feat(diagrams)` : logos officiels Mermaid, draw.io et Excalidraw (couleurs de marque) dans la vue Diagrammes, ses pastilles et la vue Fichiers.
+- `feat(notes)` : le dialogue **Nouvelle note** permet de rechercher le dossier de destination et d’en créer un (Maj+Entrée), comme **Déplacer vers…**.
+- `feat(sidebar)` : boutons **N1** / **N2** dans **Fichiers** pour déplier l’arbre jusqu’au niveau 1 ou 2.
+- `feat(sidebar)` : dans **Favoris** et **Diagrammes**, le filtre passe en premier ; tri (nom, date) et affichage des diagrammes (grille, liste, arbre) se choisissent par icônes avec info-bulle.
+- `docs(v7)` : plan et contexte synchronisés ; accélération Dashboard validée localement (liste chaude périmée p95 3,5 ms sur fixture Chromium de 8 000 fichiers). Accélération Diagrammes et vue Images restent à proposer ; WebView2 et Docker non mesurés.
+- `feat(explorer)` : icônes par défaut pour les dossiers ouverts ou fermés (chevron conservé), les notes, PDF et images dans Fichiers. Les icônes personnalisées restent prioritaires, avec repli pendant le chargement de Lucide ou si l’icône est indisponible.
+- `chore(version)` : version **0.10.0** (mineure) synchronisée dans npm, Cargo et Tauri ; intègre la 0.9.3 locale et la 0.9.2 de `main` (Aide, Indexation), jamais publiées. Poussée sur `main`, sans tag ni release.
+
+### Fixed
+- `fix(auth)` : un refus d’authentification web indique comment corriger le token ; en cas de sauvegarde refusée, le brouillon reste disponible pour être copié avant le changement d’identité.
+- `fix(diagrams)` : les miniatures disponibles s’affichent à nouveau dans **Diagrammes → Grille**.
+- `test(v4)` : `paste_image` aligné sur le motif de nom par défaut `{{DATE:YYYY_MM_DD-HH[h]mm}}-{{fileName}}`.
+- `fix(modules)` : la barre d’outils de tableau se réactive au retour sur la note après un changement de module dans l’onglet Paramètres.
+- `fix(search)` : les réponses tardives de recherche sont ignorées après fermeture du dialogue.
+- `fix(indexation)` : la reconstruction de l’index affiche une barre de progression (bouton « Reconstruction… », icône Indexation animée même hors de l’onglet), puis l’avancement de l’extraction PDF/OCR en arrière-plan (x / y), mis à jour automatiquement toutes les 2 s.
+
+### Validation locale (effectuée en 0.9.3)
+- `test(diagrams)` : Diagrammes → Révéler : 398 JS réussis (17 ignorés), 212 Rust lib, build OK. Docker `app` + `frontend` reconstruits, santé `ok` en `0.9.3`.
+- `test(settings)` : 395 JS réussis (17 ignorés) ; navigateur Edge : sidebar V8, modules, top-create et v4 (spelling, paste_image, mermaid_math, delete_note_context) PASS. Docker `frontend` reconstruit, HTTP 200 et santé `ok`.
+- `test(tnr)` : build Vite et `npm test` OK (388 JS réussis, 17 HTTP ignorés hors fixture ; 211 Rust lib réussis, 1 mesure de latence ignorée). Serveur 27/27 ; HTTP sur fixture 16 réussis, 1 skip ONNX opt-in ; sidebar Edge 9/9.
+- `test(gallery)` : après ajout du cache partagé, tests JS ciblés (15/15), Edge sur fixture synthétique (7/7 scénarios : retour sans seconde lecture, métadonnées, déplacement, renommage, suppression, transition de coffre et réponse catalogue tardive), `npm test` (build PASS, 417 JS réussis/17 HTTP ignorés hors fixture, 216 Rust library réussis/1 ignoré), serveur 27/27 et `cargo check --all-targets` PASS. Aucun changement produit lors du dernier recheck.
+- `chore(docker)` : `frontend` reconstruit avec la Galerie lots 1–2 ; accueil HTTP 200, santé `ok` en `0.9.3`. Scénarios Edge Galerie rejoués 7/7 sur fixture après rebuild.
+- `chore(docker)` : `app` et `frontend` reconstruits pour [localhost:3038](http://localhost:3038), montages et volumes conservés. Accueil HTTP 200, santé `ok` en `0.9.3`, empreinte du JS et glyphe vérifiés.
+
+Historique antérieur conservé ci-dessous :
 
 | Date | Changement |
 | :--- | :--- |
+| 2027-01-02 (non publiée) | `docs(context)` : état local, compatibilité des entrées multi-tags et agencement actuel du panneau de gauche synchronisés. |
+| 2027-01-02 (non publiée) | `docs(context)` : bouton Aide et miniatures en Grille documentés, avec notes FR/EN dans Nouveautés. |
+| 2027-01-02 (non publiée) | `docs(context)` : inventaire, décisions et notes FR/EN synchronisés après l’ajout des raccourcis V7 et du panneau V8. |
+| 2027-01-02 (non publiée) | `fix(navigation)` : ouvrir une note depuis Favoris ou Tags conserve la vue. Clic droit → **Révéler dans la vue Fichiers** surligne la note ciblée dans l’arborescence sans l’ouvrir. |
+| 2027-01-02 (non publiée) | Deux onglets près de Dashboard et dans la palette : **Aide**, guide hors ligne des modes, de la recherche et des raccourcis ; **Indexation**, bilan des notes, PDF et images et de leur traitement PDF/OCR. La consultation ne lance pas de scan ; la reconstruction est à la demande. |
+| 2027-01-02 (non publiée) | `feat(attachments)` : action **Déplacer vers…** pour les images du vault dans le menu contextuel, avec le sélecteur de dossiers FR/EN existant (dossiers physiques et création). Le cœur partagé déplace sans écrasement, conserve le nom/extension et les octets, refuse les chemins non publics et les liens symboliques ; les références Markdown suivent via l’updater en arrière-plan. Les onglets, l’historique et l’aperçu de l’image ouverte suivent le nouveau chemin. Tests Rust du cœur et de la route HTTP, transport Tauri/HTTP et sélecteur ajoutés. |
 | 2027-01-01 (non publiée) | `fix(ocr)` : canonicalisation de la cible d’installation des modèles OCR sans création préalable ; refus avant `mkdir` des cibles situées dans le vault ou le dépôt, y compris alias Windows 8.3, préfixes étendus (`\\?\`) et jonctions. Tests de non-régression ajoutés pour ces refus et l’absence de création de la cible. `chore(version)` : bump synchronisé **0.9.1** (npm, Cargo/`Cargo.lock` et Tauri). TNR complet après bump : **PASS** — npm test (build Vite, 374 JS réussis/16 ignorés/0 échec ; 205 Rust lib réussis/1 ignoré/0 échec), serveur 23/23, cargo check --locked --all-targets OK, tests ciblés whatsNew/OCR 8/8 et HTTP isolé loopback IPv4 dynamique 15 réussis/1 skip ONNX opt-in/0 échec ; git diff --check OK. WebView2, qualité OCR générale et smoke ONNX opt-in non validés. |
 | 2027-01-01 (non publiée) | `fix(ocr)` : crash Windows reproductible lors d’appels OCR successifs sur des threads Tokio réutilisés. Initialisation COM MTA conservée pour toute la durée du processus (`CoIncrementMTAUsage` + `OnceLock`), `RoInitialize`/`RoUninitialize` équilibrés par moteur et `trash` configuré en `coinit_multithreaded`. Tests A/B et 12 cycles HTTP statut OCR → Corbeille → statut OCR sans crash. `test(ocr)` : distinction des moteurs `none`/`windows`/`onnx`, échec d’extraction PNG désormais refusé, smoke ONNX opt-in documenté comme non exécuté sur moteur réel. `fix(watch)` : journalisation du code d’erreur de réconciliation et conservation de `note_disappeared`/`note_changed` au lieu de les réduire à `watch_retry`, sans changer la politique de retry. Test déterministe de disparition entre listing et lecture, sans avancement du snapshot. `test(tnr)` : `npm test` PASS (371 JS réussis/16 ignorés ; 205 Rust lib réussis/1 ignoré), serveur 23/23, `cargo check --all-targets` OK, HTTP isolé 15 réussis/0 échec/1 skip ONNX ; avec ONNX : Rust lib 204 réussis/2 ignorés et serveur 23/23. Le retry observé pendant les tests provenait de `note_disappeared`, course entre listing et suppression/renommage, couverte par le nouveau test. Aucun commit, push, tag, release ou rebuild du Docker personnel. `docs(security)` : trois chemins personnels déjà présents dans une entrée historique du 2026-12-26 sont masqués dans le working tree ; les autres entrées historiques sont conservées. |
 | 2027-01-01 (non publiée) | `chore(docker)` : rebuild local **0.9.0** avec `-UseCache` ; `app` et `frontend` actifs sur `localhost:3038`, accueil HTTP 200, `/api/health` `ok`, `/api/ocr/status` → `engine: "none"` (`ocr_unsupported_platform`). Volumes conservés ; ce contrôle valide la configuration Linux/Docker par défaut, pas l’inférence ONNX. `docs(context)` : état, inventaire et Nouveautés FR/EN synchronisés. Aucun déploiement NAS ni publication. |

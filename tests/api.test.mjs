@@ -1,7 +1,7 @@
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, readdir, realpath, rename, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -113,7 +113,9 @@ test('HTTP index status: guarded, non-cacheable snapshot of empty and populated 
     assert.fail(`Index did not settle: ${JSON.stringify(body)}`);
   }
 
-  assert.deepEqual(await until((body) => body.state === 'ready'), { state: 'ready', markdown: 0, pdf, images });
+  assert.deepEqual(await until((body) => body.state === 'ready'), {
+    state: 'ready', markdown: 0, pdf, images, recentFiles: [],
+  });
   const { textPdf, tdwiPng } = await import('../scripts/ocr-fixtures.mjs');
   const files = new Map([
     ['Index État.md', Buffer.from('# Index fixture\n')],
@@ -133,8 +135,11 @@ test('HTTP index status: guarded, non-cacheable snapshot of empty and populated 
     // Native OCR is not required: the PNG can complete (even with no text)
     // or be unavailable; the SVG always contributes only metadata.
     assert.ok([0, 1].includes(status.images.unavailable));
+    assert.ok(Array.isArray(status.recentFiles));
+    assert.equal(status.recentFiles.length, files.size);
+    assert.deepEqual(new Set(status.recentFiles), new Set(files.keys()));
     assert.deepEqual(status, {
-      state: 'ready', markdown: 1,
+      state: 'ready', markdown: 1, recentFiles: status.recentFiles,
       pdf: { ...pdf, indexed: 1, completed: 1 },
       images: {
         ...images, indexed: 2, completed: 1 - status.images.unavailable,
@@ -160,6 +165,14 @@ test('HTTP API TNR: health, CRUD, atomic conflict, render and trash deletion', {
   const rel = created.data.relativePath;
   const stamp = created.data.modifiedAt;
   assert.equal(rel, `${title}.md`);
+
+  const listed = await api('GET', '/api/notes');
+  assert.equal(listed.status, 200);
+  const note = listed.data.notes.find((meta) => meta.relativePath === rel);
+  assert.ok(note);
+  const { mtimeMs } = await stat(join(fixture.local, rel));
+  assert.equal(note.modifiedAt, stamp);
+  assert.ok(Math.abs(Date.parse(note.modifiedAt) - mtimeMs) < 1);
 
   const content = '# Titre TNR\n\n**gras** et [[Bienvenue]].\n';
   const saved = await api('PUT', `/api/notes/${encodeURIComponent(rel)}`, {
@@ -435,7 +448,7 @@ test('HTTP API TNR: tasks queries with grouping, errors and CRUD refresh', { ski
   assert.equal(after.data.total, 0);
 });
 
-test('HTTP API TNR: tag tree list, save Orga>Codir, resolve and refresh on note CRUD', { skip }, async () => {
+test('HTTP API TNR: tag tree list, exact tag intersections and refresh on note CRUD', { skip }, async () => {
   const stamp = Date.now();
   const strip = (nodes) => (nodes || []).map(({ id, label, tag, children }) => ({ id, label, tag, children: strip(children) }));
   const previous = await api('GET', '/api/tag-tree');
@@ -464,23 +477,30 @@ test('HTTP API TNR: tag tree list, save Orga>Codir, resolve and refresh on note 
       assert.ok(tags.data.some((entry) => entry.tag === tag && entry.count >= 1), tag);
     }
 
-    const tree = { version: 1, nodes: [{ id: `orga-${stamp}`, label: 'Orga', tag: '#Orga', children: [
-      { id: `codir-${stamp}`, label: 'Codir', tag: 'orga/codir', children: [] }] }] };
+    const tree = { version: 1, nodes: [
+      { id: `orga-${stamp}`, label: 'Orga', tag: '#Orga', children: [
+        { id: `codir-${stamp}`, label: 'Codir', tag: 'orga/codir', children: [] }] },
+      { id: `both-${stamp}`, label: 'Orga et Codir', tag: '#Orga, #Orga/Codir' },
+    ] };
     const saved = await api('PUT', '/api/tag-tree', tree);
     assert.equal(saved.status, 200);
     assert.equal(saved.data.nodes[0].tag, 'orga');
     const resolved = await api('GET', '/api/tag-tree');
     assert.equal(resolved.status, 200);
-    const [orga] = resolved.data.nodes;
+    const [orga, both] = resolved.data.nodes;
     assert.ok(noteIn(orga, a) && !noteIn(orga, b), 'Correspondance exacte, code exclu');
     assert.ok(noteIn(orga.children[0], a));
+    assert.equal(both.tag, 'orga,orga/codir');
+    assert.ok(noteIn(both, a));
 
     // Ajout puis retrait d'un tag dans la note B : l'arbre résolu suit.
     const tagged = await api('PUT', `/api/notes/${encodeURIComponent(b)}`, {
       content: '# B #ORGA\n', expectedRevision: created[1].revision,
     });
     assert.equal(tagged.status, 200);
-    assert.ok(noteIn((await api('GET', '/api/tag-tree')).data.nodes[0], b));
+    const [afterOrga, afterBoth] = (await api('GET', '/api/tag-tree')).data.nodes;
+    assert.ok(noteIn(afterOrga, b));
+    assert.ok(!noteIn(afterBoth, b), 'Un seul des tags ne suffit pas');
     const untagged = await api('PUT', `/api/notes/${encodeURIComponent(b)}`, {
       content: '# B sans tag\n', expectedRevision: tagged.data.revision,
     });

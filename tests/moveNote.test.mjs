@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterFolders, initMovePicker, isMoveShortcut, moveErrorKey, moveNoteSafely, normalizeRenameInput, planFolderCreation } from '../src/js/moveNote.js';
+import { filterFolders, initFolderCombobox, initMovePicker, isMoveShortcut, moveErrorKey, moveNoteSafely, normalizeRenameInput, planFolderCreation } from '../src/js/moveNote.js';
 import { MESSAGES } from '../src/js/messages.js';
 
 test('destination filters handle physical paths, accents, translated root and current folder', () => {
@@ -97,9 +97,12 @@ function pickerFixture(overrides = {}) {
   };
   const picker = initMovePicker({
     dialog, input, list, status, source, closeButton, submitButton, title, createButton,
-    begin: (copyPath) => {
-      const path = copyPath ?? 'Notes/A.md';
-      return { copy: copyPath != null, path, sourceFolder: path.slice(0, Math.max(0, path.lastIndexOf('/'))), rootPath: 'test-root' };
+    begin: (copyPath, imagePath) => {
+      const path = copyPath ?? imagePath ?? 'Notes/A.md';
+      return {
+        copy: copyPath != null, image: imagePath != null, path,
+        sourceFolder: path.slice(0, Math.max(0, path.lastIndexOf('/'))), rootPath: 'test-root',
+      };
     },
     end: () => {},
     getFolders: async () => ['', 'Notes', 'Notes/Été', 'Vide'],
@@ -147,6 +150,26 @@ test('modal keyboard navigation, cancellation while loading, and focus restorati
   assert.equal(unlocked, 2);
   assert.equal(doc.activeElement, trigger);
   assert.equal(input.attrs.get('aria-expanded'), 'false');
+});
+
+test('image move reuses the physical-folder picker and submits only after a destination is selected', async () => {
+  const moves = [];
+  const { picker, title, list, submitButton, click, dialog } = pickerFixture({
+    getFolders: async () => ['', 'Images', 'Dest'],
+    onMove: (context, folder) => {
+      moves.push([context.image, context.path, folder]);
+      return { notice: 'moveDone' };
+    },
+  });
+  await picker.open(undefined, 'Images/pic.png');
+  assert.equal(title.textContent, MESSAGES.moveImageTitle[0]);
+  assert.deepEqual(list.children.map((option) => option.textContent), [MESSAGES.moveRootPath[0], 'Dest']);
+  assert.deepEqual(moves, []);
+  click(list.children[1]);
+  click(submitButton);
+  await new Promise(setImmediate);
+  assert.deepEqual(moves, [[true, 'Images/pic.png', 'Dest']]);
+  assert.equal(dialog.open, false);
 });
 
 test('copy defaults to the source folder including root; cancel never commits and a click only selects', async () => {
@@ -260,6 +283,58 @@ test('folder creation errors stay in the dialog without a copy; stale vault repl
     assert.equal(calls.length, stale ? 1 : 2);
     assert.deepEqual(added, stale ? [] : ['Top']);
   }
+});
+
+test('new-note folder chooser: preselects, filters, creates a typed path, then keeps it selected', async () => {
+  const doc = { createElement: () => null };
+  const element = () => Object.assign(new EventTarget(), {
+    ownerDocument: doc, children: [], attrs: new Map(), value: '',
+    setAttribute(name, value) { this.attrs.set(name, value); },
+    removeAttribute(name) { this.attrs.delete(name); },
+    replaceChildren(...children) { this.children = children; },
+    append(child) { this.children.push(child); },
+    focus() {}, scrollIntoView() {},
+  });
+  doc.createElement = element;
+  const [input, list, status, createButton] = Array.from({ length: 4 }, element);
+  const requests = [];
+  let current = true;
+  const combo = initFolderCombobox({
+    input, list, status, createButton, isCurrent: () => current,
+    createFolder: async (parent, name, root) => {
+      requests.push([parent, name, root]);
+      return parent ? `${parent}/${name}` : name;
+    },
+  });
+  const type = (value) => { input.value = value; input.dispatchEvent(new Event('input')); };
+  const key = (k, props) => input.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: k, ...props }));
+  const listing = Promise.withResolvers();
+  const loading = combo.load({ rootPath: 'root' }, () => listing.promise, 'Notes/Été');
+  assert.equal(combo.selected(), null);
+  assert.equal(status.textContent, MESSAGES.moveLoading[0]);
+  listing.resolve(['', 'Notes', 'Notes/Été']);
+  await loading;
+  assert.equal(combo.selected(), 'Notes/Été');
+  type('ETE');
+  assert.deepEqual(list.children.map((o) => o.textContent), ['Notes/Été']);
+  type('Projet/Lot');
+  assert.equal(combo.selected(), null);
+  assert.equal(status.textContent, MESSAGES.newNoteFolderEmpty[0]);
+  assert.equal(createButton.disabled, false);
+  key('Enter', { shiftKey: true });
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, [['', 'Projet', 'root'], ['Projet', 'Lot', 'root']]);
+  assert.equal(combo.selected(), 'Projet/Lot');
+  assert.equal(status.textContent, MESSAGES.newNoteFolderCreated[0]);
+  type('');
+  key('ArrowUp');
+  assert.equal(combo.selected(), 'Projet/Lot');
+  current = false;
+  assert.equal(combo.selected(), null);
+  type('Autre');
+  assert.equal(createButton.disabled, true);
+  combo.reset();
+  assert.equal(combo.selected(), null);
 });
 
 test('rename input keeps .md implicit and rejects names the core would refuse', async () => {

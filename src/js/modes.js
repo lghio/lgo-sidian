@@ -1,4 +1,5 @@
 export const MODES = Object.freeze(['edit', 'live', 'split', 'view']);
+export const MODE_ICONS = Object.freeze({ edit: 'Pencil', live: 'ScanEye', split: 'Columns2', view: 'BookOpen' });
 
 export function normalizeMode(mode) {
   return MODES.includes(mode) ? mode : 'live';

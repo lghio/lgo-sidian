@@ -2,6 +2,9 @@
 // pure du style d'un chemin, rendu DOM sûr des icônes. Les réglages viennent de
 // `<vault>/.lgo-sidian/file-styles.json` via transport.js.
 
+import { attachmentMime } from './attachments.js';
+import { brandIconSvg, diagramFamilyOfPath } from './diagrams/brandIcons.js';
+
 export const FILE_COLORS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink', 'gray'];
 
 export function emptyFileStyles() {
@@ -216,12 +219,50 @@ export function lucideSvg(name, nodes = lucideNodes) {
   return svg;
 }
 
-/** Élément d'icône pour l'arbre, ou null. Les icônes Lucide non chargées le sont en tâche de fond. */
-export function fileIconNode(icon, onLoaded) {
-  if (!icon) return null;
+const DEFAULT_FILE_ICONS = {
+  file: [
+    ['path', { d: 'M5 3H14L19 8V21H5ZM14 3V8H19' }],
+  ],
+  note: [
+    ['path', { d: 'M5 3H14L19 8V21H5ZM14 3V8H19M8 12H16M8 16H14' }],
+  ],
+  pdf: [
+    ['path', { d: 'M4 10V3H14L20 9H14V3M20 20V21H4V20' }],
+    ['path', { d: 'M3 17V12H6V14.5H3M10 17V12H12L14 14V15L12 17ZM18 17V12H21M18 14.5H20.5', 'stroke-width': '1.5' }],
+  ],
+  image: [
+    ['rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }],
+    ['circle', { cx: 8, cy: 9, r: 1 }],
+    ['path', { d: 'M3 17L8 13L11 16L16 11L21 16' }],
+  ],
+  folder: [
+    ['path', { d: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z' }],
+  ],
+  'folder-open': [
+    ['path', { d: 'M3 18V7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2M3 18l3-7h16l-3 7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z' }],
+  ],
+};
+
+function defaultFileSvg(path) {
+  const brand = brandIconSvg(diagramFamilyOfPath(path));
+  if (brand) return brand;
+  const mime = attachmentMime(path);
+  if (mime === 'application/pdf') return lucideSvg('pdf', DEFAULT_FILE_ICONS);
+  if (mime?.startsWith('image/')) return lucideSvg('image', DEFAULT_FILE_ICONS);
+  return lucideSvg(/\.md$/i.test(path) ? 'note' : 'file', DEFAULT_FILE_ICONS);
+}
+
+function fileIconSpan() {
   const span = document.createElement('span');
   span.className = 'file-style-icon';
   span.setAttribute('aria-hidden', 'true');
+  return span;
+}
+
+/** Élément d'icône pour l'arbre, ou null. Les icônes Lucide non chargées le sont en tâche de fond. */
+export function fileIconNode(icon, onLoaded) {
+  if (!icon) return null;
+  const span = fileIconSpan();
   if (icon.startsWith('emoji:')) {
     span.textContent = icon.slice(6);
     return span;
@@ -238,15 +279,29 @@ export function fileIconNode(icon, onLoaded) {
   return span;
 }
 
-/** Applique icône + couleur à un bouton de l'arbre (le libellé reste en texte). */
-export function applyFileStyle(button, style, onLoaded) {
+/** Applique icône + couleur et renvoie, pour un repli de dossier, de quoi le mettre à jour sur place. */
+export function applyFileStyle(button, style, onLoaded, { fallbackPath, folderExpanded, before = button.firstChild } = {}) {
   const color = cssColor(style.color);
   if (color) {
     button.style.setProperty('--file-style-color', color);
     button.classList.add('has-file-color');
   }
-  const icon = fileIconNode(style.icon, onLoaded);
-  if (icon) button.prepend(icon);
+  let icon = fileIconNode(style.icon, onLoaded);
+  let updateFolderIcon;
+  // Une icône Lucide en cours de chargement laisse un span vide jusqu'au prochain rendu.
+  if (!icon?.hasChildNodes()) {
+    if (typeof folderExpanded === 'boolean') {
+      const folderIcon = icon ??= fileIconSpan();
+      updateFolderIcon = (expanded) =>
+        folderIcon.replaceChildren(lucideSvg(expanded ? 'folder-open' : 'folder', DEFAULT_FILE_ICONS));
+      updateFolderIcon(folderExpanded);
+    } else if (fallbackPath) {
+      icon ??= fileIconSpan();
+      icon.appendChild(defaultFileSvg(fallbackPath));
+    }
+  }
+  if (icon) button.insertBefore(icon, before);
+  return updateFolderIcon;
 }
 
 export const EMOJI_CHOICES = [

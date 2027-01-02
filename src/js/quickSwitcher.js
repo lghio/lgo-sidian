@@ -1,8 +1,11 @@
+import { iconMarkup } from './formatToolbar.js';
 import { getLanguage, t } from './i18n.js';
 import { MESSAGES } from './messages.js';
+import { MODES, MODE_ICONS } from './modes.js';
 import { commandShortcutLabel, isMacPlatform, matchesCommand } from './shortcuts.js';
 
 const normalize = (value) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+const modeCommands = MODES.map((mode) => `mode-${mode}`);
 
 export function isSwitcherShortcut(event) {
   return matchesCommand(event, 'switcher');
@@ -50,14 +53,15 @@ export function switcherResults(query, notes, commands, translate = t, limit = 3
 export function initQuickSwitcher({ dialog, input, list, status, closeButton, getNotes, getCommands, captureContext, onChoose }) {
   const doc = dialog.ownerDocument;
   let items = [];
+  let options = [];
   let active = -1;
   let previousFocus = null;
   let context;
 
   function highlight(index, scroll = false) {
     active = items.length ? (index + items.length) % items.length : -1;
-    [...list.children].forEach((option, i) => option.setAttribute('aria-selected', String(i === active)));
-    const option = list.children[active];
+    options.forEach((option, i) => option.setAttribute('aria-selected', String(i === active)));
+    const option = options[active];
     if (option) {
       input.setAttribute('aria-activedescendant', option.id);
       if (scroll) option.scrollIntoView({ block: 'nearest' });
@@ -69,16 +73,34 @@ export function initQuickSwitcher({ dialog, input, list, status, closeButton, ge
   function render(retainSelection = false) {
     const previous = retainSelection ? items[active]?.id : null;
     items = switcherResults(input.value, getNotes(), getCommands());
+    options = [];
     list.replaceChildren();
     status.textContent = items.length ? '' : t('switcherEmpty');
+    const groupStart = input.value.trim() ? -1 : items.findIndex((item) => item.command === modeCommands[0]);
+    const grouped = groupStart >= 0 && modeCommands.every((id, i) => items[groupStart + i]?.command === id);
+    let group;
     for (const [index, item] of items.entries()) {
-      const option = doc.createElement('li');
+      if (grouped && index === groupStart) {
+        group = doc.createElement('div');
+        group.className = 'switcher-mode-group';
+        group.setAttribute('role', 'group');
+        const title = doc.createElement('div');
+        title.id = 'switcherModeTitle';
+        title.className = 'switcher-mode-title';
+        title.textContent = t('helpModes');
+        group.setAttribute('aria-labelledby', title.id);
+        group.append(title);
+        list.append(group);
+      }
+      const option = doc.createElement('div');
       option.id = `switcher-option-${index}`;
       option.className = 'search-result';
       option.setAttribute('role', 'option');
       const label = doc.createElement('span');
       label.className = 'search-result-title';
       label.textContent = item.label;
+      const modeIndex = modeCommands.indexOf(item.command);
+      if (modeIndex >= 0) label.insertAdjacentHTML('afterbegin', iconMarkup(MODE_ICONS[MODES[modeIndex]]));
       const head = doc.createElement('span');
       head.className = 'switcher-head';
       head.append(label);
@@ -102,7 +124,9 @@ export function initQuickSwitcher({ dialog, input, list, status, closeButton, ge
       detail.textContent = item.detail;
       option.append(head, detail);
       option.addEventListener('click', () => choose(index));
-      list.append(option);
+      options.push(option);
+      const parent = group && index < groupStart + MODES.length ? group : list;
+      parent.append(option);
     }
     highlight(Math.max(0, items.findIndex((item) => item.id === previous)), retainSelection);
     if (!retainSelection) list.scrollTop = 0;

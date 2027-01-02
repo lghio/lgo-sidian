@@ -37,8 +37,8 @@ use lgo_sidian_lib::core::mentions::{
     link_mention, outgoing_links, unlinked_mentions, LinkMentionRequest,
 };
 use lgo_sidian_lib::core::move_note::{
-    apply_link_updates, move_note, plan_link_updates, rename_attachment, rename_folder,
-    LinkUpdateRequest, MoveRequest, RenameAttachmentRequest, RenameFolderRequest,
+    apply_link_updates, move_image, move_note, plan_link_updates, rename_attachment, rename_folder,
+    LinkUpdateRequest, MoveImageRequest, MoveRequest, RenameAttachmentRequest, RenameFolderRequest,
 };
 use lgo_sidian_lib::core::note::{create_note, read_note, save_note_revised};
 use lgo_sidian_lib::core::ocr::{ocr_status, OcrConfig};
@@ -695,6 +695,22 @@ async fn post_move_note(
     match indexed_mutation(st, move |indexes, root| {
         check_root(root, &query.expected_root)?;
         move_note(root, indexes, request)
+    })
+    .await
+    {
+        Ok(moved) => Json(moved).into_response(),
+        Err(e) => api_error(e),
+    }
+}
+
+async fn post_move_image(
+    State(st): State<Arc<ServerState>>,
+    Query(query): Query<ExpectedVault>,
+    Json(request): Json<MoveImageRequest>,
+) -> Response {
+    match indexed_mutation(st, move |indexes, root| {
+        check_root(root, &query.expected_root)?;
+        move_image(root, indexes, request)
     })
     .await
     {
@@ -1396,6 +1412,7 @@ fn build_app(st: Arc<ServerState>) -> Router {
         .route("/api/vault/events", get(get_events))
         .route("/api/vault/folders", get(get_folders).post(post_folder))
         .route("/api/vault/move-note", post(post_move_note))
+        .route("/api/vault/move-image", post(post_move_image))
         .route("/api/vault/rename-folder", post(post_rename_folder))
         .route("/api/vault/rename-attachment", post(post_rename_attachment))
         .route("/api/links/update", post(post_update_links))
@@ -1607,6 +1624,61 @@ mod tests {
         app.oneshot(builder.body(Body::from(payload.to_string())).unwrap())
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn move_image_http_uses_shared_core_and_expected_root_guard() {
+        use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("vault");
+        fs::create_dir_all(root.join("Images")).unwrap();
+        fs::create_dir_all(root.join("Archive")).unwrap();
+        fs::write(root.join("Images/pic.png"), b"original bytes").unwrap();
+        let root = validate_root(&display_path(&root)).unwrap();
+        let expected_root = display_path(&root);
+        let state = Arc::new(ServerState {
+            root: root.clone(),
+            config_dir: fixture.path().join("config"),
+            indexes: Mutex::new(VaultIndexes::default()),
+            events: EventStream::default(),
+            identities: HashMap::new(),
+        });
+        let app = build_app(state);
+        let uri = format!(
+            "/api/vault/move-image?expectedRoot={}",
+            utf8_percent_encode(&expected_root, NON_ALPHANUMERIC)
+        );
+        let response = send_json(
+            app.clone(),
+            Method::POST,
+            &uri,
+            None,
+            serde_json::json!({"relativePath":"Images/pic.png","folder":"Archive"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await["relativePath"], "Archive/pic.png");
+        assert_eq!(
+            fs::read(root.join("Archive/pic.png")).unwrap(),
+            b"original bytes"
+        );
+        assert!(!root.join("Images/pic.png").exists());
+
+        let stale = uri.replace(
+            &utf8_percent_encode(&expected_root, NON_ALPHANUMERIC).to_string(),
+            "stale",
+        );
+        let response = send_json(
+            app,
+            Method::POST,
+            &stale,
+            None,
+            serde_json::json!({"relativePath":"Archive/pic.png","folder":"Images"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(root.join("Archive/pic.png").is_file());
     }
 
     async fn json_body(response: Response) -> serde_json::Value {
@@ -2696,6 +2768,7 @@ mod tests {
             body,
             serde_json::json!({
                 "state": "ready", "markdown": 1,
+                "recentFiles": ["Alpha.md"],
                 "pdf": {"indexed": 5, "completed": 3, "pending": 1, "failed": 1,
                         "ocrUnavailable": 1, "ocrLimited": 1},
                 "images": {"indexed": 4, "completed": 1, "pending": 1, "failed": 1,
@@ -3210,11 +3283,13 @@ mod tests {
             ])
         );
 
-        // Enregistrement Orga > Codir puis arbre résolu (correspondance exacte).
-        let tree = serde_json::json!({"version": 1, "nodes": [{
-            "id": "orga", "label": " Orga ", "tag": "#Orga",
-            "children": [{"id": "codir", "label": "Codir", "tag": "orga/codir", "children": []}]
-        }]});
+        let tree = serde_json::json!({"version": 1, "nodes": [
+            {
+                "id": "orga", "label": " Orga ", "tag": "#Orga",
+                "children": [{"id": "codir", "label": "Codir", "tag": "orga/codir", "children": []}]
+            },
+            {"id": "both", "label": "Intersection", "tag": "#Orga, #Orga/Codir"}
+        ]});
         let response =
             send_json(app.clone(), Method::PUT, "/api/tag-tree", Some(token), tree).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -3227,6 +3302,8 @@ mod tests {
             serde_json::json!({"relativePath": "Work/Beta.md", "name": "Beta"})
         );
         assert_eq!(resolved["nodes"][0]["children"][0]["count"], 1);
+        assert_eq!(resolved["nodes"][1]["tag"], "orga,orga/codir");
+        assert_eq!(resolved["nodes"][1]["notes"], resolved["nodes"][0]["notes"]);
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(tag_tree_path(&state.root)).unwrap()).unwrap();
         assert_eq!(saved["nodes"][0]["children"][0]["id"], "codir");
@@ -3248,6 +3325,11 @@ mod tests {
         let response = send(app.clone(), Method::GET, "/api/tag-tree", Some(token)).await;
         let resolved = json_body(response).await;
         assert_eq!(resolved["nodes"][0]["count"], 2);
+        assert_eq!(resolved["nodes"][1]["count"], 1);
+        assert_eq!(
+            resolved["nodes"][1]["notes"][0]["relativePath"],
+            "Work/Beta.md"
+        );
         assert_eq!(
             resolved["nodes"][0]["notes"][0]["relativePath"],
             "Work/Alpha.md"
@@ -3259,6 +3341,7 @@ mod tests {
             serde_json::json!({"version": 2, "nodes": []}),
             serde_json::json!({"version": 1, "nodes": [{"id": "a", "label": "", "tag": "x"}]}),
             serde_json::json!({"version": 1, "nodes": [{"id": "a", "label": "A", "tag": "a b"}]}),
+            serde_json::json!({"version": 1, "nodes": [{"id": "a", "label": "A", "tag": "orga,"}]}),
             serde_json::json!({"version": 1, "nodes": [], "extra": true}),
             serde_json::json!("pas un arbre"),
         ] {

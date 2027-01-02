@@ -199,6 +199,7 @@ mod tests {
         indexes.search(&root).unwrap();
         let zero = serde_json::json!({
             "state": "ready", "markdown": 0,
+            "recentFiles": [],
             "pdf": {"indexed": 0, "completed": 0, "pending": 0, "failed": 0,
                     "ocrUnavailable": 0, "ocrLimited": 0},
             "images": {"indexed": 0, "completed": 0, "pending": 0, "failed": 0,

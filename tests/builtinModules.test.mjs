@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBuiltinModules } from '../src/js/builtinModules.js';
-import { initSettings, SETTINGS_TABS } from '../src/js/settings.js';
+import { initSettings, matchSettings, SETTINGS_SECTIONS } from '../src/js/settings.js';
 
 const ids = ['tables', 'galleries', 'tasks', 'diagrams', 'copy-html'];
 
@@ -116,15 +116,13 @@ function settingsFixture(t, tabIds) {
   const panels = tabIds.map((id) => ({ dataset: { settingsPanel: id } }));
   return {
     options: {
-      dialog: { showModal() { this.open = true; } },
-      closeButton: new EventTarget(),
       tabs,
       panels,
       sidecarToggle: new EventTarget(),
       isSidecarShown: () => false,
       onSidecarChange() {},
       whatsNew: { replaceChildren() {}, appendChild() {} },
-      about: { version: {}, buildDate: {}, runtimeLabel: {}, runtimeVersion: {}, link: new EventTarget() },
+      about: { version: {}, buildDate: {}, runtimeLabel: {}, runtimeVersion: {}, links: [] },
     },
     keydown(key) {
       const event = Object.assign(new Event('keydown', { cancelable: true }), { key });
@@ -144,7 +142,7 @@ function settingsFixture(t, tabIds) {
 }
 
 test('settings bind iterable module checkboxes and restore real state only on explicit refusal', (t) => {
-  const { options } = settingsFixture(t, SETTINGS_TABS);
+  const { options } = settingsFixture(t, SETTINGS_SECTIONS);
   const modules = createBuiltinModules(null);
   modules.setEnabled('tasks', false);
   const toggles = ids.map((id) => Object.assign(new EventTarget(), { dataset: { builtinModule: id } }));
@@ -182,26 +180,62 @@ test('settings bind iterable module checkboxes and restore real state only on ex
   assert.equal(toggles[0].checked, false);
 });
 
-test('settings keyboard navigation includes Modules when present and skips it in old markup', (t) => {
-  assert.deepEqual(SETTINGS_TABS, ['general', 'modules', 'whats-new', 'about']);
-  const withModules = settingsFixture(t, SETTINGS_TABS);
-  initSettings(withModules.options).open();
-  withModules.assertSelected('general');
-  withModules.keydown('ArrowRight');
-  withModules.assertSelected('modules');
-  withModules.keydown('ArrowRight');
-  withModules.assertSelected('whats-new');
-  withModules.keydown('ArrowLeft');
-  withModules.assertSelected('modules');
+test('settings section menu: vertical or horizontal arrows, Home/End, last section kept, missing sections skipped', (t) => {
+  const all = settingsFixture(t, SETTINGS_SECTIONS);
+  const settings = initSettings(all.options);
+  settings.open();
+  all.keydown('Home');
+  all.assertSelected('appearance');
+  all.keydown('ArrowDown');
+  all.assertSelected('files');
+  all.keydown('ArrowRight');
+  all.assertSelected('spellcheck');
+  all.keydown('ArrowUp');
+  all.keydown('ArrowLeft');
+  all.assertSelected('appearance');
+  all.keydown('ArrowUp');
+  all.assertSelected('server-connection');
+  all.keydown('ArrowLeft');
+  all.assertSelected('modules');
+  all.keydown('ArrowRight');
+  all.assertSelected('server-connection');
+  all.keydown('ArrowDown');
+  all.assertSelected('appearance');
+  all.keydown('End');
+  all.assertSelected('server-connection');
+  settings.open();
+  assert.equal(settings.section, 'server-connection', 'reopening without a section keeps the last one');
+  settings.open('attachments');
+  assert.equal(settings.section, 'attachments');
 
-  const old = settingsFixture(t, ['general', 'whats-new', 'about']);
-  initSettings(old.options).open('modules');
-  old.assertSelected('general');
-  old.keydown('ArrowRight');
-  old.assertSelected('whats-new');
-  old.keydown('ArrowLeft');
-  old.keydown('ArrowLeft');
-  old.assertSelected('about');
-  old.keydown('ArrowRight');
-  old.assertSelected('general');
+  const desktop = settingsFixture(t, SETTINGS_SECTIONS.filter((id) => id !== 'server-connection'));
+  const desktopSettings = initSettings(desktop.options);
+  desktopSettings.open('server-connection');
+  assert.equal(desktopSettings.section, 'appearance');
+  desktop.keydown('End');
+  desktop.assertSelected('modules');
+  desktop.keydown('ArrowRight');
+  desktop.assertSelected('appearance');
+
+  const old = settingsFixture(t, ['appearance', 'files', 'search']);
+  const partial = initSettings(old.options);
+  partial.open('modules');
+  assert.equal(partial.section, 'appearance');
+  old.keydown('ArrowUp');
+  old.assertSelected('search');
+  old.keydown('ArrowDown');
+  old.assertSelected('appearance');
+});
+
+test('settings search ignores case and accents, needs every word and keeps whole matching sections', () => {
+  const sections = [
+    { id: 'appearance', label: 'Apparence', items: ['Thème Système Clair Sombre', 'Apparence des fichiers et dossiers'] },
+    { id: 'files', label: 'Fichiers', items: ['Afficher les fichiers sidecar', 'Corbeille : supprimer la note'] },
+    { id: 'modules', label: 'Modules intégrés', items: ['Tableaux Tâches Diagrammes'] },
+  ];
+  assert.deepEqual([...matchSettings('THEME', sections)], [['appearance', [0]]]);
+  assert.deepEqual([...matchSettings('fichiers', sections)], [['appearance', [1]], ['files', [0, 1]]]);
+  assert.deepEqual([...matchSettings('modules taches', sections)], [['modules', [0]]]);
+  assert.deepEqual([...matchSettings('corbeille sidecar', sections)], []);
+  assert.equal(matchSettings('   ', sections).size, 0);
 });

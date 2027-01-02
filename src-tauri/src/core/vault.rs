@@ -652,6 +652,29 @@ mod tests {
     }
 
     #[test]
+    fn list_notes_serializes_file_mtime_as_modified_at() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Note.md");
+        fs::write(&path, "# Note").unwrap();
+        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+
+        let notes = list_notes(root.path()).unwrap();
+        let json = serde_json::to_value(&notes[0]).unwrap();
+        assert_eq!(
+            json["modifiedAt"],
+            serde_json::json!(format_modified_at(modified))
+        );
+    }
+
+    #[test]
     fn canonicalizes_missing_target_from_existing_ancestor() {
         let base = std::env::temp_dir().join(format!("lgo-sidian-target-{}", std::process::id()));
         let existing = base.join("existing");

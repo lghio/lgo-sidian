@@ -537,6 +537,89 @@ pub fn rename_attachment(
     })
 }
 
+/// Move a supported image to an existing physical vault folder without changing its name.
+/// The shells hold the vault mutation lock; Markdown references are updated separately.
+pub fn move_image(
+    root: &Path,
+    indexes: &mut VaultIndexes,
+    request: MoveImageRequest,
+) -> Result<MovedImage, String> {
+    const MISSING: &str = "CONFLICT: Le fichier image n'existe plus.";
+    let relative = request.relative_path.replace('\\', "/");
+    if relative.len() > 4096
+        || !relative.split('/').all(is_public_component)
+        || !attachment_mime(&relative).is_some_and(|mime| mime.starts_with("image/"))
+    {
+        return Err("MOVE_INVALID: Pièce jointe invalide.".into());
+    }
+    let (parent, name) = relative.rsplit_once('/').unwrap_or(("", relative.as_str()));
+    let source_folder = public_folder_path(root, parent)?;
+    let from = source_folder.join(name);
+    match std::fs::symlink_metadata(&from) {
+        Ok(meta) if meta.is_file() && !is_link(&meta) => {}
+        _ => return Err(MISSING.into()),
+    }
+
+    let before =
+        list_link_files(root).map_err(|_| "MOVE_FOLDER: Vault inaccessible.".to_owned())?;
+    let old = before
+        .iter()
+        .find(|file| file.relative_path == relative)
+        .ok_or(MISSING)?
+        .relative_path
+        .clone();
+    let folder = public_folder_path(root, &request.folder)?;
+    if folder == source_folder {
+        return Err("MOVE_SAME_FOLDER: La pièce jointe est déjà dans ce dossier.".into());
+    }
+    let to = folder.join(name);
+    if let Err(error) = rename_no_replace(&from, &to) {
+        if !cfg!(target_os = "linux")
+            || !matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            )
+        {
+            return Err(move_io_error(error, &to));
+        }
+        // Docker Desktop bind mounts may reject RENAME_NOREPLACE. A hard link
+        // still claims the destination atomically; the source then goes to Trash.
+        std::fs::hard_link(&from, &to).map_err(|error| move_io_error(error, &to))?;
+        if trash::delete(&from).is_err() {
+            return Err("MOVE_PARTIAL: La destination a été créée, mais la source n'a pas pu être mise à la corbeille.".into());
+        }
+    }
+
+    let canonical_root =
+        std::fs::canonicalize(root).map_err(|_| "MOVE_FOLDER: Vault inaccessible.")?;
+    let new = display_path(
+        to.strip_prefix(&canonical_root)
+            .map_err(|_| "MOVE_FOLDER: Dossier hors du vault.")?,
+    );
+    let after = list_link_files(root).unwrap_or_default();
+    indexes.remove_search_entry(&old);
+    if let Some(meta) = after.iter().find(|file| file.relative_path == new) {
+        let _ = indexes.upsert_attachment(meta);
+    }
+    let _ = relocate_file_styles(root, &old, &new);
+    Ok(MovedImage { relative_path: new })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveImageRequest {
+    /// Vault-relative supported image path.
+    pub relative_path: String,
+    /// Existing physical vault folder (`""` is the root).
+    pub folder: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedImage {
+    pub relative_path: String,
+}
+
 /// Attachments and native diagrams (no notes): the file catalog of link rewrites.
 fn list_link_files(root: &Path) -> Result<Vec<crate::core::types::NoteMeta>, String> {
     let mut files = list_linkable_files(root)?;
@@ -1452,6 +1535,116 @@ mod tests {
             "![[b.png|200]] ![[img/b.png]] [[a]] ![x](img/b.png) `![[a.png]]`"
         );
         assert_eq!(renamed.links.unwrap().updated, ["Note.md"]);
+    }
+
+    #[test]
+    fn move_image_preserves_bytes_and_links_without_clobbering() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir_all(root.join("Images")).unwrap();
+        fs::create_dir_all(root.join("Dest")).unwrap();
+        fs::write(root.join("Images/pic.PNG"), b"unchanged image bytes").unwrap();
+        fs::write(root.join("Dest/pic.PNG"), b"keep target").unwrap();
+        fs::write(
+            root.join("Note.md"),
+            "![[pic.PNG]] ![[Images/pic.PNG]] ![alt](Images/pic.PNG)",
+        )
+        .unwrap();
+        let mut indexes = VaultIndexes::default();
+        let request = |path: &str, folder: &str| MoveImageRequest {
+            relative_path: path.into(),
+            folder: folder.into(),
+        };
+
+        assert!(move_image(root, &mut indexes, request("Images/pic.PNG", "Dest")).is_err());
+        assert_eq!(
+            fs::read(root.join("Images/pic.PNG")).unwrap(),
+            b"unchanged image bytes"
+        );
+        assert_eq!(fs::read(root.join("Dest/pic.PNG")).unwrap(), b"keep target");
+        for (path, folder) in [
+            ("Images/pic.PNG", "Missing"),
+            ("Images/../pic.PNG", "Dest"),
+            ("Images/pic.PNG", "../Dest"),
+            ("Images/pic.PNG", "Images"),
+        ] {
+            assert!(move_image(root, &mut indexes, request(path, folder)).is_err());
+        }
+        assert!(move_image(root, &mut indexes, request("Images/absent.png", "Dest")).is_err());
+        assert!(move_image(root, &mut indexes, request("Note.md", "Dest")).is_err());
+
+        fs::remove_file(root.join("Dest/pic.PNG")).unwrap();
+        let moved = move_image(root, &mut indexes, request("Images/pic.PNG", "Dest")).unwrap();
+        assert_eq!(moved.relative_path, "Dest/pic.PNG");
+        assert!(!root.join("Images/pic.PNG").exists());
+        assert_eq!(
+            fs::read(root.join(&moved.relative_path)).unwrap(),
+            b"unchanged image bytes"
+        );
+
+        let plan = plan_link_updates(
+            root,
+            &LinkUpdateRequest {
+                moves: vec![LinkMove {
+                    from: "Images/pic.PNG".into(),
+                    to: moved.relative_path.clone(),
+                }],
+                attachment: true,
+            },
+        )
+        .unwrap();
+        let links = apply_link_updates(root, &mut indexes, plan);
+        assert_eq!(links.updated, ["Note.md"]);
+        assert_eq!(
+            fs::read_to_string(root.join("Note.md")).unwrap(),
+            "![[pic.PNG]] ![[Dest/pic.PNG]] ![alt](Dest/pic.PNG)"
+        );
+    }
+
+    #[test]
+    fn move_image_rejects_ignored_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir(root.join("Dest")).unwrap();
+        fs::create_dir(root.join("node_modules")).unwrap();
+        fs::write(root.join("node_modules/hidden.png"), b"ignored").unwrap();
+        let mut indexes = VaultIndexes::default();
+        assert!(move_image(
+            root,
+            &mut indexes,
+            MoveImageRequest {
+                relative_path: "node_modules/hidden.png".into(),
+                folder: "Dest".into(),
+            },
+        )
+        .is_err());
+        assert_eq!(
+            fs::read(root.join("node_modules/hidden.png")).unwrap(),
+            b"ignored"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn move_image_rejects_symlink_sources() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir(root.join("Dest")).unwrap();
+        fs::write(root.join("actual.png"), b"image").unwrap();
+        symlink(root.join("actual.png"), root.join("linked.png")).unwrap();
+        let mut indexes = VaultIndexes::default();
+        assert!(move_image(
+            root,
+            &mut indexes,
+            MoveImageRequest {
+                relative_path: "linked.png".into(),
+                folder: "Dest".into(),
+            },
+        )
+        .is_err());
+        assert_eq!(fs::read(root.join("actual.png")).unwrap(), b"image");
     }
 
     #[test]

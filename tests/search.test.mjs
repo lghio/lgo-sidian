@@ -48,7 +48,7 @@ test('search panel messages exist in French and English', () => {
   for (const key of [
     'search', 'searchTitle', 'searchLabel', 'searchPlaceholder', 'searchEmpty',
     'searchLoading', 'searchNoResults', 'searchError', 'searchResultsCount',
-    'searchTruncated', 'searchIndexing', 'searchIndexReady', 'reindex', 'closeSearch',
+    'searchTruncated', 'searchIndexing', 'searchOpenIndex', 'reindex', 'closeSearch',
   ]) {
     assert.equal(MESSAGES[key].length, 2, key);
     assert.ok(MESSAGES[key][0].length > 0, key);
@@ -69,12 +69,12 @@ test('watch refreshes only the active nonempty search and a superseded result ca
     addEventListener() {}, replaceChildren() {}, querySelectorAll: () => [],
     ...extra,
   });
-  const dialog = element({ open: false });
+  const dialog = element({ open: false, close(value) { this.open = false; this.returnValue = value; } });
   const input = element({ value: '' });
   const status = element();
-  const reindex = element({ disabled: false });
+  const index = element({ addEventListener(_, fn) { this.click = fn; } });
   const elements = {
-    searchDialog: dialog, searchInput: input, searchStatus: status, reindexBtn: reindex,
+    searchDialog: dialog, searchInput: input, searchStatus: status, searchOpenIndexBtn: index,
     searchBtn: element(), searchCloseBtn: element(), searchResults: element(),
     searchOcrStatus: element(), searchPdfStatus: element(),
   };
@@ -90,8 +90,11 @@ test('watch refreshes only the active nonempty search and a superseded result ca
     });
   }
   const requests = [];
+  let opened = 0;
   const search = initSearch({
     searchNotes: (query) => new Promise((resolve, reject) => requests.push({ query, resolve, reject })),
+    onOpenIndex: () => { assert.equal(dialog.open, false); opened += 1; },
+    reindexVault: () => assert.fail('Navigation must not rebuild'),
   });
   search.refreshActive();
   dialog.open = true;
@@ -99,10 +102,6 @@ test('watch refreshes only the active nonempty search and a superseded result ca
   assert.equal(requests.length, 0);
   input.value = 'active query';
   const old = search.runSearch();
-  reindex.disabled = true;
-  search.refreshActive();
-  assert.equal(requests.length, 1);
-  reindex.disabled = false;
   search.refreshActive();
   assert.deepEqual(requests.map(({ query }) => query), ['active query', 'active query']);
   requests[1].resolve({ results: [] });
@@ -113,7 +112,9 @@ test('watch refreshes only the active nonempty search and a superseded result ca
 
   const closing = search.runSearch();
   // The native close event (which cancels timers) hasn't run yet.
-  dialog.open = false;
+  index.click();
+  assert.equal(dialog.returnValue, 'index');
+  assert.equal(opened, 1);
   await search.runSearch();
   search.refreshActive();
   assert.equal(requests.length, 3, 'a background debounce or poll must not search after navigation');

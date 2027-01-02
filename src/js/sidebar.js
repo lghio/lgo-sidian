@@ -99,6 +99,7 @@ export function clampMobileSidebarWidth(value, workspaceWidth = Number.POSITIVE_
 export function initSidebar({
   loadPreferences,
   savePreferences,
+  isCurrent = () => true,
   onRefresh,
   onPersistenceError,
 } = {}) {
@@ -192,6 +193,7 @@ export function initSidebar({
   }
 
   function persist(mobile = media.matches) {
+    if (!isCurrent()) return;
     if (mobile) {
       // Préférence mobile : cache local uniquement, la préférence serveur reste desktop.
       writeCache(mobileDesiredWidth, MOBILE_SIDEBAR_STORAGE_KEY);
@@ -202,7 +204,7 @@ export function initSidebar({
     if (!remoteEnabled || typeof savePreferences !== 'function') return;
     // File d'attente : deux commits rapprochés ne peuvent pas arriver dans le désordre.
     saveQueue = saveQueue.then(async () => {
-      if (!remoteEnabled) return;
+      if (!remoteEnabled || !isCurrent()) return;
       try {
         await savePreferences(value);
       } catch (error) {
@@ -325,7 +327,7 @@ export function initSidebar({
     try {
       const preferences = await loadPreferences();
       const remoteWidth = validateSidebarWidth(preferences?.sidebarWidth);
-      if (remoteWidth === null || revision !== loadRevision) return;
+      if (remoteWidth === null || revision !== loadRevision || !isCurrent()) return;
       desiredWidth = remoteWidth;
       writeCache(remoteWidth);
       applyWidth();

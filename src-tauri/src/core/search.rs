@@ -17,7 +17,7 @@ use super::attachment_text::{
 use super::note::{read_public_note, MAX_NOTE_BYTES};
 use super::ocr::OcrConfig;
 use super::types::{NoteContent, NoteMeta};
-use super::vault::{is_public_note_name, list_searchable_files};
+use super::vault::{is_public_component, is_public_note_name, list_searchable_files};
 
 pub const DEFAULT_SEARCH_LIMIT: usize = 50;
 pub const MAX_SEARCH_LIMIT: usize = 100;
@@ -29,6 +29,8 @@ const MAX_POSTINGS_PER_TERM: usize = 5_000;
 const MAX_CANDIDATE_NOTES: usize = 5_000;
 const SNIPPET_CHARS: usize = 240;
 const SNIPPET_SCAN_CHARS: usize = 100_000;
+const RECENT_FILE_LIMIT: usize = 10;
+const MAX_RECENT_PATH_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnippetSegment {
@@ -101,6 +103,8 @@ pub enum IndexStatus {
         markdown: u64,
         pdf: PdfIndexStatus,
         images: ImageIndexStatus,
+        #[serde(rename = "recentFiles")]
+        recent_files: Vec<String>,
     },
 }
 
@@ -349,7 +353,7 @@ impl SearchIndex {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let conn = Connection::open(path).map_err(|error| error.to_string())?;
+        let mut conn = Connection::open(path).map_err(|error| error.to_string())?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|error| error.to_string())?;
         let check: String = conn
@@ -432,7 +436,7 @@ impl SearchIndex {
                 COMMIT;",
             )
             .map_err(|error| error.to_string())?;
-        } else if version > 4 {
+        } else if version > 5 {
             return Err("unsupported_search_index_version".into());
         }
         if version <= 3 {
@@ -458,6 +462,9 @@ impl SearchIndex {
                 COMMIT;",
             )
             .map_err(|error| error.to_string())?;
+        }
+        if version <= 4 {
+            migrate_indexing_order(&mut conn).map_err(|error| error.to_string())?;
         }
         // Pages skipped for lack of an OCR engine are retried once per session.
         conn.execute(
@@ -523,9 +530,16 @@ impl SearchIndex {
         if self.dirty || !self.conn.is_autocommit() {
             return IndexStatus::Unavailable;
         }
+        self.read_index_status().unwrap_or(IndexStatus::Unavailable)
+    }
+
+    fn read_index_status(&self) -> rusqlite::Result<IndexStatus> {
+        // Keep counts and paths on the same committed SQLite snapshot.
+        let tx = self.conn.unchecked_transaction()?;
+        let recent_files = recent_indexed_paths(&tx)?;
         // Only NULL means extraction is outstanding; a successful empty result
         // has non-NULL text. PDF OCR flags may also survive a reset to pending.
-        self.conn
+        let status = tx
             .query_row(
                 "WITH entries AS (
                     SELECT extension, attachment_ocr_missing,
@@ -571,10 +585,12 @@ impl SearchIndex {
                             unavailable: if self.ocr_unavailable { waiting } else { 0 },
                             not_applicable: row.get(11)?,
                         },
+                        recent_files,
                     })
                 },
-            )
-            .unwrap_or(IndexStatus::Unavailable)
+            )?;
+        tx.commit()?;
+        Ok(status)
     }
 
     pub fn rebuild(&mut self, root: &Path) -> Result<ReindexStatus, String> {
@@ -1331,6 +1347,55 @@ fn store_extraction(
     Ok(true)
 }
 
+fn migrate_indexing_order(conn: &mut Connection) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Recheck after taking the writer lock: another connection may have just migrated v4.
+    let version: u32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version == 4 {
+        // Existing rows have no known indexing order; leave them NULL.
+        tx.execute_batch(
+            "ALTER TABLE notes ADD COLUMN indexed_order INTEGER;
+             CREATE UNIQUE INDEX notes_indexed_order_idx ON notes(indexed_order)
+                 WHERE indexed_order IS NOT NULL;
+             PRAGMA user_version = 5;",
+        )?;
+    }
+    tx.commit()
+}
+
+fn recent_indexed_paths(tx: &Transaction) -> rusqlite::Result<Vec<String>> {
+    let mut statement = tx.prepare(
+        "SELECT relative_path FROM notes
+         WHERE indexed_order IS NOT NULL AND length(CAST(relative_path AS BLOB)) <= ?1
+         ORDER BY indexed_order DESC",
+    )?;
+    let mut rows = statement.query([MAX_RECENT_PATH_BYTES])?;
+    let mut paths = Vec::with_capacity(RECENT_FILE_LIMIT);
+    while paths.len() < RECENT_FILE_LIMIT {
+        let Some(row) = rows.next()? else { break };
+        let path: String = row.get(0)?;
+        let name = path.rsplit('/').next().unwrap_or("");
+        if path.split('/').all(is_public_component)
+            && (is_public_note_name(name) || super::attachments::attachment_mime(name).is_some())
+        {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+fn record_indexing(tx: &Transaction, id: i64) -> Result<(), String> {
+    // The FTS write holds the writer lock. Only extant rows determine the next order.
+    tx.execute(
+        "UPDATE notes SET indexed_order = (
+            SELECT coalesce(max(indexed_order), 0) + 1 FROM notes WHERE indexed_order IS NOT NULL
+         ) WHERE id = ?1",
+        [id],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
 fn upsert_tx(tx: &Transaction, note: &NoteContent) -> Result<(), String> {
     let title = note_title(&note.relative_path);
     upsert_document(
@@ -1398,7 +1463,7 @@ fn upsert_document(
     if !content.is_empty() {
         index_content(tx, id, content)?;
     }
-    Ok(())
+    record_indexing(tx, id)
 }
 
 fn index_content(tx: &Transaction, id: i64, content: &str) -> Result<(), String> {
@@ -1417,6 +1482,27 @@ fn index_attachment_content(
     native_text: &str,
     ocr_text: &str,
 ) -> Result<(), String> {
+    let native = normalize_text(native_text);
+    let ocr = normalize_text(ocr_text);
+    // An OCR retry can reapply unchanged native text. Only a searchable change
+    // in a text channel advances the order, not an empty or failed extraction.
+    let adds_text = tx
+        .query_row(
+            "SELECT (?2 AND EXISTS(
+                        SELECT 1 FROM notes_fts WHERE rowid = ?1 AND content_norm IS NOT ?3
+                    )) OR (?4 AND NOT EXISTS(
+                        SELECT 1 FROM ocr_fts WHERE rowid = ?1 AND content_norm IS ?5
+                    ))",
+            rusqlite::params![
+                id,
+                native.chars().any(char::is_alphanumeric),
+                native,
+                ocr.chars().any(char::is_alphanumeric),
+                ocr,
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|error| error.to_string())?;
     tx.execute(
         "DELETE FROM terms WHERE note_id = ?1 AND in_title = 0",
         [id],
@@ -1426,14 +1512,12 @@ fn index_attachment_content(
         .map_err(|error| error.to_string())?;
     tx.execute("DELETE FROM ocr_fts WHERE rowid = ?1", [id])
         .map_err(|error| error.to_string())?;
-    let native = normalize_text(native_text);
     tx.execute(
         "UPDATE notes_fts SET content_norm = ?1 WHERE rowid = ?2",
         rusqlite::params![native, id],
     )
     .map_err(|error| error.to_string())?;
     index_terms(tx, id, &native, false)?;
-    let ocr = normalize_text(ocr_text);
     if !ocr.is_empty() {
         for term in tokenize(&ocr).into_iter().collect::<HashSet<_>>() {
             tx.execute(
@@ -1447,6 +1531,9 @@ fn index_attachment_content(
             rusqlite::params![id, ocr],
         )
         .map_err(|error| error.to_string())?;
+    }
+    if adds_text {
+        record_indexing(tx, id)?;
     }
     Ok(())
 }
@@ -1596,6 +1683,22 @@ mod tests {
         SearchIndex::open_or_reconcile(&path, root).unwrap().0
     }
 
+    fn recent_files(index: &SearchIndex) -> Vec<String> {
+        let IndexStatus::Ready { recent_files, .. } = index.index_status() else {
+            panic!("expected a readable snapshot");
+        };
+        recent_files
+    }
+
+    fn note_at(path: &str, mtime: &str) -> NoteContent {
+        NoteContent {
+            relative_path: path.into(),
+            content: "fixture text".into(),
+            modified_at: mtime.into(),
+            revision: String::new(),
+        }
+    }
+
     #[test]
     fn index_status_reads_committed_snapshot_without_writes_or_polling() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1608,20 +1711,24 @@ mod tests {
 
         let mut writer = Connection::open(&path).unwrap();
         let tx = writer.transaction().unwrap();
+        upsert_tx(&tx, &note_at("Committed.md", "")).unwrap();
         tx.execute_batch(
             "INSERT INTO notes(relative_path, title, modified_at, extension)
-             VALUES ('Committed.md', '', '', 'md'), ('Waiting.png', '', '', 'png');",
+             VALUES ('Waiting.png', '', '', 'png');",
         )
         .unwrap();
         let waiting = || match index.index_status() {
             IndexStatus::Ready {
-                markdown, images, ..
-            } => (markdown, images.pending, images.unavailable),
+                markdown,
+                images,
+                recent_files,
+                ..
+            } => (markdown, images.pending, images.unavailable, recent_files),
             _ => panic!("expected a readable snapshot"),
         };
-        assert_eq!(waiting(), (0, 0, 0));
+        assert_eq!(waiting(), (0, 0, 0, vec![]));
         tx.commit().unwrap();
-        assert_eq!(waiting(), (1, 1, 0));
+        assert_eq!(waiting(), (1, 1, 0, vec!["Committed.md".to_string()]));
         let read_tx = index.conn.unchecked_transaction().unwrap();
         assert_eq!(index.index_status(), IndexStatus::Unavailable);
         read_tx.rollback().unwrap();
@@ -1629,6 +1736,155 @@ mod tests {
             index.attachment_worker.as_ref().unwrap().try_recv(),
             Ok(Outcome::OcrUnavailable)
         ));
+    }
+
+    #[test]
+    fn index_status_v4_upgrade_preserves_search_without_backfilling_order() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("vault");
+        let path = fixture.path().join("index.sqlite3");
+        write_note(&root, "Legacy.md", "searchable legacy fixture");
+        let (index, _) = SearchIndex::open_or_reconcile(&path, &root).unwrap();
+        index
+            .conn
+            .execute_batch(
+                "DROP INDEX notes_indexed_order_idx;
+                 ALTER TABLE notes DROP COLUMN indexed_order;
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        drop(index);
+
+        let (mut index, _) = SearchIndex::open_or_reconcile(&path, &root).unwrap();
+        let version: u32 = index
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 5);
+        assert!(recent_files(&index).is_empty());
+        assert_eq!(
+            index.search(&root, "legacy", None).unwrap().results[0].relative_path,
+            "Legacy.md"
+        );
+        index.upsert_note(&note_at("Legacy.md", "older")).unwrap();
+        assert_eq!(recent_files(&index), ["Legacy.md"]);
+    }
+
+    #[test]
+    fn index_status_recent_order_persists_and_excludes_unsafe_or_rolled_back_paths() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("index.sqlite3");
+        let mut index = SearchIndex::open(&path).unwrap();
+        for id in 0..12 {
+            index
+                .upsert_note(&note_at(
+                    &format!("Folder/{id}.md"),
+                    &format!("2026-01-{:02}T00:00:00Z", 12 - id),
+                ))
+                .unwrap();
+        }
+        index.upsert_note(&note_at("Folder/5.md", "2000")).unwrap();
+        let mut expected = ["5", "11", "10", "9", "8", "7", "6", "4", "3", "2"]
+            .map(|id| format!("Folder/{id}.md"))
+            .to_vec();
+        let long_path = format!("{}overflow.md", "é/".repeat(MAX_RECENT_PATH_BYTES / 3));
+        assert!(long_path.chars().count() < MAX_RECENT_PATH_BYTES);
+        for invalid in [
+            "../Private.md",
+            ".obsidian/Private.md",
+            "/Absolute.md",
+            "C:/Absolute.md",
+            "Folder\\Unnormalized.md",
+            "Draft.tmp.md",
+            &long_path,
+        ] {
+            index.upsert_note(&note_at(invalid, "")).unwrap();
+        }
+        let tx = index.conn.transaction().unwrap();
+        upsert_tx(&tx, &note_at("Rolled back.md", "")).unwrap();
+        upsert_tx(&tx, &note_at("Folder/2.md", "2001")).unwrap();
+        tx.rollback().unwrap();
+        assert_eq!(recent_files(&index), expected);
+        drop(index);
+
+        let mut index = SearchIndex::open(&path).unwrap();
+        assert_eq!(recent_files(&index), expected);
+        index.remove_note("Folder/5.md").unwrap();
+        expected.remove(0);
+        expected.push("Folder/1.md".into());
+        assert_eq!(recent_files(&index), expected);
+
+        let root = fixture.path().join("vault");
+        write_note(&root, "Rebuilt.md", "fixture only");
+        index.rebuild(&root).unwrap();
+        assert_eq!(recent_files(&index), ["Rebuilt.md"]);
+    }
+
+    #[test]
+    fn index_status_attachment_recency_requires_new_searchable_text() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("vault");
+        let mut index = SearchIndex::open(&fixture.path().join("index.sqlite3")).unwrap();
+        for path in ["Text.png", "Empty.png", "Failed.png", "Stale.png"] {
+            write_note(&root, path, "fixture only");
+        }
+        for file in list_searchable_files(&root).unwrap() {
+            index.upsert_attachment(&file).unwrap();
+        }
+        let job = |index: &SearchIndex, path: &str| {
+            index
+                .conn
+                .query_row(
+                    "SELECT id, relative_path, modified_at, size_bytes FROM notes WHERE relative_path = ?1",
+                    [path],
+                    |row| {
+                        Ok(Job {
+                            id: row.get(0)?,
+                            path: row.get(1)?,
+                            modified_at: row.get(2)?,
+                            size: row.get(3)?,
+                        })
+                    },
+                )
+                .unwrap()
+        };
+        index.upsert_note(&note_at("Marker.md", "")).unwrap();
+        let initial = recent_files(&index);
+        assert_eq!(
+            initial,
+            ["Marker.md", "Text.png", "Stale.png", "Failed.png", "Empty.png"]
+        );
+
+        let stale = job(&index, "Stale.png");
+        write_note(&root, "Stale.png", "changed fixture size");
+        for (job, result) in [
+            (job(&index, "Empty.png"), Ok(Extracted::image(" \n!? "))),
+            (job(&index, "Failed.png"), Err("fixture_failure")),
+            (stale, Ok(Extracted::image("stale text"))),
+        ] {
+            index.store_attachment_text(&root, job, result).unwrap();
+            assert_eq!(recent_files(&index), initial);
+        }
+
+        let extracted = Extracted::image("searchable text");
+        index
+            .store_attachment_text(&root, job(&index, "Text.png"), Ok(extracted.clone()))
+            .unwrap();
+        assert_eq!(recent_files(&index)[..2], ["Text.png", "Marker.md"]);
+
+        // Model a pending retry with the previous FTS text still present.
+        index.upsert_note(&note_at("Marker.md", "")).unwrap();
+        index
+            .conn
+            .execute(
+                "UPDATE notes SET attachment_text = NULL WHERE relative_path = 'Text.png'",
+                [],
+            )
+            .unwrap();
+        index
+            .store_attachment_text(&root, job(&index, "Text.png"), Ok(extracted))
+            .unwrap();
+        assert_eq!(recent_files(&index), initial);
     }
 
     #[test]
@@ -1685,11 +1941,13 @@ mod tests {
                 markdown,
                 pdf,
                 images,
+                recent_files,
             } = index.index_status()
             else {
                 panic!("expected aggregated counts");
             };
             assert_eq!(markdown, 1);
+            assert!(recent_files.is_empty());
             assert_eq!(
                 pdf,
                 PdfIndexStatus {
@@ -1879,6 +2137,8 @@ mod tests {
                 "ALTER TABLE notes RENAME COLUMN attachment_text TO ocr_text;
              ALTER TABLE notes RENAME COLUMN attachment_failed TO ocr_failed;
              ALTER TABLE notes DROP COLUMN attachment_ocr_missing;
+             DROP INDEX notes_indexed_order_idx;
+             ALTER TABLE notes DROP COLUMN indexed_order;
              DROP TABLE attachment_pages;
              DROP TABLE attachment_cache;
              DROP TABLE ocr_terms;

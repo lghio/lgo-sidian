@@ -295,13 +295,21 @@ def posts(requests, path):
 def new_note(page, vault, requests):
     dialog = page.locator("#newNoteDialog")
     title = page.locator("#newNoteTitleInput")
-    folders = page.locator("#newNoteFolder")
+    folder_input = page.locator("#newNoteFolderInput")
+    options = page.locator("#newNoteFolders")
+    chosen = page.locator('#newNoteFolders [aria-selected="true"]')
     create = page.locator("#newNoteCreate")
+    root = "/ — Racine du vault"
 
     def start():
-        page.locator("#newNoteBtn").click()
+        page.locator("#topNewNoteBtn").click()
         expect(dialog).to_be_visible()
         expect(create).to_be_enabled()
+
+    def choose(label):
+        folder_input.fill("" if label == root else label)
+        options.get_by_role("option", name=label, exact=True).click()
+        expect(chosen).to_have_text(label)
 
     for value, escape in (("", False), ("NePasCreer", False), ("", True), ("NePasCreer", True)):
         start()
@@ -314,32 +322,49 @@ def new_note(page, vault, requests):
         assert posts(requests, "/api/notes") == 0
     assert not (vault / "NePasCreer.md").exists()
 
-    for name, destination, expected in (("Racine", "", "Racine.md"), ("Enfant", "Vide", "Vide/Enfant.md")):
+    for name, destination, expected in (("Racine", root, "Racine.md"), ("Enfant", "Vide", "Vide/Enfant.md")):
         start()
         title.fill(name)
-        folders.select_option(destination)
+        choose(destination)
         create.click()
         expect(tab(page, expected)).to_have_attribute("aria-selected", "true")
         assert (vault / expected).is_file()
     original = (vault / "A.md").read_bytes()
     start()
-    expect(folders).to_have_value("Vide")
+    expect(chosen).to_have_text("Vide")
     title.fill("A")
-    folders.select_option("")
+    choose(root)
     create.click()
     expect(tab(page, "A (2).md")).to_have_attribute("aria-selected", "true")
     assert (vault / "A.md").read_bytes() == original
     assert posts(requests, "/api/notes") == 3
     start()
-    expect(folders).to_have_value("")
+    expect(chosen).to_have_text(root)
     page.keyboard.press("Escape")
     folder(page, "Vide").click(button="right")
     page.locator("#fileContextMenu").get_by_role("menuitem", name="Nouvelle note").click()
     expect(dialog).to_be_visible()
-    expect(folders).to_have_value("Vide")
+    expect(chosen).to_have_text("Vide")
     page.keyboard.press("Escape")
     print("PASS: Annuler vide/valide et Échap sans POST ; racine, dossier vide et homonyme sans écrasement", flush=True)
     print("PASS: dossier par défaut = dossier de la note ouverte ; clic droit dossier → Nouvelle note présélectionnée", flush=True)
+
+    start()
+    title.fill("Profonde")
+    folder_input.fill("vid")
+    expect(options.get_by_role("option")).to_have_count(1)
+    folder_input.fill("Neuf/Sous")
+    expect(create).to_be_disabled()
+    expect(page.locator("#newNoteFolderStatus")).to_contain_text("Maj+Entrée")
+    folder_input.press("Shift+Enter")
+    expect(chosen).to_have_text("Neuf/Sous")
+    assert (vault / "Neuf/Sous").is_dir() and not list((vault / "Neuf/Sous").iterdir())
+    expect(dialog).to_be_visible()
+    folder_input.press("Enter")
+    expect(tab(page, "Neuf/Sous/Profonde.md")).to_have_attribute("aria-selected", "true")
+    assert (vault / "Neuf/Sous/Profonde.md").is_file()
+    expect(folder(page, "Neuf/Sous")).to_be_visible()
+    print("PASS: recherche du dossier, création d'un chemin via Maj+Entrée puis note créée dedans", flush=True)
 
 
 def folder_menu(page, trigger):
@@ -388,8 +413,8 @@ def folders_mouse(page, vault, requests):
     assert sorted(p.name for p in (vault / "Vide").iterdir()) == ["Nouveau"]
     page.keyboard.press("Escape")
 
-    page.locator("#newNoteBtn").click()
-    expect(page.locator('#newNoteFolder option[value="Vide/Nouveau"]')).to_have_count(1)
+    page.locator("#topNewNoteBtn").click()
+    expect(page.locator("#newNoteFolders").get_by_role("option", name="Vide/Nouveau", exact=True)).to_have_count(1)
     page.keyboard.press("Escape")
     expect(page.locator("#moveNoteBtn")).to_have_count(0)
     item(page, "A.md").click(button="right")
@@ -482,16 +507,19 @@ def spelling(page, vault, _):
     fr = page.locator('[data-spellcheck-language="fr"]')
     en = page.locator('[data-spellcheck-language="en"]')
     settings = page.locator("#settingsBtn")
-    close = page.locator("#settingsCloseBtn")
+    close = page.locator("#file-tab-close-settings")
+    section = page.locator("#settingsTabSpellcheck")
     settings.click()
-    expect(page.locator(".spellcheck-settings:not(.attachment-settings) legend")).to_have_text("Correction orthographique")
+    section.click()
+    expect(page.locator("#settingsPanelSpellcheck legend")).to_have_text("Correction orthographique")
     fr.check()
     en.check()
     close.click()
     expect(errors).to_have_text(["orthograffe", "writting"], timeout=20000)
     page.locator("#languageSelect").select_option("en")
     settings.click()
-    expect(page.locator(".spellcheck-settings:not(.attachment-settings) legend")).to_have_text("Spellcheck")
+    expect(section).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#settingsPanelSpellcheck legend")).to_have_text("Spellcheck")
     expect(fr).to_be_checked()
     expect(en).to_be_checked()
     fr.uncheck()
@@ -764,7 +792,8 @@ def paste_image(page, vault, _):
     page.locator(".cm-content").focus()
     page.keyboard.press("Control+End")
     pasted = transfer(page, "paste", [("image.png", "image/png", PIXEL)])
-    assert re.fullmatch(r"Notes/Pasted image \d{14}\.png", pasted), pasted
+    # Default pattern {{DATE:YYYY_MM_DD-HH[h]mm}}-{{fileName}}.
+    assert re.fullmatch(r"Notes/\d{4}_\d{2}_\d{2}-\d{2}h\d{2}-Img\.png", pasted), pasted
     assert (vault / pasted).read_bytes() == PIXEL
     link = pasted.split("/")[-1]
     save(page, "Notes/Img.md")
@@ -783,7 +812,7 @@ def paste_image(page, vault, _):
     save(page, "Notes/Img.md")
     assert note.read_text(encoding="utf-8") == "# Img\n\nDébut\n"
     assert (vault / pasted).read_bytes() == PIXEL
-    print("PASS: Live Preview — collage PNG → fichier dans le dossier de la note + ![[Pasted image …]], Ctrl+Z retire le lien seul", flush=True)
+    print("PASS: Live Preview — collage PNG → fichier dans le dossier de la note + ![[AAAA_MM_JJ-HHhmm-Img.png]], Ctrl+Z retire le lien seul", flush=True)
 
     # A clipboard that also carries text (spreadsheet cells) keeps the normal text paste.
     assert transfer(page, "paste", [("image.png", "image/png", PIXEL)], text="cellule", saves=0) is False
@@ -803,6 +832,7 @@ def paste_image(page, vault, _):
     print("PASS: Édition — dépôt garde le nom, lien désambiguïsé, SVG refusé (toast), aucun écrasement (pixel 1.png)", flush=True)
 
     page.locator("#settingsBtn").click()
+    page.locator("#settingsTabAttachments").click()
     page.locator('input[name="attachmentFolderMode"][value="folder"]').check()
     page.locator("#attachmentSubfolder").fill("../dehors")
     page.locator("#attachmentSubfolder").press("Enter")
@@ -810,12 +840,12 @@ def paste_image(page, vault, _):
     page.locator("#attachmentSubfolder").fill("media/img")
     page.locator("#attachmentSubfolder").press("Enter")
     expect(page.locator("#attachmentFolderStatus")).to_have_text("")
-    page.locator("#settingsCloseBtn").click()
+    page.locator("#file-tab-close-settings").click()
     mode(page, "split")
     page.locator(".cm-content").focus()
     page.keyboard.press("Control+End")
     fixed = transfer(page, "paste", [("image.png", "image/png", PIXEL)])
-    assert re.fullmatch(r"media/img/Pasted image \d{14}\.png", fixed), fixed
+    assert re.fullmatch(r"media/img/\d{4}_\d{2}_\d{2}-\d{2}h\d{2}-Img\.png", fixed), fixed
     name = fixed.split("/")[-1]
     target = fixed if (vault / "Notes" / name).exists() else name
     save(page, "Notes/Img.md")
@@ -928,13 +958,15 @@ def mermaid_math(page, vault, _):
     block = preview.locator(".mermaid-block").first
     expect(block).to_have_attribute("data-mermaid-theme", re.compile("^(default|dark)$"))
     page.locator("#settingsBtn").click()
+    page.locator("#settingsTabAppearance").click()
     page.locator("#themeSelect").select_option("dark")
-    page.locator("#settingsCloseBtn").click()
+    page.locator("#file-tab-close-settings").click()
     expect(block).to_have_attribute("data-mermaid-theme", "dark")
     expect(block.locator("svg")).to_have_count(1)
     page.locator("#settingsBtn").click()
+    page.locator("#settingsTabAppearance").click()
     page.locator("#themeSelect").select_option("light")
-    page.locator("#settingsCloseBtn").click()
+    page.locator("#file-tab-close-settings").click()
     expect(block).to_have_attribute("data-mermaid-theme", "default")
     print("PASS: Mermaid re-rendu au changement de thème (sombre → clair)", flush=True)
 
@@ -1134,7 +1166,7 @@ def move_note(page, vault, requests):
     assert race.value.status == 409, race.value.status
     assert race.value.json()["error"].startswith("CONFLICT:")
     expect(dialog).to_be_visible()
-    expect(status).to_contain_text("La note source ou le vault a changé")
+    expect(status).to_contain_text("Le fichier source ou le vault a changé")
     assert concurrent.read_bytes() == external
     assert not (vault / "zzz_Perso/tests/Concurrent.md").exists()
     field.press("Escape")
@@ -1286,9 +1318,11 @@ def delete_note_context(page, vault, requests):
     check_cancelled()
 
     page.locator("#settingsBtn").click()
-    settings = page.locator("#settingsDialog")
+    settings = page.locator("#settings-panel")
+    page.locator("#settingsTabFiles").click()
     settings.get_by_role("button", name="Supprimer la note ouverte (Corbeille)", exact=True).click()
     expect(settings).to_be_hidden()
+    expect(page.locator("#file-tab-settings")).to_have_count(0)
     check_confirmation(active)
     cancel.click()
     check_cancelled()

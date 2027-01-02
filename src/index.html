@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>LGO Sidian</title>
+    <link rel="icon" type="image/svg+xml" href="/app-logo.svg" />
     <script src="/theme-boot.js"></script>
     <link rel="stylesheet" href="/css/style.css" />
   </head>
@@ -11,27 +12,42 @@
     <div class="app">
       <header class="topbar">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true">S</span>
+          <img class="brand-mark" src="/app-logo.svg" width="26" height="26" alt="" />
           <strong>LGO Sidian</strong>
           <span id="appVersion" class="app-version" hidden></span>
           <span id="vaultName" class="vault-name"></span>
         </div>
         <div class="toolbar">
           <button id="openVaultBtn" class="btn" type="button" data-i18n="openVault">Ouvrir un dossier</button>
-          <button id="dashboardBtn" class="btn" type="button" aria-pressed="false" aria-controls="dashboard-panel" data-i18n="dashboardNavigator" disabled>Dashboard Navigator</button>
-          <button id="helpBtn" class="btn" type="button" aria-pressed="false" aria-controls="help-panel" data-i18n="helpTitle">Aide</button>
-          <button id="indexBtn" class="btn" type="button" aria-pressed="false" aria-controls="index-panel" data-i18n="indexTitle">Indexation</button>
-          <button id="searchBtn" class="btn" type="button" data-i18n="search" data-i18n-title="searchShortcut">Rechercher</button>
-          <button id="checkUpdatesBtn" class="btn" type="button" data-i18n="checkUpdates" hidden>Rechercher des mises à jour</button>
-          <span id="updateStatus" class="update-status" role="status" aria-live="polite" hidden></span>
-          <div id="tokenField" class="token-field" hidden>
-            <input id="tokenInput" type="password" data-i18n-placeholder="tokenPlaceholder" placeholder="Token serveur" aria-label="Token serveur" />
+          <div class="top-navigation-actions" role="group" data-i18n-aria-label="topNavigationActions" aria-label="Exploration et indexation">
+            <button id="dashboardBtn" class="btn" type="button" aria-pressed="false" aria-controls="dashboard-panel" disabled>
+              <svg class="lucide lucide-layout-dashboard" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+              <span data-i18n="dashboardNavigator">Dashboard Navigator</span>
+            </button>
+            <button id="galleryBtn" class="btn" type="button" aria-pressed="false" aria-controls="gallery-panel">
+              <svg class="lucide lucide-image" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+              <span data-i18n="vaultGalleryTitle">Galerie</span>
+            </button>
+            <button id="indexBtn" class="btn" type="button" aria-pressed="false" aria-controls="index-panel">
+              <svg class="lucide lucide-database" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+              <span data-i18n="indexTitle">Indexation</span>
+            </button>
           </div>
-          <div class="mode-switch" role="group" aria-label="Mode d'édition">
-            <button class="mode-btn" type="button" data-mode="edit" data-i18n="modeEdit">Édition</button>
-            <button class="mode-btn" type="button" data-mode="live" data-i18n="modeLive">Édition en direct</button>
-            <button class="mode-btn" type="button" data-mode="split" data-i18n="modeSplit">Édition + aperçu</button>
-            <button class="mode-btn" type="button" data-mode="view" data-i18n="modeView">Lecture</button>
+          <div class="top-create-actions" role="group" data-i18n-aria-label="topCreateActions" aria-label="Créer ou importer">
+            <button id="topNewExcalidrawBtn" class="btn" type="button" data-i18n="diagramNewExcalidraw" disabled>Nouvel Excalidraw</button>
+            <button id="topNewDrawioBtn" class="btn" type="button" data-i18n="topNewDrawio" disabled>Nouveau draw.io</button>
+            <button id="topImportDiagramBtn" class="btn" type="button" data-i18n="topImportDiagram" disabled>Importer un fichier de diagramme…</button>
+            <button id="topNewNoteBtn" class="btn" type="button" data-i18n="topNewNote" disabled>Nouvelle note</button>
+          </div>
+          <button id="searchBtn" class="btn" type="button" data-i18n-title="searchShortcut">
+            <svg class="lucide lucide-search" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+            <span data-i18n="search">Rechercher</span>
+          </button>
+          <div class="mode-switch" role="group" aria-label="Modes de l’éditeur" data-i18n-aria-label="helpModes">
+            <button class="mode-btn" type="button" data-mode="edit"><span data-i18n="modeEdit">Édition</span></button>
+            <button class="mode-btn" type="button" data-mode="live"><span data-i18n="modeLive">Édition en direct</span></button>
+            <button class="mode-btn" type="button" data-mode="split"><span data-i18n="modeSplit">Édition + aperçu</span></button>
+            <button class="mode-btn" type="button" data-mode="view"><span data-i18n="modeView">Lecture</span></button>
           </div>
           <select id="languageSelect" class="lang-select" aria-label="Langue" data-i18n-aria-label="languagePreferences">
             <option value="fr">FR</option>
@@ -41,63 +57,131 @@
             data-i18n-title="detailPanelToggle" data-i18n-aria-label="detailPanelToggle" title="Panneau de détails" aria-label="Panneau de détails">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
           </button>
-          <button id="settingsBtn" class="btn btn-icon settings-btn" type="button" title="Paramètres" aria-label="Paramètres"
+          <button id="whatsNewBtn" class="btn btn-icon topbar-icon-btn" type="button" aria-pressed="false" aria-controls="whats-new-panel"
+            data-i18n-title="settingsWhatsNew" data-i18n-aria-label="settingsWhatsNew" title="Nouveautés" aria-label="Nouveautés">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15v4M17 17h4"/></svg>
+          </button>
+          <button id="helpBtn" class="btn btn-icon topbar-icon-btn" type="button" aria-pressed="false" aria-controls="help-panel"
+            data-i18n-title="helpTitle" data-i18n-aria-label="helpTitle" title="Aide" aria-label="Aide">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 4.1 1.9c-1 .8-1.6 1.1-1.6 2.1M12 16.5h.01"/></svg>
+          </button>
+          <button id="aboutBtn" class="btn btn-icon topbar-icon-btn" type="button" aria-pressed="false" aria-controls="about-panel"
+            data-i18n-title="settingsAbout" data-i18n-aria-label="settingsAbout" title="À propos" aria-label="À propos">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8h.01"/></svg>
+          </button>
+          <button id="settingsBtn" class="btn btn-icon settings-btn" type="button" aria-pressed="false" aria-controls="settings-panel" title="Paramètres" aria-label="Paramètres"
             data-i18n-title="settings" data-i18n-aria-label="settings">⚙</button>
+          <button id="updateBellBtn" class="btn btn-icon topbar-icon-btn update-bell-btn" type="button" aria-haspopup="dialog" aria-controls="updateDialog"
+            data-i18n-title="updateBell" data-i18n-aria-label="updateBell" title="Mises à jour" aria-label="Mises à jour" data-update-available="false" hidden>
+            <svg class="lucide lucide-bell" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></svg>
+          </button>
         </div>
       </header>
 
       <div class="workspace">
-        <aside class="sidebar" aria-label="Notes du vault">
-          <div class="sidebar-head">
-            <input id="noteFilter" type="search" data-i18n-placeholder="filterNotes" placeholder="Filtrer les notes…" aria-label="Filtrer les notes" />
-            <button id="newNoteBtn" class="btn btn-primary btn-icon" type="button" data-i18n-title="newNote" title="Nouvelle note">+</button>
-          </div>
-          <div class="workspace-tabs" role="toolbar" data-i18n-aria-label="vaultViewsLabel" aria-label="Vues du vault">
-            <div class="workspace-tab-header-container">
-              <button id="viewFilesBtn" class="view-tool" type="button" data-i18n-title="viewFilesTooltip" data-i18n-aria-label="viewFilesTooltip" title="Explorateur de fichiers" aria-label="Explorateur de fichiers" aria-pressed="true">
+        <aside class="sidebar" data-i18n-aria-label="sidebarLabel" aria-label="Explorateur du coffre">
+          <div id="sidebarTabs" class="sidebar-rail" role="tablist" aria-orientation="horizontal" data-i18n-aria-label="vaultViewsLabel" aria-label="Vues du coffre">
+              <button id="viewFilesBtn" class="view-tool" type="button" role="tab" data-view="files" aria-controls="sidebarFilesPanel" aria-selected="true" tabindex="0" data-i18n-title="viewFilesTooltip" data-i18n-aria-label="viewFilesTooltip" title="Fichiers" aria-label="Fichiers">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
               </button>
-              <button id="viewRecentBtn" class="view-tool" type="button" data-i18n-title="viewRecentTooltip" data-i18n-aria-label="viewRecentTooltip" title="Fichiers récents" aria-label="Fichiers récents" aria-pressed="false">
+              <button id="viewRecentBtn" class="view-tool" type="button" role="tab" data-view="recent" aria-controls="sidebarRecentPanel" aria-selected="false" tabindex="-1" data-i18n-title="viewRecentTooltip" data-i18n-aria-label="viewRecentTooltip" title="Récents" aria-label="Récents">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
               </button>
-              <button id="viewBookmarksBtn" class="view-tool" type="button" data-i18n-title="viewBookmarksTooltip" data-i18n-aria-label="viewBookmarksTooltip" title="Bookmarks" aria-label="Bookmarks" aria-pressed="false">
+              <button id="viewBookmarksBtn" class="view-tool" type="button" role="tab" data-view="bookmarks" aria-controls="sidebarBookmarksPanel" aria-selected="false" tabindex="-1" data-i18n-title="viewBookmarksTooltip" data-i18n-aria-label="viewBookmarksTooltip" title="Favoris" aria-label="Favoris">
                 <svg class="bookmark-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
               </button>
-              <button id="viewTagsBtn" class="view-tool" type="button" data-i18n-title="viewTagsTooltip" data-i18n-aria-label="viewTagsTooltip" title="Tags" aria-label="Tags" aria-pressed="false">
+              <button id="viewTagsBtn" class="view-tool" type="button" role="tab" data-view="tags" aria-controls="sidebarTagsPanel" aria-selected="false" tabindex="-1" data-i18n-title="viewTagsTooltip" data-i18n-aria-label="viewTagsTooltip" title="Tags" aria-label="Tags">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>
               </button>
-              <button id="viewDiagramsBtn" class="view-tool" type="button" data-i18n-title="viewDiagramsTooltip" data-i18n-aria-label="viewDiagramsTooltip" title="Diagrammes" aria-label="Diagrammes" aria-pressed="false" hidden>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="15" width="7" height="6" rx="1"/><circle cx="17.5" cy="6" r="3"/><path d="M6.5 9v5a2 2 0 0 0 2 2H14"/></svg>
+              <button id="viewDiagramsBtn" class="view-tool" type="button" role="tab" data-view="diagrams" aria-controls="sidebarDiagramsPanel" aria-selected="false" tabindex="-1" data-i18n-title="viewDiagramsTooltip" data-i18n-aria-label="viewDiagramsTooltip" title="Diagrammes" aria-label="Diagrammes" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 6-9 6-9-6 9-6ZM3 14l9 6 9-6"/></svg>
               </button>
-            </div>
           </div>
-          <div id="diagramViewBar" class="diagram-view-bar" hidden>
-            <div class="diagram-view-row">
-              <div class="diagram-layouts" role="group" data-i18n-aria-label="diagramViewLayout" aria-label="Affichage">
-                <button class="view-tool diagram-layout" type="button" data-layout="gallery" data-i18n-title="diagramLayoutGallery" data-i18n-aria-label="diagramLayoutGallery" title="Galerie" aria-label="Galerie" aria-pressed="true">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
-                </button>
-                <button class="view-tool diagram-layout" type="button" data-layout="list" data-i18n-title="diagramLayoutList" data-i18n-aria-label="diagramLayoutList" title="Liste" aria-label="Liste" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
-                </button>
-                <button class="view-tool diagram-layout" type="button" data-layout="tree" data-i18n-title="diagramLayoutTree" data-i18n-aria-label="diagramLayoutTree" title="Arborescence" aria-label="Arborescence" aria-pressed="false">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h6v5H3zM13 15h8v5h-8zM13 4h8v5h-8zM6 9v8.5h7M9 6.5h4"/></svg>
-                </button>
+          <div id="sidebarFilesPanel" class="sidebar-panel" role="tabpanel" aria-labelledby="viewFilesBtn">
+            <!-- L'explorateur partage un filtre et une liste entre les panneaux. -->
+            <div id="sidebarContent" class="sidebar-content" data-view="files">
+              <div class="sidebar-controls">
+                <div class="sidebar-filter-row">
+                  <div class="sidebar-filter">
+                    <input id="noteFilter" type="search" placeholder="Nom ou répertoire…" aria-label="Filtrer les fichiers par nom ou répertoi" />
+                    <button id="clearNoteFilter" class="view-tool sidebar-clear" type="button" hidden
+                      data-i18n-title="sidebarClearFilter" data-i18n-aria-label="sidebarClearFilter" title="Effacer le filtre" aria-label="Effacer le filtre">×</button>
+                  </div>
+                  <div id="sidebarTreeActions" class="sidebar-tree-actions" role="group" data-i18n-aria-label="sidebarTreeActions" aria-label="Actions d’arborescence" hidden>
+                    <button id="sidebarExpandAll" class="view-tool" type="button" data-i18n-title="sidebarExpandAll" data-i18n-aria-label="sidebarExpandAll" title="Tout déplier" aria-label="Tout déplier">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 5-5 5 5M7 17l5 5 5-5M5 12h14"/></svg>
+                    </button>
+                    <button id="sidebarCollapseAll" class="view-tool" type="button" data-i18n-title="sidebarCollapseAll" data-i18n-aria-label="sidebarCollapseAll" title="Tout replier" aria-label="Tout replier">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 3 5 5 5-5M7 21l5-5 5 5M5 12h14"/></svg>
+                    </button>
+                    <button id="sidebarExpandLevel1" class="view-tool sidebar-level" type="button" data-i18n-title="sidebarExpandLevel1" data-i18n-aria-label="sidebarExpandLevel1" title="Déplier au niveau 1" aria-label="Déplier au niveau 1" hidden>N1</button>
+                    <button id="sidebarExpandLevel2" class="view-tool sidebar-level" type="button" data-i18n-title="sidebarExpandLevel2" data-i18n-aria-label="sidebarExpandLevel2" title="Déplier au niveau 2" aria-label="Déplier au niveau 2" hidden>N2</button>
+                  </div>
+                </div>
+                <div id="diagramViewBar" class="sidebar-sort-row" hidden>
+                  <div id="diagramLayout" class="sidebar-sort-keys" role="group" data-i18n-aria-label="diagramViewLayout" aria-label="Affichage des diagrammes">
+                    <button class="view-tool" type="button" data-layout="gallery" aria-pressed="true" data-i18n-title="diagramLayoutGallery" data-i18n-aria-label="diagramLayoutGallery" title="Grille" aria-label="Grille">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7"/><rect x="13" y="4" width="7" height="7"/><rect x="4" y="13" width="7" height="7"/><rect x="13" y="13" width="7" height="7"/></svg>
+                    </button>
+                    <button class="view-tool" type="button" data-layout="list" aria-pressed="false" data-i18n-title="diagramLayoutList" data-i18n-aria-label="diagramLayoutList" title="Liste" aria-label="Liste">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
+                    </button>
+                    <button class="view-tool" type="button" data-layout="tree" aria-pressed="false" data-i18n-title="diagramLayoutTree" data-i18n-aria-label="diagramLayoutTree" title="Arbre" aria-label="Arbre">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v15M5 8h7M5 18h7"/><rect x="12" y="5" width="8" height="6" rx="1"/><rect x="12" y="15" width="8" height="6" rx="1"/></svg>
+                    </button>
+                  </div>
+                  <div id="diagramSort" class="sidebar-sort-keys" role="group" data-i18n-aria-label="diagramSortLabel" aria-label="Trier les diagrammes">
+                    <button class="view-tool" type="button" data-sort="name" aria-pressed="true" data-i18n-title="bookmarkSortName" data-i18n-aria-label="bookmarkSortName" title="Trier par nom" aria-label="Trier par nom">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20 7 6l4 14M4.5 15h5M14 6h7l-7 14h7"/></svg>
+                    </button>
+                    <button class="view-tool" type="button" data-sort="date" aria-pressed="false" data-i18n-title="bookmarkSortDate" data-i18n-aria-label="bookmarkSortDate" title="Trier par date de modification" aria-label="Trier par date de modification">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                    </button>
+                  </div>
+                  <button id="diagramSortDirection" class="view-tool sidebar-direction" type="button">
+                    <span aria-hidden="true">↑</span>
+                  </button>
+                </div>
+                <div id="bookmarkViewBar" class="sidebar-sort-row" hidden>
+                  <div id="bookmarkSort" class="sidebar-sort-keys" role="group" data-i18n-aria-label="bookmarkSortLabel" aria-label="Trier les favoris">
+                    <button class="view-tool" type="button" data-sort="name" aria-pressed="true" data-i18n-title="bookmarkSortName" data-i18n-aria-label="bookmarkSortName" title="Trier par nom" aria-label="Trier par nom">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20 7 6l4 14M4.5 15h5M14 6h7l-7 14h7"/></svg>
+                    </button>
+                    <button class="view-tool" type="button" data-sort="date" aria-pressed="false" data-i18n-title="bookmarkSortDate" data-i18n-aria-label="bookmarkSortDate" title="Trier par date de modification" aria-label="Trier par date de modification">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                    </button>
+                  </div>
+                  <button id="bookmarkSortDirection" class="view-tool sidebar-direction" type="button">
+                    <span aria-hidden="true">↑</span>
+                  </button>
+                </div>
+                <div id="tagViewBar" class="sidebar-sort-row" hidden>
+                  <div id="tagSort" class="sidebar-sort-keys" role="group" data-i18n-aria-label="tagSortLabel" aria-label="Trier les notes par entrée de tags">
+                    <button class="view-tool" type="button" data-sort="name" aria-pressed="true" data-i18n-title="bookmarkSortName" data-i18n-aria-label="bookmarkSortName" title="Trier par nom" aria-label="Trier par nom">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20 7 6l4 14M4.5 15h5M14 6h7l-7 14h7"/></svg>
+                    </button>
+                    <button class="view-tool" type="button" data-sort="date" aria-pressed="false" data-i18n-title="bookmarkSortDate" data-i18n-aria-label="bookmarkSortDate" title="Trier par date de modification" aria-label="Trier par date de modification">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+                    </button>
+                  </div>
+                  <button id="tagSortDirection" class="view-tool sidebar-direction" type="button">
+                    <span aria-hidden="true">↑</span>
+                  </button>
+                </div>
+                <div id="diagramFamilies" class="diagram-chips" role="group" data-i18n-aria-label="diagramTypes" aria-label="Types de diagrammes" hidden>
+                  <button class="diagram-chip" type="button" data-family="mermaid" aria-pressed="true">Mermaid</button>
+                  <button class="diagram-chip" type="button" data-family="drawio" aria-pressed="true">draw.io</button>
+                  <button class="diagram-chip" type="button" data-family="excalidraw" aria-pressed="true">Excalidraw</button>
+                </div>
+                <p id="markdownNoteCount" class="markdown-note-count" hidden></p>
               </div>
-              <select id="diagramSort" class="diagram-sort" data-i18n-aria-label="diagramSortLabel" aria-label="Trier">
-                <option value="name" data-i18n="diagramSortName">Nom</option>
-                <option value="date" data-i18n="diagramSortDate">Date</option>
-              </select>
-              <button id="diagramAddBtn" class="view-tool diagram-add" type="button" aria-haspopup="menu" aria-controls="fileContextMenu" aria-expanded="false" data-i18n-title="diagramAdd" data-i18n-aria-label="diagramAdd" title="Nouveau diagramme" aria-label="Nouveau diagramme">+</button>
-            </div>
-            <div class="diagram-chips" role="group" data-i18n-aria-label="diagramTypes" aria-label="Types">
-              <button class="diagram-chip" type="button" data-family="mermaid" aria-pressed="true">Mermaid</button>
-              <button class="diagram-chip" type="button" data-family="drawio" aria-pressed="true">draw.io</button>
-              <button class="diagram-chip" type="button" data-family="excalidraw" aria-pressed="true">Excalidraw</button>
+              <ul id="noteList" class="note-list"></ul>
             </div>
           </div>
-          <p id="markdownNoteCount" class="markdown-note-count" hidden></p>
-          <ul id="noteList" class="note-list"></ul>
+          <div id="sidebarRecentPanel" class="sidebar-panel" role="tabpanel" aria-labelledby="viewRecentBtn" hidden></div>
+          <div id="sidebarBookmarksPanel" class="sidebar-panel" role="tabpanel" aria-labelledby="viewBookmarksBtn" hidden></div>
+          <div id="sidebarTagsPanel" class="sidebar-panel" role="tabpanel" aria-labelledby="viewTagsBtn" hidden></div>
+          <div id="sidebarDiagramsPanel" class="sidebar-panel" role="tabpanel" aria-labelledby="viewDiagramsBtn" hidden></div>
         </aside>
         <div
           id="sidebarSplitter"
@@ -122,10 +206,56 @@
               <button id="welcomeOpenBtn" class="btn btn-primary" type="button" data-i18n="openVault">Ouvrir un dossier</button>
               <button id="welcomeDefaultBtn" class="btn" type="button" data-i18n="createDefaultVault">Créer le vault par défaut</button>
             </div>
+            <div id="welcomeServerAuth" data-web-server-connection hidden>
+              <p role="status" data-i18n="serverTokenRejected"></p>
+              <button id="welcomeServerSettings" class="btn" type="button" data-i18n="settingsServerConnection">Connexion serveur</button>
+            </div>
           </section>
 
           <div id="fileTabs" class="file-tabs" role="tablist" aria-label="Onglets de travail" data-i18n-aria-label="fileTabs" hidden></div>
           <section id="dashboard-panel" role="tabpanel" hidden></section>
+          <section id="gallery-panel" class="utility-panel" role="tabpanel" aria-labelledby="file-tab-gallery" hidden>
+            <div class="utility-content vault-gallery-content">
+              <h2 tabindex="-1" data-utility-title data-i18n="vaultGalleryTitle">Galerie</h2>
+              <div id="vaultGalleryControls" class="vault-gallery-controls" hidden>
+                <label><span data-i18n="filterImages">Filtrer les images par nom ou répertoire</span>
+                  <input id="vaultGalleryFilter" type="search" autocomplete="off" />
+                </label>
+                <label><span data-i18n="vaultGalleryFolderLabel">Dossier</span>
+                  <select id="vaultGalleryFolder"><option value="" data-i18n="vaultGalleryFolderAll">Tous les dossiers</option></select>
+                </label>
+                <label><span data-i18n="vaultGalleryFormatLabel">Format</span>
+                  <select id="vaultGalleryFormat">
+                    <option value="all" data-i18n="vaultGalleryFormatAll">Tous les formats</option>
+                    <option value="jpg">JPG / JPEG</option>
+                    <option value="png">PNG</option>
+                    <option value="gif">GIF</option>
+                    <option value="webp">WebP</option>
+                    <option value="bmp">BMP</option>
+                    <option value="svg">SVG</option>
+                  </select>
+                </label>
+                <label><span data-i18n="imageSortLabel">Trier les images</span>
+                  <select id="vaultGallerySort">
+                    <option value="date-desc" data-i18n="vaultGalleryNewest">Plus récentes d’abord</option>
+                    <option value="date-asc" data-i18n="vaultGalleryOldest">Plus anciennes d’abord</option>
+                    <option value="name-asc" data-i18n="vaultGalleryNameAsc">Nom (A–Z)</option>
+                    <option value="name-desc" data-i18n="vaultGalleryNameDesc">Nom (Z–A)</option>
+                  </select>
+                </label>
+                <label><span data-i18n="vaultGallerySizeLabel">Taille des miniatures</span>
+                  <select id="vaultGallerySize">
+                    <option value="small" data-i18n="vaultGallerySizeSmall">Petite</option>
+                    <option value="medium" data-i18n="vaultGallerySizeMedium">Moyenne</option>
+                    <option value="large" data-i18n="vaultGallerySizeLarge">Grande</option>
+                  </select>
+                </label>
+              </div>
+              <p id="vaultGalleryCount" role="status" hidden></p>
+              <p id="vaultGalleryStatus" role="status" hidden></p>
+              <ul id="vaultGalleryGrid" class="vault-gallery-grid" role="list"></ul>
+            </div>
+          </section>
           <section id="help-panel" class="utility-panel" role="tabpanel" aria-labelledby="file-tab-help" hidden>
             <div class="utility-content">
               <h2 tabindex="-1" data-utility-title data-i18n="helpTitle">Aide</h2>
@@ -169,9 +299,13 @@
               <p data-i18n="indexIntro"></p>
               <div class="utility-actions">
                 <button id="indexRefreshBtn" class="btn" type="button"></button>
-                <button id="indexReindexBtn" class="btn" type="button" data-i18n="reindex">Reconstruire l’index</button>
+                <button id="indexReindexBtn" class="btn" type="button">Reconstruire l’index</button>
               </div>
               <p id="indexStatus" role="status"></p>
+              <div id="indexProgress" class="index-progress" hidden>
+                <progress id="indexProgressBar" max="1" aria-labelledby="indexProgressLabel"></progress>
+                <span id="indexProgressLabel"></span>
+              </div>
               <div id="indexCounts" class="index-counts" hidden>
                 <div class="utility-card">
                   <h3 data-i18n="indexMarkdown"></h3>
@@ -189,6 +323,200 @@
                 </div>
               </div>
               <p id="indexOcrStatus" role="status" hidden></p>
+              <section id="indexRecent" class="utility-card" aria-labelledby="indexRecentTitle" hidden>
+                <h3 id="indexRecentTitle" data-i18n="indexRecentTitle">Derniers fichiers indexés</h3>
+                <p id="indexRecentMessage" hidden></p>
+                <ol id="indexRecentFiles" hidden></ol>
+              </section>
+            </div>
+          </section>
+          <section id="whats-new-panel" class="utility-panel" role="tabpanel" aria-labelledby="file-tab-whats-new" hidden>
+            <div class="utility-content">
+              <h2 tabindex="-1" data-utility-title data-i18n="settingsWhatsNew">Nouveautés</h2>
+              <div id="whatsNewList" class="whats-new"></div>
+            </div>
+          </section>
+          <section id="about-panel" class="utility-panel" role="tabpanel" aria-labelledby="file-tab-about" hidden>
+            <div class="utility-content about-page">
+              <header class="about-hero">
+                <img class="about-logo" src="/app-logo.svg" width="88" height="88" alt="" />
+                <h2 class="about-name" tabindex="-1" data-utility-title>LGO Sidian</h2>
+                <p class="about-version"><span data-i18n="aboutVersion">Version</span> <span id="aboutVersion"></span></p>
+                <dl class="about-facts">
+                  <dt data-i18n="aboutBuildDate">Date de build</dt><dd id="aboutBuildDate"></dd>
+                  <dt id="aboutRuntimeLabel" data-i18n="aboutRuntimeVersion" hidden>Version du serveur</dt><dd id="aboutRuntimeVersion" hidden></dd>
+                </dl>
+              </header>
+              <p class="about-description" data-i18n="aboutDescription"></p>
+              <ul class="about-features">
+                <li data-i18n="aboutFeatureFiles">Vos notes restent des fichiers Markdown en texte brut, dans le dossier de votre choix.</li>
+                <li data-i18n="aboutFeatureLinks">Liens [[wiki]], rétroliens, tags, recherche plein texte et tableau de bord.</li>
+                <li data-i18n="aboutFeatureDiagrams">Diagrammes Mermaid, Excalidraw et draw.io intégrés aux notes.</li>
+                <li data-i18n="aboutFeatureDevices">Application de bureau, ou serveur local accessible depuis le navigateur et Android.</li>
+              </ul>
+              <div class="about-cards">
+                <div class="about-card">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>
+                  <div><p class="about-card-title" data-i18n="aboutRepository">Code source sur GitHub</p><p class="hint" data-i18n="aboutRepositoryHint">Consultez le code, les versions publiées et l’historique du projet.</p></div>
+                  <a id="aboutRepoLink" class="btn btn-primary" href="https://github.com/lghio/lgo-sidian" target="_blank" rel="noopener noreferrer" data-external-link data-i18n="aboutVisit">Visiter</a>
+                </div>
+                <div class="about-card">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+                  <div><p class="about-card-title" data-i18n="aboutIssues">Signaler un problème</p><p class="hint" data-i18n="aboutIssuesHint">Un bug ou une idée ? Ouvrez un ticket sur GitHub.</p></div>
+                  <a id="aboutIssuesLink" class="btn" href="https://github.com/lghio/lgo-sidian/issues" target="_blank" rel="noopener noreferrer" data-external-link data-i18n="aboutReport">Signaler</a>
+                </div>
+                <div class="about-card">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>
+                  <div><p class="about-card-title" data-i18n="settingsWhatsNew">Nouveautés</p><p class="hint" data-i18n="aboutWhatsNewHint">Les changements de chaque version, en bref.</p></div>
+                  <button class="btn" type="button" data-open-utility="whats-new" data-i18n="aboutView">Voir</button>
+                </div>
+                <div class="about-card">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h5v16H6a2 2 0 0 0-2 2zM20 5a2 2 0 0 0-2-2h-5v16h5a2 2 0 0 1 2 2z"/></svg>
+                  <div><p class="about-card-title" data-i18n="helpTitle">Aide</p><p class="hint" data-i18n="aboutHelpHint">Raccourcis clavier et syntaxe Markdown prise en charge.</p></div>
+                  <button class="btn" type="button" data-open-utility="help" data-i18n="aboutOpen">Ouvrir</button>
+                </div>
+              </div>
+            </div>
+          </section>
+          <section id="settings-panel" class="utility-panel" role="tabpanel" aria-labelledby="file-tab-settings" hidden>
+            <div class="utility-content settings-page">
+              <h2 tabindex="-1" data-utility-title data-i18n="settings">Paramètres</h2>
+              <div class="settings-layout">
+                <div class="settings-aside">
+                  <div class="settings-search">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                    <input id="settingsSearch" type="search" autocomplete="off" spellcheck="false" aria-describedby="settingsSearchStatus"
+                      data-i18n-placeholder="settingsSearchShort" data-i18n-aria-label="settingsSearchPlaceholder" placeholder="Rechercher…" aria-label="Rechercher dans les paramètres…" />
+                  </div>
+                  <div class="settings-nav" role="tablist" aria-orientation="vertical" data-i18n-aria-label="settingsSections" aria-label="Rubriques des paramètres">
+                    <button id="settingsTabAppearance" class="settings-nav-item" type="button" role="tab" data-settings-tab="appearance" aria-controls="settingsPanelAppearance" data-section-key="settingsAppearance"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16" cy="10" r="1"/><path d="M12 21a3 3 0 0 1 0-6h2"/></svg><span data-i18n="settingsAppearance">Apparence</span></button>
+                    <button id="settingsTabFiles" class="settings-nav-item" type="button" role="tab" data-settings-tab="files" aria-controls="settingsPanelFiles" data-section-key="settingsFiles"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span data-i18n="settingsFiles">Fichiers</span></button>
+                    <button id="settingsTabSpellcheck" class="settings-nav-item" type="button" role="tab" data-settings-tab="spellcheck" aria-controls="settingsPanelSpellcheck" data-section-key="settingsSpellcheck"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15l3.5-9 3.5 9M4.4 12h4.2"/><path d="M13 16l3 3 5-6"/></svg><span data-i18n="settingsSpellcheck">Orthographe</span></button>
+                    <button id="settingsTabAttachments" class="settings-nav-item" type="button" role="tab" data-settings-tab="attachments" aria-controls="settingsPanelAttachments" data-section-key="settingsAttachments"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7-7L14 4.5a3.5 3.5 0 0 1 5 5L10.5 18a2 2 0 0 1-3-3L15 7.5"/></svg><span data-i18n="settingsAttachments">Pièces jointes</span></button>
+                    <button id="settingsTabDrawings" class="settings-nav-item" type="button" role="tab" data-settings-tab="drawings" aria-controls="settingsPanelDrawings" data-section-key="settingsDrawings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span data-i18n="settingsDrawings">Dessins</span></button>
+                    <button id="settingsTabSearch" class="settings-nav-item" type="button" role="tab" data-settings-tab="search" aria-controls="settingsPanelSearch" data-section-key="settingsSearch"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span data-i18n="settingsSearch">Recherche</span></button>
+                    <button id="settingsTabModules" class="settings-nav-item" type="button" role="tab" data-settings-tab="modules" aria-controls="settingsPanelModules" data-section-key="settingsModules"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span data-i18n="settingsModules">Modules intégrés</span></button>
+                    <button id="settingsTabServerConnection" class="settings-nav-item" type="button" role="tab" data-settings-tab="server-connection" aria-controls="settingsPanelServerConnection" data-section-key="settingsServerConnection" data-web-server-connection hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg><span data-i18n="settingsServerConnection">Connexion serveur</span></button>
+                  </div>
+                </div>
+                <div class="settings-body">
+                  <p id="settingsSearchStatus" class="hint settings-search-status" role="status"></p>
+                  <section id="settingsPanelAppearance" class="settings-section" role="tabpanel" aria-labelledby="settingsTabAppearance" data-settings-panel="appearance">
+                    <h3 class="settings-section-title" data-i18n="settingsAppearance"></h3>
+                    <div class="settings-theme">
+                      <label for="themeSelect" data-i18n="theme">Thème</label>
+                      <select id="themeSelect" aria-describedby="themeHint">
+                        <option value="system" data-i18n="themeSystem">Système</option>
+                        <option value="light" data-i18n="themeLight">Clair</option>
+                        <option value="dark" data-i18n="themeDark">Sombre</option>
+                        <option value="github-light" data-i18n="themeGithubLight">GitHub clair</option>
+                        <option value="github-dark" data-i18n="themeGithubDark">GitHub sombre</option>
+                        <option value="nord" data-i18n="themeNord">Nord</option>
+                        <option value="solarized-light" data-i18n="themeSolarizedLight">Solarized clair</option>
+                        <option value="solarized-dark" data-i18n="themeSolarizedDark">Solarized sombre</option>
+                        <option value="dracula" data-i18n="themeDracula">Dracula</option>
+                        <option value="alucard" data-i18n="themeAlucard">Alucard (Dracula clair)</option>
+                      </select>
+                      <p id="themeHint" class="hint" data-i18n="themeHint">Mémorisé sur cet appareil uniquement, jamais dans le vault.</p>
+                      <p id="themeStatus" class="hint" role="status"></p>
+                    </div>
+                    <fieldset id="fileStyleSettings" class="spellcheck-settings file-style-settings" aria-describedby="fileStyleSettingsHint">
+                      <legend data-i18n="fileStyleSettingsTitle">Apparence des fichiers et dossiers</legend>
+                      <p id="fileStyleSettingsHint" class="hint" data-i18n="fileStyleSettingsHint"></p>
+                      <label class="settings-check"><input id="fileStyleLevelColors" type="checkbox" /><span data-i18n="fileStyleLevelColors">Colorer les dossiers selon leur niveau</span></label>
+                      <label class="settings-check"><input id="fileStyleInherit" type="checkbox" /><span data-i18n="fileStyleInherit">Les fichiers et sous-dossiers héritent de la couleur de leur dossier</span></label>
+                      <p class="settings-field-label" data-i18n="fileStyleRules">Règles automatiques</p>
+                      <p class="hint" data-i18n="fileStyleRulesHint"></p>
+                      <ul id="fileStyleRuleList" class="file-style-rules"></ul>
+                      <button id="fileStyleAddRule" class="btn" type="button" data-i18n="fileStyleAddRule">Ajouter une règle</button>
+                      <p id="fileStyleSettingsStatus" class="hint" role="status"></p>
+                    </fieldset>
+                  </section>
+                  <section id="settingsPanelFiles" class="settings-section" role="tabpanel" aria-labelledby="settingsTabFiles" data-settings-panel="files" hidden>
+                    <h3 class="settings-section-title" data-i18n="settingsFiles"></h3>
+                    <div class="settings-item">
+                      <label class="settings-check">
+                        <input id="showSidecarToggle" type="checkbox" aria-describedby="showSidecarHint" />
+                        <span data-i18n="showSidecarFiles">Afficher les fichiers sidecar</span>
+                      </label>
+                      <p id="showSidecarHint" class="hint" data-i18n="showSidecarFilesHint"></p>
+                    </div>
+                    <fieldset class="spellcheck-settings trash-settings" aria-describedby="deleteNoteSettingsHint">
+                      <legend data-i18n="deleteNoteSettingsTitle">Corbeille</legend>
+                      <p id="deleteNoteSettingsHint" class="hint" data-i18n="deleteNoteSettingsHint">Envoie la note ouverte dans la Corbeille du système, après confirmation. Rien n’est supprimé définitivement.</p>
+                      <button id="deleteNoteBtn" class="btn btn-danger" type="button" data-i18n="deleteNoteSettings">Supprimer la note ouverte (Corbeille)</button>
+                    </fieldset>
+                  </section>
+                  <section id="settingsPanelSpellcheck" class="settings-section" role="tabpanel" aria-labelledby="settingsTabSpellcheck" data-settings-panel="spellcheck" hidden>
+                    <h3 class="settings-section-title" data-i18n="settingsSpellcheck"></h3>
+                    <fieldset class="spellcheck-settings" aria-describedby="spellcheckHint">
+                      <legend data-i18n="spellcheckTitle">Correction orthographique</legend>
+                      <p id="spellcheckHint" class="hint" data-i18n="spellcheckHint">Dictionnaires hors ligne. Décochez les deux pour désactiver la correction.</p>
+                      <label class="settings-check"><input type="checkbox" data-spellcheck-language="fr" /><span data-i18n="spellcheckFrench">Français</span></label>
+                      <label class="settings-check"><input type="checkbox" data-spellcheck-language="en" /><span data-i18n="spellcheckEnglish">Anglais</span></label>
+                      <p id="spellcheckStatus" class="hint" role="status"></p>
+                    </fieldset>
+                  </section>
+                  <section id="settingsPanelAttachments" class="settings-section" role="tabpanel" aria-labelledby="settingsTabAttachments" data-settings-panel="attachments" hidden>
+                    <h3 class="settings-section-title" data-i18n="settingsAttachments"></h3>
+                    <fieldset class="spellcheck-settings attachment-settings" aria-describedby="attachmentFolderHint">
+                      <legend data-i18n="attachmentFolderTitle">Dossier des pièces jointes</legend>
+                      <p id="attachmentFolderHint" class="hint" data-i18n="attachmentFolderHint">Où enregistrer les images collées ou déposées dans une note. Mémorisé sur cet appareil.</p>
+                      <label class="settings-check"><input type="radio" name="attachmentFolderMode" value="note" /><span data-i18n="attachmentFolderNote">Dossier de la note</span></label>
+                      <label class="settings-check"><input type="radio" name="attachmentFolderMode" value="root" /><span data-i18n="attachmentFolderRoot">Racine du vault</span></label>
+                      <label class="settings-check"><input type="radio" name="attachmentFolderMode" value="folder" /><span data-i18n="attachmentFolderFixed">Sous-dossier fixe (créé si besoin)</span></label>
+                      <input id="attachmentSubfolder" type="text" autocomplete="off" spellcheck="false" data-i18n-aria-label="attachmentFolderFixedName" aria-label="Nom du sous-dossier" data-i18n-placeholder="attachmentFolderPlaceholder" placeholder="attachments" />
+                      <p id="attachmentFolderStatus" class="hint" role="status"></p>
+                      <label for="pasteNamePattern" class="settings-field-label" data-i18n="pasteNameLabel">Nom des images collées</label>
+                      <input id="pasteNamePattern" type="text" autocomplete="off" spellcheck="false" aria-describedby="pasteNameHint pasteNameStatus" />
+                      <p id="pasteNameHint" class="hint" data-i18n="pasteNameHint">Variables : {{DATE:YYYY_MM_DD-HH[h]mm}}, {{fileName}} (note active), {{imageNameKey}} (propriété de la note). Suffixe -1, -2… si le nom existe. Glisser-déposer garde le nom d’origine.</p>
+                      <p id="pasteNameStatus" class="hint" role="status"></p>
+                    </fieldset>
+                  </section>
+                  <section id="settingsPanelDrawings" class="settings-section" role="tabpanel" aria-labelledby="settingsTabDrawings" data-settings-panel="drawings" hidden>
+                    <h3 class="settings-section-title" data-i18n="settingsDrawings"></h3>
+                    <fieldset class="spellcheck-settings drawing-export-settings" aria-describedby="drawingExportHint">
+                      <legend data-i18n="drawingExportTitle">Export des dessins Excalidraw</legend>
+                      <p id="drawingExportHint" class="hint" data-i18n="drawingExportHint">Après chaque modification d’un fichier « X.excalidraw.md », une image « X.excalidraw.png » ou « .svg » est écrite à côté. Mémorisé sur cet appareil.</p>
+                      <select id="drawingExportFormat" data-i18n-aria-label="drawingExportTitle" aria-label="Export des dessins Excalidraw">
+                        <option value="none" data-i18n="drawingExportNone">Aucun export</option>
+                        <option value="png" data-i18n="drawingExportPng">PNG</option>
+                        <option value="svg" data-i18n="drawingExportSvg">SVG</option>
+                        <option value="both" data-i18n="drawingExportBoth">PNG et SVG</option>
+                      </select>
+                    </fieldset>
+                  </section>
+                  <section id="settingsPanelSearch" class="settings-section" role="tabpanel" aria-labelledby="settingsTabSearch" data-settings-panel="search" hidden>
+                    <h3 class="settings-section-title" data-i18n="settingsSearch"></h3>
+                    <fieldset id="ocrSettings" class="spellcheck-settings ocr-settings" aria-describedby="ocrSettingsHint">
+                      <legend data-i18n="ocrSettingsTitle">Recherche dans les PDF et images (OCR)</legend>
+                      <p id="ocrSettingsHint" class="hint" data-i18n="ocrSettingsHint">Le texte des PDF est toujours indexé, page par page. Sous Windows, l’OCR intégré au système lit aussi les images et les PDF scannés ; rien n’est écrit dans le vault.</p>
+                      <p id="ocrSettingsEngine" class="hint" role="status"></p>
+                    </fieldset>
+                  </section>
+                  <section id="settingsPanelModules" class="settings-section" role="tabpanel" aria-labelledby="settingsTabModules" data-settings-panel="modules" hidden>
+                    <h3 class="settings-section-title" data-i18n="settingsModules"></h3>
+                    <p class="hint" data-i18n="settingsModulesHint">Ces choix s’appliquent à cette application et ne modifient pas les notes.</p>
+                    <label class="settings-check"><input type="checkbox" data-builtin-module="tables" /><span data-i18n="moduleTables">Tableaux avancés</span></label>
+                    <label class="settings-check"><input type="checkbox" data-builtin-module="galleries" /><span data-i18n="moduleGalleries">Galeries Markdown img-gallery</span></label>
+                    <label class="settings-check"><input type="checkbox" data-builtin-module="tasks" /><span data-i18n="moduleTasks">Requêtes de tâches Obsidian Tasks</span></label>
+                    <label class="settings-check"><input type="checkbox" data-builtin-module="diagrams" /><span data-i18n="moduleDiagrams">Édition de diagrammes Excalidraw/draw.io</span></label>
+                    <label class="settings-check"><input type="checkbox" data-builtin-module="copy-html" /><span data-i18n="copyAsHtml">Copier en HTML</span></label>
+                    <p id="settingsModulesStatus" class="hint" role="status"></p>
+                  </section>
+                  <section id="settingsPanelServerConnection" class="settings-section" role="tabpanel" aria-labelledby="settingsTabServerConnection" data-settings-panel="server-connection" data-web-server-connection hidden>
+                    <h3 class="settings-section-title" data-i18n="settingsServerConnection">Connexion serveur</h3>
+                    <form id="tokenField" class="settings-item" autocomplete="off">
+                      <p id="serverConnectionAuthStatus" role="status" hidden></p>
+                      <label for="tokenInput" data-i18n="serverTokenLabel">Token serveur</label>
+                      <input id="tokenInput" type="password" autocomplete="off" spellcheck="false" aria-describedby="serverTokenHint" />
+                      <p id="serverTokenHint" class="hint" data-i18n="serverTokenHint"></p>
+                      <button id="serverTokenApply" class="btn btn-primary" type="submit" data-i18n="serverTokenApply">Appliquer le token</button>
+                      <p id="serverTokenApplyStatus" class="hint" role="status" hidden></p>
+                    </form>
+                  </section>
+                </div>
+              </div>
             </div>
           </section>
           <section id="editorView" class="editor-view" role="tabpanel" hidden>
@@ -440,15 +768,36 @@
       </div>
     </dialog>
 
-    <dialog id="newNoteDialog" class="dialog" aria-labelledby="newNoteTitle">
+    <dialog id="serverTokenDraftDialog" class="dialog" aria-labelledby="serverTokenDraftTitle" aria-describedby="serverTokenDraftHint" data-web-server-connection>
+      <form method="dialog" autocomplete="off">
+        <h2 id="serverTokenDraftTitle" data-i18n="serverTokenDraftTitle"></h2>
+        <p id="serverTokenDraftHint" data-i18n="serverTokenDraftHint"></p>
+        <label for="serverTokenDraft" data-i18n="serverTokenDraftLabel">Brouillon Markdown</label>
+        <textarea id="serverTokenDraft" rows="6" readonly spellcheck="false"></textarea>
+        <label class="settings-check"><input id="serverTokenDraftConfirmed" type="checkbox" /><span data-i18n="serverTokenDraftConfirmed"></span></label>
+        <div class="dialog-actions">
+          <button class="btn" type="submit" value="cancel" autofocus data-i18n="cancel">Annuler</button>
+          <button id="serverTokenDraftContinue" class="btn btn-primary" type="submit" value="continue" disabled data-i18n="serverTokenDraftContinue">Continuer</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="newNoteDialog" class="dialog switcher-dialog" aria-labelledby="newNoteTitle">
       <form method="dialog" id="newNoteForm">
         <h2 id="newNoteTitle" data-i18n="newNoteTitle">Nouvelle note</h2>
         <label for="newNoteTitleInput" data-i18n="noteTitleLabel">Titre</label>
         <input id="newNoteTitleInput" type="text" maxlength="120" required autocomplete="off" />
-        <label for="newNoteFolder" data-i18n="newNoteFolder">Dossier de destination</label>
-        <select id="newNoteFolder" aria-describedby="newNoteFolderStatus"></select>
+        <label for="newNoteFolderInput" data-i18n="newNoteFolder">Dossier de destination</label>
+        <input id="newNoteFolderInput" class="search-input" type="text" role="combobox" aria-controls="newNoteFolders"
+          aria-expanded="true" aria-autocomplete="list" autocomplete="off" spellcheck="false"
+          aria-describedby="newNoteFolderStatus" aria-keyshortcuts="Shift+Enter"
+          placeholder="Filtrer ou saisir un chemin de dossier" data-i18n-placeholder="moveDestinationInput" />
+        <ul id="newNoteFolders" class="search-results" role="listbox" aria-label="Dossiers de destination"
+          data-i18n-aria-label="moveDestinations"></ul>
         <p id="newNoteFolderStatus" class="hint" role="status"></p>
         <div class="dialog-actions">
+          <button id="newNoteCreateFolderBtn" class="btn" type="button" data-i18n="moveCreateFolder"
+            aria-keyshortcuts="Shift+Enter" disabled>Créer le dossier (Maj+Entrée)</button>
           <button id="newNoteCancel" class="btn" type="button" data-i18n="cancel">Annuler</button>
           <button id="newNoteCreate" class="btn btn-primary" type="submit" data-i18n="create">Créer</button>
         </div>
@@ -524,15 +873,29 @@
       </form>
     </dialog>
 
-    <dialog id="updateDialog" class="dialog update-dialog" aria-labelledby="updateTitle" aria-describedby="updateNotes">
+    <dialog id="updateDialog" class="dialog update-dialog" aria-labelledby="updateTitle">
       <h2 id="updateTitle"></h2>
-      <h3 class="update-notes-title" data-i18n="updateNotesLabel">Notes de version</h3>
-      <p id="updateNotes" class="update-notes"></p>
+      <dl class="update-versions">
+        <div class="update-version-row">
+          <dt data-i18n="updateCurrentVersion">Version actuelle</dt>
+          <dd id="updateCurrentVersion">—</dd>
+        </div>
+        <div id="updateNewVersionRow" class="update-version-row" hidden>
+          <dt data-i18n="updateNewVersion">Nouvelle version</dt>
+          <dd id="updateNewVersion"></dd>
+        </div>
+      </dl>
+      <p id="updateStatus" class="update-status" role="status" aria-live="polite" hidden></p>
+      <div id="updateNotesSection" hidden>
+        <h3 class="update-notes-title" data-i18n="updateNotesLabel">Notes de version</h3>
+        <p id="updateNotes" class="update-notes"></p>
+      </div>
       <p id="updateDirtyWarning" class="hint update-dirty-warning" hidden></p>
       <p id="updateError" class="update-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button id="updateLaterBtn" class="btn" type="button" data-i18n="updateLater">Plus tard</button>
-        <button id="updateInstallBtn" class="btn btn-primary" type="button" data-i18n="updateInstall">Installer</button>
+        <button id="updateCheckBtn" class="btn" type="button" data-i18n="updateCheckNow" hidden>Vérifier</button>
+        <button id="updateInstallBtn" class="btn btn-primary" type="button" data-i18n="updateInstall" hidden>Mettre à jour</button>
       </div>
     </dialog>
 
@@ -544,7 +907,7 @@
       <input id="searchInput" class="search-input" type="search" maxlength="200" autocomplete="off" data-i18n-placeholder="searchPlaceholder" data-i18n-aria-label="searchLabel" placeholder="Nom, contenu ou extension…" />
       <div class="search-meta">
         <span id="searchStatus" role="status" aria-live="polite"></span>
-        <button id="reindexBtn" class="btn" type="button" data-i18n="reindex">Reconstruire l’index</button>
+        <button id="searchOpenIndexBtn" class="btn" type="button" data-i18n="searchOpenIndex">Ouvrir l’indexation</button>
       </div>
       <p id="searchOcrStatus" class="hint" role="status" hidden></p>
       <p id="searchPdfStatus" class="hint" role="status" hidden></p>
@@ -561,7 +924,7 @@
         aria-label="Rechercher une note ou une commande" data-i18n-aria-label="switcherLabel"
         placeholder="Rechercher une note ou une commande…" data-i18n-placeholder="switcherPlaceholder" />
       <p id="switcherStatus" class="hint" role="status"></p>
-      <ul id="switcherList" class="search-results" role="listbox" aria-labelledby="switcherTitle"></ul>
+      <div id="switcherList" class="search-results" role="listbox" aria-labelledby="switcherTitle"></div>
     </dialog>
 
     <dialog id="moveDialog" class="dialog search-dialog switcher-dialog" aria-labelledby="moveTitle" aria-describedby="moveSource">
@@ -584,114 +947,28 @@
       </div>
     </dialog>
 
-    <dialog id="settingsDialog" class="dialog settings-dialog" aria-labelledby="settingsTitle">
-      <div class="search-dialog-head">
-        <h2 id="settingsTitle" data-i18n="settings">Paramètres</h2>
-        <button id="settingsCloseBtn" class="btn btn-icon" type="button" data-i18n-aria-label="settingsClose" aria-label="Fermer les paramètres">×</button>
-      </div>
-      <div class="settings-tabs" role="tablist" aria-labelledby="settingsTitle">
-        <button id="settingsTabGeneral" class="settings-tab" type="button" role="tab" data-settings-tab="general" aria-controls="settingsPanelGeneral" data-i18n="settingsGeneral">Général</button>
-        <button id="settingsTabModules" class="settings-tab" type="button" role="tab" data-settings-tab="modules" aria-controls="settingsPanelModules" data-i18n="settingsModules">Modules intégrés</button>
-        <button id="settingsTabWhatsNew" class="settings-tab" type="button" role="tab" data-settings-tab="whats-new" aria-controls="settingsPanelWhatsNew" data-i18n="settingsWhatsNew">Nouveautés</button>
-        <button id="settingsTabAbout" class="settings-tab" type="button" role="tab" data-settings-tab="about" aria-controls="settingsPanelAbout" data-i18n="settingsAbout">À propos</button>
-      </div>
-      <section id="settingsPanelGeneral" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabGeneral" data-settings-panel="general">
-        <div class="settings-theme">
-          <label for="themeSelect" data-i18n="theme">Thème</label>
-          <select id="themeSelect" aria-describedby="themeHint">
-            <option value="system" data-i18n="themeSystem">Système</option>
-            <option value="light" data-i18n="themeLight">Clair</option>
-            <option value="dark" data-i18n="themeDark">Sombre</option>
-            <option value="github-light" data-i18n="themeGithubLight">GitHub clair</option>
-            <option value="github-dark" data-i18n="themeGithubDark">GitHub sombre</option>
-            <option value="nord" data-i18n="themeNord">Nord</option>
-            <option value="solarized-light" data-i18n="themeSolarizedLight">Solarized clair</option>
-            <option value="solarized-dark" data-i18n="themeSolarizedDark">Solarized sombre</option>
-            <option value="dracula" data-i18n="themeDracula">Dracula</option>
-            <option value="alucard" data-i18n="themeAlucard">Alucard (Dracula clair)</option>
-          </select>
-          <p id="themeHint" class="hint" data-i18n="themeHint">Mémorisé sur cet appareil uniquement, jamais dans le vault.</p>
-          <p id="themeStatus" class="hint" role="status"></p>
-        </div>
-        <label class="settings-check">
-          <input id="showSidecarToggle" type="checkbox" aria-describedby="showSidecarHint" />
-          <span data-i18n="showSidecarFiles">Afficher les fichiers sidecar</span>
-        </label>
-        <p id="showSidecarHint" class="hint" data-i18n="showSidecarFilesHint"></p>
-        <fieldset class="spellcheck-settings" aria-describedby="spellcheckHint">
-          <legend data-i18n="spellcheckTitle">Correction orthographique</legend>
-          <p id="spellcheckHint" class="hint" data-i18n="spellcheckHint">Dictionnaires hors ligne. Décochez les deux pour désactiver la correction.</p>
-          <label class="settings-check"><input type="checkbox" data-spellcheck-language="fr" /><span data-i18n="spellcheckFrench">Français</span></label>
-          <label class="settings-check"><input type="checkbox" data-spellcheck-language="en" /><span data-i18n="spellcheckEnglish">Anglais</span></label>
-          <p id="spellcheckStatus" class="hint" role="status"></p>
-        </fieldset>
-        <fieldset class="spellcheck-settings attachment-settings" aria-describedby="attachmentFolderHint">
-          <legend data-i18n="attachmentFolderTitle">Dossier des pièces jointes</legend>
-          <p id="attachmentFolderHint" class="hint" data-i18n="attachmentFolderHint">Où enregistrer les images collées ou déposées dans une note. Mémorisé sur cet appareil.</p>
-          <label class="settings-check"><input type="radio" name="attachmentFolderMode" value="note" /><span data-i18n="attachmentFolderNote">Dossier de la note</span></label>
-          <label class="settings-check"><input type="radio" name="attachmentFolderMode" value="root" /><span data-i18n="attachmentFolderRoot">Racine du vault</span></label>
-          <label class="settings-check"><input type="radio" name="attachmentFolderMode" value="folder" /><span data-i18n="attachmentFolderFixed">Sous-dossier fixe (créé si besoin)</span></label>
-          <input id="attachmentSubfolder" type="text" autocomplete="off" spellcheck="false" data-i18n-aria-label="attachmentFolderFixedName" aria-label="Nom du sous-dossier" data-i18n-placeholder="attachmentFolderPlaceholder" placeholder="attachments" />
-          <p id="attachmentFolderStatus" class="hint" role="status"></p>
-          <label for="pasteNamePattern" class="settings-field-label" data-i18n="pasteNameLabel">Nom des images collées</label>
-          <input id="pasteNamePattern" type="text" autocomplete="off" spellcheck="false" aria-describedby="pasteNameHint pasteNameStatus" />
-          <p id="pasteNameHint" class="hint" data-i18n="pasteNameHint">Variables : {{DATE:YYYY_MM_DD-HH[h]mm}}, {{fileName}} (note active), {{imageNameKey}} (propriété de la note). Suffixe -1, -2… si le nom existe. Glisser-déposer garde le nom d’origine.</p>
-          <p id="pasteNameStatus" class="hint" role="status"></p>
-        </fieldset>
-        <fieldset class="spellcheck-settings drawing-export-settings" aria-describedby="drawingExportHint">
-          <legend data-i18n="drawingExportTitle">Export des dessins Excalidraw</legend>
-          <p id="drawingExportHint" class="hint" data-i18n="drawingExportHint">Après chaque modification d’un fichier « X.excalidraw.md », une image « X.excalidraw.png » ou « .svg » est écrite à côté. Mémorisé sur cet appareil.</p>
-          <select id="drawingExportFormat" data-i18n-aria-label="drawingExportTitle" aria-label="Export des dessins Excalidraw">
-            <option value="none" data-i18n="drawingExportNone">Aucun export</option>
-            <option value="png" data-i18n="drawingExportPng">PNG</option>
-            <option value="svg" data-i18n="drawingExportSvg">SVG</option>
-            <option value="both" data-i18n="drawingExportBoth">PNG et SVG</option>
-          </select>
-        </fieldset>
-        <fieldset id="fileStyleSettings" class="spellcheck-settings file-style-settings" aria-describedby="fileStyleSettingsHint">
-          <legend data-i18n="fileStyleSettingsTitle">Apparence des fichiers et dossiers</legend>
-          <p id="fileStyleSettingsHint" class="hint" data-i18n="fileStyleSettingsHint"></p>
-          <label class="settings-check"><input id="fileStyleLevelColors" type="checkbox" /><span data-i18n="fileStyleLevelColors">Colorer les dossiers selon leur niveau</span></label>
-          <label class="settings-check"><input id="fileStyleInherit" type="checkbox" /><span data-i18n="fileStyleInherit">Les fichiers et sous-dossiers héritent de la couleur de leur dossier</span></label>
-          <p class="settings-field-label" data-i18n="fileStyleRules">Règles automatiques</p>
-          <p class="hint" data-i18n="fileStyleRulesHint"></p>
-          <ul id="fileStyleRuleList" class="file-style-rules"></ul>
-          <button id="fileStyleAddRule" class="btn" type="button" data-i18n="fileStyleAddRule">Ajouter une règle</button>
-          <p id="fileStyleSettingsStatus" class="hint" role="status"></p>
-        </fieldset>
-        <fieldset class="spellcheck-settings trash-settings" aria-describedby="deleteNoteSettingsHint">
-          <legend data-i18n="deleteNoteSettingsTitle">Corbeille</legend>
-          <p id="deleteNoteSettingsHint" class="hint" data-i18n="deleteNoteSettingsHint">Envoie la note ouverte dans la Corbeille du système, après confirmation. Rien n’est supprimé définitivement.</p>
-          <button id="deleteNoteBtn" class="btn btn-danger" type="button" data-i18n="deleteNoteSettings">Supprimer la note ouverte (Corbeille)</button>
-        </fieldset>
-        <fieldset id="ocrSettings" class="spellcheck-settings ocr-settings" aria-describedby="ocrSettingsHint">
-          <legend data-i18n="ocrSettingsTitle">Recherche dans les PDF et images (OCR)</legend>
-          <p id="ocrSettingsHint" class="hint" data-i18n="ocrSettingsHint">Le texte des PDF est toujours indexé, page par page. Sous Windows, l’OCR intégré au système lit aussi les images et les PDF scannés ; rien n’est écrit dans le vault.</p>
-          <p id="ocrSettingsEngine" class="hint" role="status"></p>
-        </fieldset>
-      </section>
-      <section id="settingsPanelModules" class="settings-panel" role="tabpanel" aria-labelledby="settingsTabModules" data-settings-panel="modules" hidden>
-        <p class="hint" data-i18n="settingsModulesHint">Ces choix s’appliquent à cette application et ne modifient pas les notes.</p>
-        <label class="settings-check"><input type="checkbox" data-builtin-module="tables" /><span data-i18n="moduleTables">Tableaux avancés</span></label>
-        <label class="settings-check"><input type="checkbox" data-builtin-module="galleries" /><span data-i18n="moduleGalleries">Galeries Markdown img-gallery</span></label>
-        <label class="settings-check"><input type="checkbox" data-builtin-module="tasks" /><span data-i18n="moduleTasks">Requêtes de tâches Obsidian Tasks</span></label>
-        <label class="settings-check"><input type="checkbox" data-builtin-module="diagrams" /><span data-i18n="moduleDiagrams">Édition de diagrammes Excalidraw/draw.io</span></label>
-        <label class="settings-check"><input type="checkbox" data-builtin-module="copy-html" /><span data-i18n="copyAsHtml">Copier en HTML</span></label>
-        <p id="settingsModulesStatus" class="hint" role="status"></p>
-      </section>
-      <section id="settingsPanelWhatsNew" class="settings-panel whats-new" role="tabpanel" aria-labelledby="settingsTabWhatsNew" data-settings-panel="whats-new" hidden></section>
-      <section id="settingsPanelAbout" class="settings-panel about-panel" role="tabpanel" aria-labelledby="settingsTabAbout" data-settings-panel="about" hidden>
-        <h3>LGO Sidian</h3>
-        <p data-i18n="aboutDescription"></p>
-        <dl class="about-facts">
-          <dt data-i18n="aboutVersion">Version</dt><dd id="aboutVersion"></dd>
-          <dt data-i18n="aboutBuildDate">Date de build</dt><dd id="aboutBuildDate"></dd>
-          <dt id="aboutRuntimeLabel" data-i18n="aboutRuntimeVersion" hidden>Version du serveur</dt><dd id="aboutRuntimeVersion" hidden></dd>
-        </dl>
-        <a id="aboutRepoLink" href="https://github.com/lghio/lgo-sidian" target="_blank" rel="noopener noreferrer" data-i18n="aboutRepository">Code source sur GitHub</a>
-      </section>
-    </dialog>
 
+    <dialog id="vaultGalleryLightbox" class="vault-gallery-lightbox" aria-labelledby="vaultGalleryLightboxTitle">
+      <div class="vault-gallery-lightbox-top">
+        <p id="vaultGalleryLightboxTitle" aria-live="polite"></p>
+        <button id="vaultGalleryClose" class="btn btn-icon" type="button" autofocus data-i18n-aria-label="galleryClose" aria-label="Fermer l’image">×</button>
+      </div>
+      <div class="vault-gallery-stage">
+        <p id="vaultGalleryImageStatus" role="status" hidden></p>
+        <div id="vaultGalleryOriginal" class="vault-gallery-original"></div>
+      </div>
+      <div class="vault-gallery-actions">
+        <button id="vaultGalleryZoom" class="btn" type="button" data-i18n="vaultGalleryZoom100">100 %</button>
+        <button id="vaultGalleryReveal" class="btn" type="button" data-i18n="revealInFilesView">Révéler dans la vue Fichiers</button>
+        <button id="vaultGalleryCopyPath" class="btn" type="button" data-i18n="copyRelativePath">Copier le chemin relatif</button>
+        <button id="vaultGalleryMove" class="btn" type="button" data-i18n="moveFile">Déplacer vers…</button>
+      </div>
+      <div class="vault-gallery-lightbox-nav">
+        <button id="vaultGalleryPrevious" class="btn" type="button" data-i18n="vaultGalleryPrevious">Précédente</button>
+        <span id="vaultGalleryPosition"></span>
+        <button id="vaultGalleryNext" class="btn" type="button" data-i18n="vaultGalleryNext">Suivante</button>
+      </div>
+    </dialog>
     <dialog id="galleryLightbox" class="gallery-lightbox" aria-labelledby="galleryLightboxTitle">
       <div class="gallery-lightbox-head">
         <span id="galleryLightboxTitle" class="gallery-lightbox-title"></span>

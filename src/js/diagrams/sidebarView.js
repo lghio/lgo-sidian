@@ -4,13 +4,15 @@
 // pour une vignette : exports voisins, images du vault ou rendu Mermaid partagé.
 import {
   BLOCK_DROP_MIME, DIAGRAM_FAMILIES, buildDiagramTree, countTreeItems, diagramDragText, diagramTitle, extractMermaidBlock,
-  filterCatalog, groupByFolder, normalizeCatalog, readDiagramViewPrefs, sortCatalog, thumbnailSource,
+  filterCatalog, normalizeCatalog, readDiagramViewPrefs, sortCatalog, thumbnailSource,
   writeDiagramViewPrefs,
 } from './sidebarModel.js';
 import { createThumbnailLoader } from '../thumbnails.js';
+import { brandIconSvg } from './brandIcons.js';
+import { readSidebarPref, setTreeBranch, syncSidebarDirection, writeSidebarPref } from '../sidebarControls.js';
 
 const REFRESH_DELAY = 800;
-const FAMILY_ICON = Object.freeze({ mermaid: '◇', drawio: '▭', excalidraw: '✎' });
+const REVERSE_KEY = 'diagramView.reverseSort';
 const KIND_LABEL = Object.freeze({
   excalidraw: 'diagramKindExcalidraw', excalidrawMd: 'diagramKindExcalidrawMd',
   drawio: 'diagramKindDrawio', drawioSvg: 'diagramKindDrawioSvg', drawioPng: 'diagramKindDrawioPng',
@@ -18,13 +20,20 @@ const KIND_LABEL = Object.freeze({
 });
 
 export function createDiagramSidebar({
-  list, bar, t, storage = globalThis.localStorage,
+  list, bar, chips, t, storage = globalThis.localStorage,
   listDiagrams, readNote, readAttachment, renderMermaid,
   getRoot, getFilter, getImageFiles, isActive, isCurrentPath,
-  open, menuEntries, bindMenu, dragMime, formatDate, renameField,
+  open, menuEntries, bindMenu, dragMime, formatDate, renameField, requestRender,
 }) {
   const prefs = readDiagramViewPrefs(storage);
+  let reversed = readSidebarPref(storage, REVERSE_KEY) === 'true';
   const collapsed = new Set();
+  const filterClosed = new Set();
+  let currentFilter = '';
+  let tree = null;
+  const layoutGroup = bar.querySelector('#diagramLayout');
+  const sortGroup = bar.querySelector('#diagramSort');
+  const direction = bar.querySelector('#diagramSortDirection');
   let renaming = null;
   let catalog = null; // null : jamais chargé pour ce vault
   let loadedRoot = '';
@@ -61,8 +70,15 @@ export function createDiagramSidebar({
     icon.className = className;
     icon.dataset.family = family;
     icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = FAMILY_ICON[family] ?? '◇';
+    const logo = brandIconSvg(family);
+    if (logo) icon.append(logo);
+    else icon.textContent = '◇';
     return icon;
+  }
+
+  for (const chip of chips.querySelectorAll('[data-family]')) {
+    const logo = brandIconSvg(chip.dataset.family);
+    if (logo && !chip.querySelector('.brand-icon')) chip.prepend(logo);
   }
 
   function thumbnail(entry, files) {
@@ -155,7 +171,11 @@ export function createDiagramSidebar({
     return li;
   }
 
-  function renderTree(node, options, depth = 0) {
+  function treeFolds() {
+    return currentFilter ? filterClosed : collapsed;
+  }
+
+  function renderTree(node, options) {
     const nodes = [];
     for (const folder of node.folders) {
       const li = document.createElement('li');
@@ -163,10 +183,11 @@ export function createDiagramSidebar({
       const head = document.createElement('button');
       head.type = 'button';
       head.className = 'tree-folder diagram-folder-head';
-      const open = options.filtered || !collapsed.has(folder.path);
+      const open = !treeFolds().has(folder.path);
       head.setAttribute('aria-expanded', String(open));
       const arrow = document.createElement('span');
       arrow.className = 'tree-arrow';
+      arrow.setAttribute('aria-hidden', 'true');
       arrow.textContent = '▶';
       const label = document.createElement('span');
       label.className = 'tree-label';
@@ -180,12 +201,11 @@ export function createDiagramSidebar({
       group.hidden = !open;
       head.addEventListener('click', () => {
         const wasOpen = head.getAttribute('aria-expanded') === 'true';
-        if (wasOpen) collapsed.add(folder.path);
-        else collapsed.delete(folder.path);
+        setTreeBranch(treeFolds(), folder.path, !wasOpen, true);
         head.setAttribute('aria-expanded', String(!wasOpen));
         group.hidden = wasOpen;
       });
-      group.append(...renderTree(folder, options, depth + 1));
+      group.append(...renderTree(folder, options));
       li.append(head, group);
       nodes.push(li);
     }
@@ -194,15 +214,17 @@ export function createDiagramSidebar({
   }
 
   function syncBar() {
-    bar.hidden = !isActive();
-    for (const button of bar.querySelectorAll('[data-layout]')) {
+    bar.hidden = chips.hidden = !isActive();
+    for (const button of layoutGroup.querySelectorAll('[data-layout]')) {
       button.setAttribute('aria-pressed', String(button.dataset.layout === prefs.layout));
     }
-    for (const chip of bar.querySelectorAll('[data-family]')) {
+    for (const button of sortGroup.querySelectorAll('[data-sort]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.sort === prefs.sort));
+    }
+    syncSidebarDirection(direction, t, prefs.sort, reversed);
+    for (const chip of chips.querySelectorAll('[data-family]')) {
       chip.setAttribute('aria-pressed', String(prefs.families.includes(chip.dataset.family)));
     }
-    const sort = bar.querySelector('#diagramSort');
-    if (sort) sort.value = prefs.sort;
   }
 
   function render() {
@@ -211,6 +233,12 @@ export function createDiagramSidebar({
     list.dataset.layout = prefs.layout;
     thumbnails.detach(list);
     list.replaceChildren();
+    tree = null;
+    const filter = getFilter().trim().toLowerCase();
+    if (filter !== currentFilter) {
+      currentFilter = filter;
+      filterClosed.clear();
+    }
     const root = getRoot();
     if (root !== loadedRoot) {
       thumbnails.reset();
@@ -223,8 +251,7 @@ export function createDiagramSidebar({
       list.append(message(failed ? 'diagramListError' : 'diagramLoadingList'));
       return;
     }
-    const filter = getFilter();
-    const shown = sortCatalog(filterCatalog(catalog, { query: filter, families: prefs.families }), prefs.sort);
+    const shown = sortCatalog(filterCatalog(catalog, { query: filter, families: prefs.families }), prefs.sort, reversed);
     if (!shown.length) {
       list.append(message(catalog.length ? 'diagramNoMatch' : 'diagramEmptyView'));
       return;
@@ -232,16 +259,23 @@ export function createDiagramSidebar({
     const files = getImageFiles();
     const gallery = prefs.layout === 'gallery';
     if (prefs.layout === 'tree') {
-      list.append(...renderTree(buildDiagramTree(shown), { gallery: false, files, showFolder: false, filtered: Boolean(filter.trim()) }));
+      tree = buildDiagramTree(shown);
+      list.append(...renderTree(tree, { gallery: false, files, showFolder: false }));
       return;
     }
-    for (const { folder, items } of groupByFolder(shown)) {
-      const head = document.createElement('li');
-      head.className = 'diagram-group-head';
-      head.textContent = folder || t('diagramRootFolder');
-      head.title = folder || t('diagramRootFolder');
-      list.append(head, ...items.map((entry) => renderItem(entry, { gallery, files, showFolder: false })));
-    }
+    list.append(...shown.map((entry) => renderItem(entry, { gallery, files, showFolder: true })));
+  }
+
+  function setAllExpanded(expand) {
+    if (!tree) return;
+    const visit = (node) => {
+      for (const folder of node.folders) {
+        setTreeBranch(treeFolds(), folder.path, expand, true);
+        visit(folder);
+      }
+    };
+    visit(tree);
+    render();
   }
 
   // Relit le catalogue (un seul appel au cœur), puis invalide les miniatures périmées.
@@ -286,9 +320,14 @@ export function createDiagramSidebar({
     if (isActive()) schedule();
   }
 
+  /** Les pièces jointes peuvent finir de charger après le catalogue. */
+  function refreshThumbnails() {
+    if (catalog && isActive() && prefs.layout === 'gallery') render();
+  }
+
   /** La vue n'est plus affichée : libère l'observateur et les classes de la liste. */
   function release() {
-    bar.hidden = true;
+    bar.hidden = chips.hidden = true;
     clearTimeout(timer);
     thumbnails.detach(list);
     list.classList.remove('diagram-view');
@@ -297,11 +336,16 @@ export function createDiagramSidebar({
 
   /** Changement de vault : plus aucune miniature ni catalogue de l'ancien. */
   function reset() {
+    clearTimeout(timer);
     token += 1;
     loading = null;
     catalog = null;
     failed = false;
     stale = true;
+    renaming = null;
+    tree = null;
+    collapsed.clear();
+    filterClosed.clear();
     loadedRoot = getRoot();
     thumbnails.reset();
   }
@@ -309,13 +353,23 @@ export function createDiagramSidebar({
   function setPrefs(change) {
     Object.assign(prefs, change);
     writeDiagramViewPrefs(storage, prefs);
-    if (isActive()) render();
+    if (isActive()) requestRender();
   }
 
-  for (const button of bar.querySelectorAll('[data-layout]')) {
-    button.addEventListener('click', () => setPrefs({ layout: button.dataset.layout }));
-  }
-  for (const chip of bar.querySelectorAll('[data-family]')) {
+  layoutGroup.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-layout]');
+    if (button) setPrefs({ layout: button.dataset.layout });
+  });
+  sortGroup.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-sort]');
+    if (button) setPrefs({ sort: button.dataset.sort });
+  });
+  direction.addEventListener('click', () => {
+    reversed = !reversed;
+    writeSidebarPref(storage, REVERSE_KEY, String(reversed));
+    if (isActive()) render();
+  });
+  for (const chip of chips.querySelectorAll('[data-family]')) {
     chip.addEventListener('click', () => {
       const { family } = chip.dataset;
       const families = prefs.families.includes(family)
@@ -324,10 +378,9 @@ export function createDiagramSidebar({
       setPrefs({ families });
     });
   }
-  bar.querySelector('#diagramSort')?.addEventListener('change', (event) => setPrefs({ sort: event.target.value }));
-
   return {
-    render, refresh, invalidate, release, reset, startRename,
+    render, refresh, invalidate, refreshThumbnails, release, reset, startRename, setAllExpanded,
+    isTree: () => prefs.layout === 'tree',
     entries: () => catalog ?? [],
   };
 }

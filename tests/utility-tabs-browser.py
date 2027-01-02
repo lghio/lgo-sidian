@@ -24,12 +24,12 @@ ROOT_A, ROOT_B = "C:\\Fixture A é", "C:\\Fixture B &"
 OCR_WINDOWS = {"engine": "windows", "languages": ["fr"], "maxFileMb": 25}
 OCR_NONE = {"engine": "none", "reason": "ocr_engine_unavailable", "maxFileMb": 25}
 ZERO = {
-    "state": "ready", "markdown": 0,
+    "state": "ready", "markdown": 0, "recentFiles": [],
     "pdf": dict.fromkeys(("indexed", "completed", "pending", "failed", "ocrUnavailable", "ocrLimited"), 0),
     "images": dict.fromkeys(("indexed", "completed", "pending", "failed", "unavailable", "notApplicable"), 0),
 }
 AGGREGATES = {
-    "state": "ready", "markdown": 1234,
+    "state": "ready", "markdown": 1234, "recentFiles": ["Archives/Été & automne.pdf", "Note A.md"],
     "pdf": {"indexed": 8, "completed": 5, "pending": 2, "failed": 1, "ocrUnavailable": 1, "ocrLimited": 2},
     "images": {"indexed": 10, "completed": 2, "pending": 1, "failed": 2, "unavailable": 1, "notApplicable": 4},
 }
@@ -140,10 +140,34 @@ def count_values(page, data, lang="fr"):
         expect(page.locator(f'[data-index-count="{field}"]')).to_have_text(text)
 
 
+def check_help_icon(page, label):
+    help_button = page.get_by_role("button", name=label, exact=True).and_(page.locator("#helpBtn"))
+    expect(help_button).to_have_attribute("title", label)
+    expect(help_button).to_have_text("")
+    icon = help_button.locator('svg[aria-hidden="true"]')
+    expect(icon).to_be_visible()
+    about_button = page.locator("#helpBtn + #aboutBtn")
+    expect(about_button).to_be_visible()
+    for pair in ((help_button, about_button), (icon, about_button.locator("svg"))):
+        boxes = [element.bounding_box() for element in pair]
+        assert all(box and 0 <= box["x"] < box["x"] + box["width"] <= page.viewport_size["width"] for box in boxes)
+        assert (boxes[0]["width"], boxes[0]["height"]) == (boxes[1]["width"], boxes[1]["height"])
+    return help_button
+
+
 def offline_help(page, api):
     page.context.set_offline(True)
     help_tab, index_tab = page.locator("#file-tab-help"), page.locator("#file-tab-index")
-    page.locator("#helpBtn").click()
+    help_button = check_help_icon(page, "Aide")
+    page.locator("#whatsNewBtn").focus()
+    page.keyboard.press("Tab")
+    expect(help_button).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(page.locator("#aboutBtn")).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    expect(help_button).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(help_button).to_have_attribute("aria-pressed", "true")
     help_panel = page.locator("#help-panel")
     expect(help_panel.locator("h2")).to_be_focused()
     expect(help_panel.locator("[data-help-shortcut=find-in-note]")).to_have_text("Ctrl+F")
@@ -160,6 +184,7 @@ def offline_help(page, api):
         expect(page.locator(button)).to_have_attribute("aria-disabled", "true")
 
     page.locator("#languageSelect").select_option("en")
+    check_help_icon(page, "Help")
     expect(page.locator("#indexStatus")).to_contain_text("No vault is open")
     expect(index_tab).to_have_accessible_name("Indexing")
     index_tab.press("ArrowRight")
@@ -183,6 +208,10 @@ def offline_help(page, api):
     page.locator("#file-tab-close-index").click()
     expect(index_tab).to_have_count(0)
     expect(page.locator("#noteFilter")).to_be_focused()
+
+    page.set_viewport_size({"width": 320, "height": 640})
+    check_help_icon(page, "Help").click()
+    expect(help_panel.locator("h2")).to_be_focused()
     assert api.index_calls() == []
     assert not [p for _, p, _, _ in api.calls if p == OCR]
 
@@ -193,7 +222,13 @@ def index_lifecycle(page, api):
     rebuild = page.locator("#indexReindexBtn")
     api.index = (503, {"error": "fixture_unavailable"})
     hold(page, **{INDEX: "error"})
-    page.locator("#indexBtn").click()
+    search = page.locator("#searchDialog")
+    open_index = page.locator("#searchOpenIndexBtn")
+    page.locator("#searchBtn").click()
+    expect(open_index).to_have_text("Ouvrir l’indexation")
+    open_index.click()
+    expect(search).to_be_hidden()
+    expect(panel.locator("h2")).to_be_focused()
     page.wait_for_function("qaIndex.held.error")
     expect(panel).to_have_attribute("data-state", "loading")
     expect(page.locator("#indexStatus")).to_contain_text("Chargement")
@@ -201,6 +236,7 @@ def index_lifecycle(page, api):
     expect(panel).to_have_attribute("data-state", "error")
     expect(refresh).to_have_text("Réessayer")
     expect(page.locator("#indexCounts")).to_be_hidden()
+    expect(page.locator("#indexRecent")).to_be_hidden()
 
     api.index = (200, {"state": "unavailable"})
     refresh.click()
@@ -210,14 +246,22 @@ def index_lifecycle(page, api):
     refresh.click()
     expect(panel).to_have_attribute("data-state", "ready")
     count_values(page, ZERO)
+    expect(page.locator("#indexRecentMessage")).to_have_text("Aucune indexation récente enregistrée.")
     expect(page.locator("#indexOcrStatus")).to_contain_text("Windows (fr)")
 
     api.index, api.ocr = (200, AGGREGATES), OCR_NONE
     refresh.click()
     count_values(page, AGGREGATES)
+    expect(page.locator("#indexRecentFiles li")).to_have_text(AGGREGATES["recentFiles"])
     expect(page.locator("#indexOcrStatus")).to_contain_text("Aucun moteur OCR")
     page.locator("#languageSelect").select_option("en")
     expect(page.locator("#indexStatus")).to_have_text("Index status is available.")
+    expect(page.locator("#indexRecentTitle")).to_have_text("Recently indexed files")
+    page.locator("#searchBtn").click()
+    expect(open_index).to_have_text("Open indexing")
+    open_index.click()
+    expect(search).to_be_hidden()
+    expect(panel.locator("h2")).to_be_focused()
     expect(page.locator("#indexOcrStatus")).to_contain_text("No OCR engine")
     count_values(page, AGGREGATES, "en")
     expected = [get_index(ROOT_A)] * 4
@@ -247,14 +291,16 @@ def stale_vault(page, api):
     hold(page, **{INDEX: "countsA", OCR: "ocrA"})
     page.locator("#indexBtn").click()
     page.wait_for_function("qaIndex.held.countsA && qaIndex.held.ocrA")
-    api.root, api.index, api.ocr = ROOT_B, (200, {**ZERO, "markdown": 27}), OCR_WINDOWS
+    api.root, api.index, api.ocr = ROOT_B, (200, {**ZERO, "markdown": 27, "recentFiles": ["Note B.md"]}), OCR_WINDOWS
     palette(page, "Charger le vault du serveur")
     expect(page.locator("#vaultName")).to_have_text(ROOT_B)
     expect(page.locator("#index-panel")).to_have_attribute("data-state", "ready")
     count_values(page, api.index[1])
+    expect(page.locator("#indexRecentFiles li")).to_have_text(["Note B.md"])
     expect(page.locator("#indexOcrStatus")).to_contain_text("Windows (fr)")
     release(page, "countsA", "ocrA")
     count_values(page, api.index[1])
+    expect(page.locator("#indexRecentFiles li")).to_have_text(["Note B.md"])
     expect(page.locator("#indexOcrStatus")).to_contain_text("Windows (fr)")
     assert api.index_calls() == [get_index(ROOT_A), get_index(ROOT_B)]
 

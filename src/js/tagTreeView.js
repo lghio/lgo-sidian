@@ -4,8 +4,9 @@
 import { getLanguage, t } from './i18n.js';
 import { parseStoredStringArray } from './utils.js';
 import {
-  addNode, canIndent, collectIds, errorCode, errorKey, filterTagTree, indentNode, locate,
-  moveNode, newNodeId, normalizeLabel, normalizeTag, outdentNode, removeNode, renameNode, toConfig,
+  addNode, canIndent, collectIds, errorCode, errorKey, filterTagTree, formatTagQuery, indentNode,
+  locate, MAX_LABEL_CHARS, moveNode, newNodeId, normalizeLabel, normalizeTagQuery, outdentNode,
+  removeNode, renameNode, toConfig,
 } from './tagTree.js';
 
 const OPEN_KEY = 'tagTreeOpen';
@@ -177,23 +178,34 @@ export function createTagTreeView(deps) {
 
   function submitAdd() {
     if (!canEdit()) return;
-    const tag = normalizeTag(draft);
+    const submitted = draft;
+    const tag = normalizeTagQuery(submitted);
     if (!tag) {
       deps.onError(t('tagTreeInvalidTag'));
       return;
     }
     const current = configNodes();
     const id = newNodeId(collectIds(current));
-    const label = normalizeLabel(draft.trim().replace(/^#/, '')) || tag;
+    const text = submitted.trim();
+    const name = /[,\s]/u.test(text) ? formatTagQuery(tag) : text.replace(/^#/, '');
+    const chars = [...name];
+    const label = normalizeLabel(chars.length > MAX_LABEL_CHARS
+      ? `${chars.slice(0, MAX_LABEL_CHARS - 1).join('')}…`
+      : name);
+    if (!label) {
+      deps.onError(t('tagTreeInvalidLabel'));
+      return;
+    }
     const next = addNode(current, { id, label, tag });
     if (next === current) {
       deps.onError(t('tagTreeLimit'));
       return;
     }
-    draft = '';
-    open.add(id);
-    persistOpen();
-    void apply(next, [ADD_FOCUS]);
+    void apply(next, [ADD_FOCUS], () => {
+      if (draft === submitted) draft = '';
+      open.add(id);
+      persistOpen();
+    });
   }
 
   function removeFromView(id, parentId) {
@@ -270,7 +282,7 @@ export function createTagTreeView(deps) {
     return input;
   }
 
-  function renderNode(node, parentId, filtered, editable) {
+  function renderNode(node, parentId, filtered, editable, sortNotes) {
     const li = document.createElement('li');
     li.className = 'tag-node';
     const row = document.createElement('div');
@@ -289,16 +301,18 @@ export function createTagTreeView(deps) {
       group = document.createElement('ul');
       group.className = 'tree-group';
       for (const child of node.children || []) {
-        group.appendChild(renderNode(child, id, filtered, editable));
+        group.appendChild(renderNode(child, id, filtered, editable, sortNotes));
       }
-      for (const note of node.notes || []) {
+      for (const note of sortNotes(node.notes || [])) {
         const item = deps.renderNote(note);
         item.querySelectorAll('button, a[href]').forEach((el, i) => {
           el.dataset.focusKey = `${id}:note:${i}:${note.relativePath}`;
         });
         group.appendChild(item);
       }
-      if (!group.childElementCount) group.appendChild(emptyItem('tagTreeNoNotes'));
+      if (!group.childElementCount) {
+        group.appendChild(emptyItem(node.tag.includes(',') ? 'tagTreeNoNotesForAll' : 'tagTreeNoNotes'));
+      }
       li.appendChild(group);
     }
 
@@ -308,7 +322,7 @@ export function createTagTreeView(deps) {
       const toggle = document.createElement('button');
       toggle.type = 'button';
       toggle.className = 'tree-folder';
-      toggle.title = `#${node.tag}`;
+      toggle.title = formatTagQuery(node.tag);
       toggle.dataset.focusKey = `${id}:toggle`;
       toggle.setAttribute('aria-expanded', String(expanded()));
       const arrow = document.createElement('span');
@@ -427,18 +441,23 @@ export function createTagTreeView(deps) {
     input.spellcheck = false;
     input.disabled = deps.isLocked();
     input.dataset.focusKey = ADD_FOCUS;
-    input.addEventListener('input', () => { draft = input.value; });
     const options = document.createElement('datalist');
     options.id = TAG_OPTIONS_ID;
     const status = document.createElement('div');
     status.id = SUGGESTIONS_STATUS_ID;
     status.className = 'tag-tree-suggestions-status';
     status.setAttribute('role', 'status');
+    const suggestionPrefix = () => {
+      const before = draft.match(/^.*[,\s]/u)?.[0] ?? '';
+      return !before || draft[before.length] === '#' ? `${before}#` : before;
+    };
+    let prefix;
     function renderSuggestions() {
+      prefix = suggestionPrefix();
       const entries = document.createDocumentFragment();
       for (const entry of tags) {
         const option = document.createElement('option');
-        option.value = `#${entry.tag}`;
+        option.value = `${prefix}${entry.tag}`;
         option.label = `#${entry.tag} (${entry.count})`;
         entries.appendChild(option);
       }
@@ -446,6 +465,10 @@ export function createTagTreeView(deps) {
       status.textContent = suggestionsUnavailable ? viewText('tagTreeSuggestionsUnavailable') : '';
     }
     renderSuggestions();
+    input.addEventListener('input', () => {
+      draft = input.value;
+      if (suggestionPrefix() !== prefix) renderSuggestions();
+    });
     updateSuggestions = () => { if (form.isConnected) renderSuggestions(); };
     const add = document.createElement('button');
     add.type = 'submit';
@@ -471,7 +494,7 @@ export function createTagTreeView(deps) {
   }
 
   /** Rendu synchrone dans la liste latérale (filtre appliqué). */
-  function render(list, query) {
+  function render(list, query, sortNotes = (notes) => notes) {
     if (rootPath !== deps.getRoot()) reset();
     const filter = String(query ?? '').trim().toLowerCase();
     if (filter !== currentFilter) {
@@ -509,7 +532,7 @@ export function createTagTreeView(deps) {
       const nodes = filterTagTree(all, filter);
       if (!all.length) list.appendChild(emptyItem('tagTreeEmpty'));
       else if (!nodes.length) list.appendChild(emptyItem('tagTreeNoMatch'));
-      for (const node of nodes) list.appendChild(renderNode(node, null, Boolean(filter), editable));
+      for (const node of nodes) list.appendChild(renderNode(node, null, Boolean(filter), editable, sortNotes));
     }
     if (!focusKeys.length) return;
     const targets = [...list.querySelectorAll('[data-focus-key]')];
@@ -522,5 +545,20 @@ export function createTagTreeView(deps) {
     }
   }
 
-  return { render, reload, reset, invalidate };
+  function setAllExpanded(expand) {
+    if (!resolved) return;
+    if (currentFilter) {
+      filterClosed.clear();
+      if (!expand) collectIds(filterTagTree(resolved.nodes, currentFilter), filterClosed);
+    } else {
+      for (const id of collectIds(resolved.nodes)) {
+        if (expand) open.add(id);
+        else open.delete(id);
+      }
+      persistOpen();
+    }
+    deps.requestRender();
+  }
+
+  return { render, reload, reset, invalidate, setAllExpanded };
 }

@@ -15,7 +15,7 @@ ASSETS = {
     "/src/js/" + name: "text/javascript"
     for name in ("tagTreeView.js", "tagTree.js", "i18n.js", "messages.js", "utils.js")
 }
-ASSETS.update({"/src/css/style.css": "text/css", "/src/css/tagTreeView.css": "text/css"})
+ASSETS.update({"/src/css/" + name: "text/css" for name in ("style.css", "themes.css", "tagTreeView.css")})
 
 FIXTURE = """
 <!doctype html>
@@ -57,7 +57,8 @@ FIXTURE = """
       const {nodes, records} = fixtures.get(root);
       function resolve(nodes) {
         return nodes.map(n => {
-          const notes = records.filter(record => record.tags.includes(n.tag))
+          const required = n.tag.split(',');
+          const notes = records.filter(record => required.every(tag => record.tags.includes(tag)))
             .map(({relativePath, name}) => ({relativePath, name}));
           return {...n, count: notes.length, notes, children: resolve(n.children)};
         });
@@ -243,6 +244,32 @@ def hidden_refresh_and_vault_switch(page):
     assert options(page) == ["#replacement"]
 
 
+def add_tag_intersection(page, tags):
+    release(page, "tree", 0)
+    release(page, "tags", 0, [{"tag": "parent", "count": 2}, {"tag": "child", "count": 2}])
+    entry = page.locator(".tree-folder[title='#parent, #child']")
+    expect(entry).to_have_count(0)
+    field = focus_key(page, "tag-tree:add")
+    add_button = page.get_by_role("button", name="Ajouter", exact=True)
+    field.fill("#parent,")
+    add_button.click()
+    (error,) = page.evaluate("fixture.errors.splice(0)")
+    assert "espaces ou des virgules" in error
+    assert page.evaluate("fixture.saves.length") == 0
+    field.fill(tags)
+    assert tags in options(page)
+    add_button.click()
+    expect(entry.locator(".tree-label")).to_have_text("#parent, #child")
+    expect(entry.locator(".tree-count")).to_have_text("1")
+    expect(page.locator(".note-item")).to_have_text(["shared"])
+    assert page.evaluate("fixture.saves[0].config.nodes.at(-1).tag") == "parent,child"
+    page.evaluate("fixture.invalidateHidden(); fixture.render()")
+    page.wait_for_function("fixture.counts().tree === 2")
+    release(page, "tree", 1)
+    expect(entry).to_have_attribute("aria-expanded", "true")
+    expect(page.locator(".note-item")).to_have_text(["shared"])
+
+
 def remove_from_view(page, touch=False):
     release(page, "tree", 0)
     original_notes = page.evaluate("fixture.notes()")
@@ -307,6 +334,9 @@ if __name__ == "__main__":
             (lazy_tree_and_delayed_suggestions, {"large": True}, {}),
             (errors_and_stale_suggestions, {}, {}),
             (hidden_refresh_and_vault_switch, {}, {}),
+            (lambda page: add_tag_intersection(page, "#parent, #child"), {}, {}),
+            (lambda page: add_tag_intersection(page, "parent child"), {}, {}),
+            (lambda page: add_tag_intersection(page, "parent, child"), {}, {}),
             (remove_from_view, {}, {}),
             (lambda page: remove_from_view(page, touch=True), {}, {"has_touch": True, "is_mobile": True}),
         ]
@@ -318,4 +348,4 @@ if __name__ == "__main__":
                 assert not requests, requests
                 assert page.evaluate("fixture.errors") == []
         browser.close()
-    print("PASS : arbre de 500 nœuds, branches paresseuses, filtre, réponses tardives, retrait clavier/tactile")
+    print("PASS : arbre de 500 nœuds, filtre, réponses tardives, trois saisies multi-tags, retrait clavier/tactile")

@@ -34,17 +34,17 @@ export function resultBadges(result) {
   return badges;
 }
 
-export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment } = {}) {
+export function initSearch({ searchNotes, onOpenIndex, onOpen, onOpenAttachment } = {}) {
   const dialog = document.getElementById('searchDialog');
   const button = document.getElementById('searchBtn');
   const input = document.getElementById('searchInput');
   const results = document.getElementById('searchResults');
   const status = document.getElementById('searchStatus');
   const closeButton = document.getElementById('searchCloseBtn');
-  const reindexButton = document.getElementById('reindexBtn');
+  const indexButton = document.getElementById('searchOpenIndexBtn');
   const ocrStatus = document.getElementById('searchOcrStatus');
   const pdfStatus = document.getElementById('searchPdfStatus');
-  if (!dialog || !button || !input || !results || !status || !closeButton || !reindexButton || !ocrStatus || !pdfStatus) {
+  if (!dialog || !button || !input || !results || !status || !closeButton || !indexButton || !ocrStatus || !pdfStatus) {
     return null;
   }
 
@@ -203,7 +203,7 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
   dialog.addEventListener('close', () => {
     generation += 1;
     clearTimeout(timer);
-    if (dialog.returnValue !== 'attachment' && !document.querySelector('dialog[open]')) button.focus();
+    if (!['attachment', 'index'].includes(dialog.returnValue) && !document.querySelector('dialog[open]')) button.focus();
   });
   input.addEventListener('input', () => {
     clearTimeout(timer);
@@ -227,21 +227,12 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
       buttons[0].click();
     }
   });
-  reindexButton.addEventListener('click', async () => {
-    if (typeof reindexVault !== 'function') return;
+  indexButton.addEventListener('click', () => {
+    if (!dialog.open || typeof onOpenIndex !== 'function') return;
     clearTimeout(timer);
     generation += 1;
-    reindexButton.disabled = true;
-    setStatus('searchIndexing');
-    try {
-      await reindexVault();
-      if (dialog.open) await runSearch();
-      else setStatus('searchIndexReady');
-    } catch {
-      setStatus('searchError');
-    } finally {
-      reindexButton.disabled = false;
-    }
+    dialog.close('index');
+    onOpenIndex();
   });
   window.addEventListener('keydown', (event) => {
     if (!isSearchShortcut(event)) return;
@@ -256,7 +247,7 @@ export function initSearch({ searchNotes, reindexVault, onOpen, onOpenAttachment
     close,
     runSearch,
     refreshActive: () => {
-      if (dialog.open && input.value.trim() && !reindexButton.disabled) void runSearch();
+      if (dialog.open && input.value.trim()) void runSearch();
     },
     refreshStatus: () => { setStatus(statusKey, statusDetail); setIndexStatus(ocrKey, pdfKey); },
   };

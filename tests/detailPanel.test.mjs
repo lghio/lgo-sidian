@@ -187,12 +187,13 @@ test('markup: third column after the editor, toolbar toggle, links blocks moved 
   }
 });
 
-test('workspace: the Recycle Bin delete button lives in Settings, not at the bottom of the sidebar', () => {
+test('workspace: the Recycle Bin delete button lives in the Settings Files section, not at the bottom of the sidebar', () => {
   assert.doesNotMatch(html, /sidebar-foot/);
-  const settings = html.slice(html.indexOf('<section id="settingsPanelGeneral"'), html.indexOf('<section id="settingsPanelModules"'));
+  assert.doesNotMatch(html, /<dialog id="settingsDialog"/);
+  const settings = html.slice(html.indexOf('<section id="settingsPanelFiles"'), html.indexOf('<section id="settingsPanelSpellcheck"'));
   assert.match(settings, /<button id="deleteNoteBtn" class="btn btn-danger"/);
-  assert.match(mainSource, /function deleteCurrentNote\(\) \{[\s\S]*?settingsDialog'\)\.close\(\);[\s\S]*?askDelete\(/,
-    'closes Settings, then the existing confirmation dialog');
+  assert.match(mainSource, /function deleteCurrentNote\(\) \{[\s\S]*?closeUtilityTab\(utilityTabs\.active\);[\s\S]*?askDelete\(/,
+    'leaves the Settings tab, then the existing confirmation dialog');
   for (const key of ['deleteNoteSettingsTitle', 'deleteNoteSettingsHint', 'deleteNoteSettings', 'deleteNote']) {
     assert.ok(MESSAGES[key]?.[0] && MESSAGES[key]?.[1], key);
   }

@@ -78,7 +78,8 @@ export function createFileContextMenu(menu, translate, allowed) {
     button.type = 'button';
     button.className = 'file-context-trigger';
     button.textContent = '⋮';
-    button.setAttribute('aria-label', `${translate('fileActions')}: ${name}`);
+    button.title = `${translate('fileActions')}: ${name}`;
+    button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-expanded', 'false');
     for (const control of [source, button]) {
       control.setAttribute('aria-haspopup', 'menu');
@@ -102,11 +103,5 @@ export function createFileContextMenu(menu, translate, allowed) {
     row.append(button);
   }
 
-  /** Menu déroulant d'un bouton d'outil (ex. « + » de la vue Diagrammes). */
-  function toggleFor(button, action) {
-    if (!menu.hidden && anchor === button) close(true);
-    else open(button, button, button, action);
-  }
-
-  return { bind, close, toggleFor };
+  return { bind, close };
 }

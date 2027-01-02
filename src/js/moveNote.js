@@ -92,6 +92,142 @@ export async function moveNoteSafely({ current, folder, name, isCurrent, isDirty
   }
 }
 
+/** Filterable physical-folder chooser embedded in another form (new note). */
+export function initFolderCombobox({ input, list, status, createButton, createFolder, onFolderCreated,
+  isCurrent, onChange, idPrefix = 'folder-option' }) {
+  const doc = input.ownerDocument;
+  let context;
+  let folders = [];
+  let options = [];
+  let active = -1;
+  let listed = false;
+  let busy = false;
+  let message = '';
+
+  const query = () => input.value.replaceAll('\\', '/');
+  const canUse = () => Boolean(context) && (!isCurrent || isCurrent(context));
+
+  function highlight(index, scroll = false) {
+    active = options.length ? (index + options.length) % options.length : -1;
+    for (const [i, option] of [...list.children].entries()) {
+      option.setAttribute('aria-selected', String(i === active));
+    }
+    const option = list.children[active];
+    if (option) {
+      input.setAttribute('aria-activedescendant', option.id);
+      if (scroll) option.scrollIntoView({ block: 'nearest' });
+    } else input.removeAttribute('aria-activedescendant');
+    onChange?.();
+  }
+
+  function render(preferred) {
+    options = listed ? filterFolders(folders, query(), t('moveRootPath')) : [];
+    list.replaceChildren();
+    for (const [index, { label }] of options.entries()) {
+      const option = doc.createElement('li');
+      option.id = `${idPrefix}-${index}`;
+      option.className = 'search-result';
+      option.setAttribute('role', 'option');
+      option.textContent = label;
+      option.addEventListener('click', () => {
+        if (busy) return;
+        highlight(index);
+        input.focus();
+      });
+      list.append(option);
+    }
+    list.scrollTop = 0;
+    const index = options.findIndex(({ path }) => path === preferred);
+    updateStatus();
+    highlight(Math.max(0, index), index > 0);
+  }
+
+  function updateStatus() {
+    const key = busy ? 'moveCreatingFolder' : !context ? '' : message ||
+      (!listed ? 'moveLoading' : !options.length && 'newNoteFolderEmpty');
+    status.textContent = key ? t(key) : '';
+    input.readOnly = busy;
+    list.inert = busy;
+    createButton.disabled = busy || !listed || !canUse() || !planFolderCreation(folders, query());
+  }
+
+  async function load(selection, getFolders, preferred) {
+    context = selection;
+    folders = [];
+    listed = false;
+    message = '';
+    input.value = '';
+    render();
+    try {
+      const result = await getFolders(selection.rootPath);
+      if (context !== selection) return;
+      if (canUse()) {
+        folders = result;
+        listed = true;
+      } else message = 'moveConflict';
+    } catch (error) {
+      if (context === selection) message = moveErrorKey(error) === 'moveConflict' ? 'moveConflict' : 'moveFoldersFailed';
+    }
+    if (context === selection) render(preferred);
+  }
+
+  async function create() {
+    if (busy || !listed || !createFolder || !canUse()) return;
+    const plan = planFolderCreation(folders, query());
+    if (!plan) return;
+    const selection = context;
+    let preferred = options[active]?.path;
+    busy = true;
+    message = '';
+    render(preferred);
+    let { parent } = plan;
+    try {
+      for (const name of plan.names) {
+        if (!canUse() || context !== selection) throw new Error('VAULT_CHANGED');
+        parent = await createFolder(parent, name, selection.rootPath);
+        if (!canUse() || context !== selection) throw new Error('VAULT_CHANGED');
+        folders = [...folders, parent];
+        onFolderCreated?.(parent);
+      }
+      preferred = parent;
+      input.value = parent;
+      message = 'newNoteFolderCreated';
+    } catch (error) {
+      message = canUse() && context === selection ? folderCreateErrorKey(error) : 'moveConflict';
+    } finally {
+      busy = false;
+      if (context === selection) render(preferred);
+      else onChange?.();
+    }
+  }
+
+  input.addEventListener('input', () => {
+    if (!context || busy) return;
+    if (listed) message = '';
+    render();
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!busy) highlight(active + (event.key === 'ArrowDown' ? 1 : -1), true);
+    } else if (event.key === 'Enter' && event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) void create();
+    }
+  });
+  createButton.addEventListener('click', () => void create());
+
+  return {
+    load,
+    create,
+    reset() { context = undefined; updateStatus(); },
+    get busy() { return busy; },
+    /** Selected folder path ('' = vault root), or null while nothing valid is selected. */
+    selected: () => (!busy && listed && active >= 0 && canUse() ? options[active].path : null),
+  };
+}
+
 export function initMovePicker({ dialog, input, list, status, source, closeButton, submitButton,
   title, createButton, begin, end, getFolders, createFolder, onFolderCreated, isCurrent,
   onMove, onCopy, openCopy, focusNote, notify }) {
@@ -169,14 +305,14 @@ export function initMovePicker({ dialog, input, list, status, source, closeButto
     previousFocus = undefined;
   }
 
-  async function open(copyPath) {
+  async function open(copyPath, imagePath) {
     if (context || doc.querySelector('dialog[open]')) return;
     previousFocus = doc.activeElement;
-    const selection = begin(copyPath);
+    const selection = begin(copyPath, imagePath);
     if (!selection) return;
     context = selection;
     source.textContent = selection.path;
-    title.textContent = t(selection.copy ? 'copyFile' : 'moveTitle');
+    title.textContent = t(selection.copy ? 'copyFile' : selection.image ? 'moveImageTitle' : 'moveTitle');
     submitButton.textContent = t(selection.copy ? 'copyConfirm' : 'moveConfirm');
     folders = [];
     listed = false;
@@ -209,7 +345,7 @@ export function initMovePicker({ dialog, input, list, status, source, closeButto
     if (!context || busy || !listed || active < 0 || !canUseContext()) return;
     const { path } = options[active];
     input.focus();
-    busy = context.copy ? 'copyWorking' : 'moveWorking';
+    busy = context.copy ? 'copyWorking' : context.image ? 'moveImageWorking' : 'moveWorking';
     updateStatus();
     let result;
     try { result = await (context.copy ? onCopy : onMove)(context, path); }

@@ -1,17 +1,17 @@
 // Barre de formatage : icônes Lucide locales, menus déroulants et débordement « … ».
 import {
-  ArrowDown, ArrowDownAZ, ArrowDownZA, ArrowLeft, ArrowRight, ArrowUp, Bold, Brackets, CaseSensitive, Code,
-  Columns2PlusRight, Ellipsis, FileSpreadsheet, Grid2x2Plus, Heading, Heading1, Heading2, Heading3, Highlighter,
+  ArrowDown, ArrowDownAZ, ArrowDownZA, ArrowLeft, ArrowRight, ArrowUp, Bold, BookOpen, Brackets, CaseSensitive, Code,
+  Columns2, Columns2PlusRight, Ellipsis, FileSpreadsheet, Grid2x2Plus, Heading, Heading1, Heading2, Heading3, Highlighter,
   ImagePlus, IndentDecrease, IndentIncrease, Italic, Link, List, ListOrdered, ListTodo, Minus, Paperclip, PenTool,
-  Plus, Quote, Redo2, RemoveFormatting, Rows2PlusBottom, Sigma, SpellCheck, SquareCode, Strikethrough, Table,
+  Pencil, Plus, Quote, Redo2, RemoveFormatting, Rows2PlusBottom, ScanEye, Sigma, SpellCheck, SquareCode, Strikethrough, Table,
   TableColumnsSplit, TableRowsSplit, TextAlignCenter, TextAlignEnd, TextAlignStart, Undo2, WandSparkles,
 } from 'lucide-static';
 
 const ICONS = {
-  ArrowDown, ArrowDownAZ, ArrowDownZA, ArrowLeft, ArrowRight, ArrowUp, Bold, Brackets, CaseSensitive, Code,
-  Columns2PlusRight, Ellipsis, FileSpreadsheet, Grid2x2Plus, Heading, Heading1, Heading2, Heading3, Highlighter,
+  ArrowDown, ArrowDownAZ, ArrowDownZA, ArrowLeft, ArrowRight, ArrowUp, Bold, BookOpen, Brackets, CaseSensitive, Code,
+  Columns2, Columns2PlusRight, Ellipsis, FileSpreadsheet, Grid2x2Plus, Heading, Heading1, Heading2, Heading3, Highlighter,
   ImagePlus, IndentDecrease, IndentIncrease, Italic, Link, List, ListOrdered, ListTodo, Minus, Paperclip, PenTool,
-  Plus, Quote, Redo2, RemoveFormatting, Rows2PlusBottom, Sigma, SpellCheck, SquareCode, Strikethrough, Table,
+  Pencil, Plus, Quote, Redo2, RemoveFormatting, Rows2PlusBottom, ScanEye, Sigma, SpellCheck, SquareCode, Strikethrough, Table,
   TableColumnsSplit, TableRowsSplit, TextAlignCenter, TextAlignEnd, TextAlignStart, Undo2, WandSparkles,
 };
 

@@ -1,7 +1,11 @@
 export const UTILITY_TABS = Object.freeze([
   { id: 'dashboard', labelKey: 'dashboardNavigator', buttonId: 'dashboardBtn', needsVault: true },
+  { id: 'gallery', labelKey: 'vaultGalleryTitle', buttonId: 'galleryBtn' },
   { id: 'help', labelKey: 'helpTitle', buttonId: 'helpBtn' },
   { id: 'index', labelKey: 'indexTitle', buttonId: 'indexBtn' },
+  { id: 'whats-new', labelKey: 'settingsWhatsNew', buttonId: 'whatsNewBtn' },
+  { id: 'about', labelKey: 'settingsAbout', buttonId: 'aboutBtn' },
+  { id: 'settings', labelKey: 'settings', buttonId: 'settingsBtn' },
 ].map((tab) => Object.freeze({ ...tab, panelId: `${tab.id}-panel` })));
 
 export function createUtilityTabs() {

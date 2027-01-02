@@ -11,3 +11,5 @@ ocr-models/
 ort-runtime/
 *.onnx
 *.ort
+__pycache__/
+*.pyc

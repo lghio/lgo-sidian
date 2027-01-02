@@ -1,7 +1,7 @@
 const NOTE_EVENTS = new Set(['create', 'update', 'delete']);
 
 /** Coalesce bursts per vault, and never overlap reconciliations for that vault. */
-export function batchVaultEvents({ rootPath, signal, reconcile, delay = 150 }) {
+export function batchVaultEvents({ rootPath, signal, reconcile, onChange, delay = 150 }) {
   const paths = new Set();
   let resync = false;
   let running = false;
@@ -40,14 +40,19 @@ export function batchVaultEvents({ rootPath, signal, reconcile, delay = 150 }) {
     paths.clear();
   }, { once: true });
 
-  return (batch) => {
+  return (batch, { notify = true } = {}) => {
     if (signal.aborted) return;
+    let changed = Boolean(batch.resync);
     resync ||= Boolean(batch.resync);
     for (const event of batch.events || []) {
       if (event?.rootPath === rootPath && NOTE_EVENTS.has(event.kind) && typeof event.path === 'string') {
         paths.add(event.path.replaceAll('\\', '/'));
+        changed = true;
       }
     }
+    // Mark consumers stale now, even if an earlier async reconciliation is still running.
+    // Retrying reconciliation of known events need not notify consumers again.
+    if (changed && notify) onChange?.({ resync: Boolean(batch.resync) });
     schedule();
   };
 }

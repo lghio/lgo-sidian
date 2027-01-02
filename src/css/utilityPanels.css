@@ -1,4 +1,4 @@
-.toolbar :is(#helpBtn, #indexBtn)[aria-pressed="true"] {
+.toolbar :is(#helpBtn, #indexBtn, #whatsNewBtn, #aboutBtn, #settingsBtn)[aria-pressed="true"] {
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -53,3 +53,21 @@
   margin-block: 8px;
 }
 .utility-card dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; font-weight: 600; }
+#indexRecent { margin-block-start: 1rem; }
+.index-progress {
+  display: grid;
+  gap: 4px;
+  margin-block: 0 1rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.index-progress[hidden] { display: none; }
+.index-progress progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.toolbar #indexBtn.is-busy { border-color: var(--accent); }
+.toolbar #indexBtn.is-busy svg { animation: index-busy-pulse 1.2s ease-in-out infinite; color: var(--accent); }
+@keyframes index-busy-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .toolbar #indexBtn.is-busy svg { animation: none; }
+}
+#indexRecentFiles { margin-block: 0.5rem 0; padding-inline-start: 1.75rem; }
+#indexRecentFiles li + li { margin-block-start: 0.25rem; }

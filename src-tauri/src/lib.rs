@@ -36,9 +36,9 @@ mod desktop {
         UnlinkedMentions,
     };
     use crate::core::move_note::{
-        apply_link_updates, move_note, plan_link_updates, rename_attachment, rename_folder,
-        LinkUpdate, LinkUpdateRequest, MoveRequest, MovedNote, RenameAttachmentRequest,
-        RenameFolderRequest, RenamedAttachment, RenamedFolder,
+        apply_link_updates, move_image, move_note, plan_link_updates, rename_attachment,
+        rename_folder, LinkUpdate, LinkUpdateRequest, MoveImageRequest, MoveRequest, MovedImage,
+        MovedNote, RenameAttachmentRequest, RenameFolderRequest, RenamedAttachment, RenamedFolder,
     };
     use crate::core::note::{create_note, read_note, resolve_note_path, save_note_revised};
     use crate::core::ocr::{ocr_status, OcrConfig, OcrStatus};
@@ -495,6 +495,18 @@ mod desktop {
     }
 
     #[tauri::command]
+    async fn move_image_cmd(
+        request: MoveImageRequest,
+        expected_root: String,
+        state: State<'_, Arc<AppState>>,
+    ) -> Result<MovedImage, String> {
+        vault_operation(&state, Some(expected_root), move |root, indexes| {
+            move_image(root, indexes, request)
+        })
+        .await
+    }
+
+    #[tauri::command]
     async fn rename_folder_cmd(
         request: RenameFolderRequest,
         expected_root: String,
@@ -840,6 +852,7 @@ mod desktop {
                 export_drawing_cmd,
                 list_dashboard_cmd,
                 move_note_cmd,
+                move_image_cmd,
                 rename_folder_cmd,
                 rename_attachment_cmd,
                 update_links_cmd,

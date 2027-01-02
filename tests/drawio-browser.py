@@ -21,7 +21,7 @@ from playwright.sync_api import expect, sync_playwright
 DIST = Path(__file__).resolve().parents[1] / "src-tauri/target/frontend-dist"
 APP_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; connect-src 'self'; font-src 'self' data:; "
+    "img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; worker-src 'self'; "
     "object-src 'none'; base-uri 'self'; form-action 'self'"
 )
 FRAME_PATH = "/drawio/v33.0.9/frame.html"
@@ -29,6 +29,9 @@ EXTERNAL = "https://drawio-fixture.invalid"
 
 
 class StaticFixture(SimpleHTTPRequestHandler):
+    # Match the web deployment even when Windows maps .mjs to text/plain.
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript"}
+
     def log_message(self, *_):
         pass
 

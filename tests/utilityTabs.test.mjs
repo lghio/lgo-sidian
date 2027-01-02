@@ -7,7 +7,7 @@ import { switcherResults } from '../src/js/quickSwitcher.js';
 import { refreshHelpShortcuts } from '../src/js/help.js';
 import { MESSAGES } from '../src/js/messages.js';
 
-const [dashboard, help, index] = UTILITY_TABS;
+const [dashboard, gallery, help, index] = UTILITY_TABS;
 
 test('utility tabs are singletons; inactive close does not affect the active view or navigation', () => {
   const tabs = createUtilityTabs();
@@ -26,21 +26,24 @@ test('utility tabs are singletons; inactive close does not affect the active vie
   assert.notEqual(tabs.generation, activation);
 });
 
-test('vault reset discards only Dashboard; both lightweight tabs are available in the palette without a vault', () => {
+test('vault reset discards only Dashboard; lightweight tabs remain available without a vault', () => {
   const tabs = createUtilityTabs();
   tabs.activate(dashboard);
+  tabs.activate(gallery);
   tabs.activate(help);
   tabs.activate(index);
   tabs.resetVault();
-  assert.deepEqual(tabs.entries(), [help, index]);
+  assert.deepEqual(tabs.entries(), [gallery, help, index]);
   assert.equal(tabs.active, index);
   tabs.activate(dashboard);
   tabs.resetVault();
   assert.equal(tabs.active, null);
-  assert.deepEqual(tabs.entries(), [help, index]);
+  assert.deepEqual(tabs.entries(), [gallery, help, index]);
 
   const commands = UTILITY_TABS.filter((tab) => !tab.needsVault);
-  for (const [query, expected] of [['Aide', 'help'], ['Help', 'help'], ['Indexation', 'index'], ['Indexing', 'index']]) {
+  for (const [query, expected] of [['Aide', 'help'], ['Help', 'help'], ['Indexation', 'index'], ['Indexing', 'index'],
+    ['Galerie', 'gallery'], ['Gallery', 'gallery'], ['Paramètres', 'settings'], ['Settings', 'settings'],
+    ['Nouveautés', 'whats-new'], ['propos', 'about'], ['About', 'about']]) {
     assert.equal(switcherResults(query, [], commands)[0].command, expected);
   }
 });

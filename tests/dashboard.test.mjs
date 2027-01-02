@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DASHBOARD_IMAGE_STEP, createDashboard } from '../src/js/dashboard.js';
+import { batchVaultEvents } from '../src/js/vaultWatcher.js';
 import {
   DASHBOARD_PAGE_SIZE, canOpenDashboardFile, dashboardPage, dashboardShortcuts,
   filterDashboard, prepareDashboardCatalog, sortDashboard,
@@ -126,6 +127,13 @@ class Element {
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; this.text = ''; }
   setAttribute(name, value) { this.attributes.set(name, value); }
+  removeAttribute(name) { this.attributes.delete(name); }
+  querySelectorAll(selector) {
+    assert.equal(selector, '[data-thumb]');
+    return this.children.flatMap((child) => [
+      ...(Object.hasOwn(child.dataset, 'thumb') ? [child] : []), ...child.querySelectorAll(selector),
+    ]);
+  }
   addEventListener(event, callback) { this.listeners.set(event, callback); }
   dispatch(event, data = {}) { this.listeners.get(event)?.(data); }
   focus() { this.ownerDocument.activeElement = this; }
@@ -216,7 +224,8 @@ test('controller delegates normal/new-tab opening, shows inert metadata and loca
   assert.match(byClass('dashboard-results').textContent, /Listed only/);
 });
 
-test('loading is visibility-driven, coalesces invalidations and rejects old-vault results', async () => {
+test('loading is visibility-driven, coalesces invalidations and rejects old-vault results', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const requests = [];
   const { dashboard, panel, button } = mount((root) => new Promise((resolve, reject) => {
     requests.push({ root, resolve, reject });
@@ -234,6 +243,9 @@ test('loading is visibility-driven, coalesces invalidations and rejects old-vaul
   requests[1].resolve({ files: [file('Superseded-B.md', 'note')], folders: [] });
   await settle();
   assert.doesNotMatch(panel.textContent, /Secret-A|Superseded-B/);
+  t.mock.timers.tick(249);
+  assert.equal(requests.length, 2);
+  t.mock.timers.tick(1);
   assert.deepEqual(requests.map(({ root }) => root), ['fixture-A', 'fixture-B', 'fixture-B']);
   requests[2].reject(new Error('synthetic error'));
   await settle();
@@ -249,17 +261,258 @@ test('loading is visibility-driven, coalesces invalidations and rejects old-vaul
   assert.equal(requests.length, 4);
 });
 
-test('dashboard, help and indexing buttons sit together before search and control workspace tab panels', async () => {
+function controlledDashboard(options) {
+  const requests = [];
+  const mounted = mount((root) => new Promise((resolve, reject) => {
+    requests.push({ root, publish: (files) => resolve({ files, folders: [''] }), reject });
+  }), options);
+  const show = (visible = true, vaultEpoch = 1) => mounted.dashboard.setContext({ rootPath: 'A', visible, vaultEpoch });
+  return { ...mounted, requests, show };
+}
+
+test('age is checked only on activation; a warm snapshot stays usable through failure and retry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  const { panel, requests, show, find, button, byClass } = controlledDashboard({ now: () => now });
+  const files = Array.from({ length: 26 }, (_, i) => file(`Note ${i}.md`, 'note'));
+  show();
+  assert.match(panel.textContent, /Chargement du catalogue/);
+  requests[0].publish(files);
+  await settle();
+  button('Navigateur').dispatch('click');
+  const query = find((node) => node.type === 'search');
+  const sort = find((node) => node.className === 'dashboard-field dashboard-field-sort').children[1];
+  query.value = 'Note';
+  query.dispatch('input');
+  sort.value = 'name';
+  sort.dispatch('change');
+  button('Page suivante').dispatch('click');
+  const list = byClass('dashboard-results');
+  const row = list.children[0];
+  assert.ok(button('Note 25.md'));
+  now = 29_999;
+  show(false);
+  show();
+  assert.equal(list.children[0], row, 'fresh activation reuses the already rendered list');
+  assert.equal(requests.length, 1);
+  now = 30_000;
+  show(); // Same visible context, not an activation.
+  t.mock.timers.tick(60_000);
+  assert.equal(requests.length, 1, 'no periodic refresh');
+  show(false);
+  show();
+  assert.equal(requests.length, 2);
+  assert.match(panel.textContent, /Actualisation du catalogue/);
+  assert.equal(list.children[0], row, 'the list stays usable while the request is pending');
+  button('Actualiser').dispatch('click');
+  assert.equal(requests.length, 2);
+  requests[1].reject(new Error('offline'));
+  await settle();
+  assert.match(panel.textContent, /Catalogue non actualisé/);
+  assert.equal(list.children[0], row);
+  t.mock.timers.tick(60_000);
+  assert.equal(requests.length, 2, 'transient failure waits for another trigger');
+  button('Réessayer').dispatch('click');
+  requests[2].publish(files);
+  await settle();
+  assert.ok(button('Note 25.md'), 'page is preserved when it still exists');
+  assert.equal(query.value, 'Note');
+  assert.equal(sort.value, 'name');
+  assert.equal(button('Réessayer'), undefined);
+  button('Actualiser').dispatch('click');
+  requests[3].publish(files.slice(0, 2));
+  await settle();
+  assert.ok(button('Note 0.md'), 'the page is clamped after a smaller response');
+  assert.equal(query.value, 'Note');
+  assert.equal(requests.length, 4);
+});
+
+test('watcher marks Dashboard stale on receipt, including while reconciliation is blocked', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { dashboard, panel, requests, show } = controlledDashboard();
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  let finishReconcile;
+  const receive = batchVaultEvents({
+    rootPath: 'A', signal: controller.signal, onChange: dashboard.invalidate,
+    reconcile: () => new Promise((resolve) => { finishReconcile = resolve; }),
+  });
+  show();
+  receive({ events: [{ rootPath: 'B', kind: 'update', path: 'Other.md' }] });
+  requests[0].publish([file('First.md', 'note')]);
+  await settle();
+  assert.match(panel.textContent, /First\.md/);
+  const change = () => receive({ events: [{ rootPath: 'A', kind: 'update', path: 'First.md' }] });
+  change();
+  t.mock.timers.tick(200);
+  assert.ok(finishReconcile);
+  change();
+  t.mock.timers.tick(249);
+  assert.equal(requests.length, 1, 'aggregation is trailing, not from the first event');
+  t.mock.timers.tick(1);
+  assert.equal(requests.length, 2);
+  change();
+  change();
+  t.mock.timers.tick(250);
+  assert.equal(requests.length, 2, 'an elapsed debounce does not overlap the current read');
+  requests[1].publish([file('Superseded.md', 'note')]);
+  await settle();
+  assert.doesNotMatch(panel.textContent, /Superseded/);
+  assert.equal(requests.length, 3);
+  requests[2].publish([file('Fresh.md', 'note')]);
+  await settle();
+  assert.match(panel.textContent, /Fresh\.md/);
+  receive({ resync: true }, { notify: false });
+  finishReconcile();
+  t.mock.timers.tick(250);
+  assert.equal(requests.length, 3);
+});
+
+test('hiding cancels a queued refresh; hidden resync waits for the next activation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { dashboard, requests, show, panel } = controlledDashboard();
+  show();
+  requests[0].publish([file('Warm.md', 'note')]);
+  await settle();
+  dashboard.invalidate();
+  show(false);
+  dashboard.invalidate({ resync: true });
+  t.mock.timers.tick(1_000);
+  assert.equal(requests.length, 1);
+  show();
+  assert.equal(requests.length, 2);
+  assert.match(panel.textContent, /Warm\.md/);
+  dashboard.invalidate();
+  show(false);
+  requests[1].publish([file('Invalid.md', 'note')]);
+  await settle();
+  assert.doesNotMatch(panel.textContent, /Invalid/);
+  t.mock.timers.tick(1_000);
+  assert.equal(requests.length, 2);
+  show();
+  assert.equal(requests.length, 3);
+  requests[2].publish([]);
+  await settle();
+});
+
+test('same-path epoch and identity reset purge mounted DOM and ignore late catalog responses', async () => {
+  const { dashboard, requests, show, panel, button } = controlledDashboard();
+  show();
+  requests[0].publish([file('Secret.md', 'note')]);
+  await settle();
+  button('Actualiser').dispatch('click');
+  show(true, 2);
+  assert.doesNotMatch(panel.textContent, /Secret/);
+  requests[1].reject({ status: 401 });
+  requests[2].publish([file('NewSession.md', 'note')]);
+  await settle();
+  assert.match(panel.textContent, /NewSession/);
+  button('Actualiser').dispatch('click');
+  dashboard.setContext(); // Token apply clears the active context before reload.
+  assert.equal(panel.hidden, true);
+  assert.doesNotMatch(panel.textContent, /NewSession/);
+  requests[3].publish([file('TooLate.md', 'note')]);
+  await settle();
+  assert.doesNotMatch(panel.textContent, /TooLate/);
+});
+
+test('thumbnail refusal revokes cached URLs, purges DOM, and supersedes the current read', async (t) => {
+  const revoke = t.mock.method(URL, 'revokeObjectURL');
+  let rejectImage;
+  const { dashboard, requests, show, panel, button } = controlledDashboard({
+    readImage: (path, root) => {
+      assert.equal(root, 'A');
+      return path === 'Secret.png' ? new Blob(['image'])
+        : new Promise((_, reject) => { rejectImage = reject; });
+    },
+  });
+  show();
+  requests[0].publish([file('Secret.png', 'attachment'), file('Unread.png', 'attachment')]);
+  await settle();
+  button('Actualiser').dispatch('click');
+  rejectImage({ status: 403 });
+  await settle();
+  assert.equal(revoke.mock.callCount(), 1);
+  assert.doesNotMatch(panel.textContent, /Secret|Unread/);
+  assert.match(panel.textContent, /Accès au catalogue refusé/);
+  button('Réessayer').dispatch('click');
+  assert.equal(requests.length, 2, 'retry waits for the refused session’s superseded read');
+  requests[1].publish([file('ResponseBeforeRefusal.md', 'note')]);
+  await settle();
+  assert.equal(requests.length, 3);
+  assert.doesNotMatch(panel.textContent, /ResponseBeforeRefusal/);
+  const refusal = Object.assign(new Error('wrong root'), { code: 'VAULT_CHANGED' });
+  requests[2].reject(refusal);
+  await settle();
+  assert.match(panel.textContent, /Accès au catalogue refusé/);
+  assert.equal(requests.length, 3);
+  show(false);
+  dashboard.invalidate({ resync: true });
+  assert.equal(requests.length, 3);
+  show();
+  requests[3].publish([file('Recovered.md', 'note')]);
+  await settle();
+  assert.match(panel.textContent, /Recovered/);
+});
+
+test('a thumbnail rejection from an old epoch cannot purge the same-path replacement', async () => {
+  let rejectImage;
+  const { requests, show, panel } = controlledDashboard({
+    readImage: () => new Promise((_, reject) => { rejectImage = reject; }),
+  });
+  show();
+  requests[0].publish([file('Old.png', 'attachment')]);
+  await settle();
+  show(true, 2);
+  requests[1].publish([file('Current.md', 'note')]);
+  await settle();
+  rejectImage({ status: 401 });
+  await settle();
+  assert.match(panel.textContent, /Current\.md/);
+  assert.doesNotMatch(panel.textContent, /Accès au catalogue refusé/);
+});
+
+test('a current catalog refusal purges a warm snapshot even when the read was superseded', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { dashboard, requests, show, panel, button } = controlledDashboard();
+  show();
+  requests[0].publish([file('Private.md', 'note')]);
+  await settle();
+  button('Actualiser').dispatch('click');
+  dashboard.invalidate();
+  requests[1].reject({ status: 401 });
+  await settle();
+  t.mock.timers.tick(250);
+  assert.doesNotMatch(panel.textContent, /Private\.md/);
+  assert.match(panel.textContent, /Accès au catalogue refusé/);
+  assert.equal(requests.length, 2);
+  dashboard.invalidate({ resync: true });
+  t.mock.timers.tick(250);
+  assert.equal(requests.length, 3);
+  requests[2].publish([file('Recovered.md', 'note')]);
+  await settle();
+  assert.match(panel.textContent, /Recovered\.md/);
+});
+
+test('dashboard, Gallery and indexing share a named toolbar group before create actions and search', async () => {
   const { readFileSync } = await import('node:fs');
   const { UTILITY_TABS } = await import('../src/js/utilityTabs.js');
   const html = readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
   const toolbar = html.slice(html.indexOf('<div class="toolbar">'), html.indexOf('</header>'));
   const ids = [...toolbar.matchAll(/<button id="([^"]+)"/g)].map(([, id]) => id);
-  const start = ids.indexOf('dashboardBtn');
-  assert.deepEqual(ids.slice(start, start + 4), ['dashboardBtn', 'helpBtn', 'indexBtn', 'searchBtn']);
+  assert.deepEqual(ids.slice(0, 9), [
+    'openVaultBtn', 'dashboardBtn', 'galleryBtn', 'indexBtn', 'topNewExcalidrawBtn', 'topNewDrawioBtn',
+    'topImportDiagramBtn', 'topNewNoteBtn', 'searchBtn',
+  ]);
+  const group = toolbar.match(/<div class="top-navigation-actions" role="group" data-i18n-aria-label="topNavigationActions"[^>]*>([\s\S]*?)<\/div>/)?.[1];
+  assert.ok(group);
+  assert.deepEqual([...group.matchAll(/<button id="([^"]+)"/g)].map(([, id]) => id), ['dashboardBtn', 'galleryBtn', 'indexBtn']);
+  assert.equal(ids[ids.indexOf('aboutBtn') - 1], 'helpBtn');
   for (const { id, buttonId, panelId, labelKey } of UTILITY_TABS) {
     assert.equal((html.match(new RegExp(`id="${buttonId}"`, 'g')) || []).length, 1);
-    assert.match(toolbar, new RegExp(`id="${buttonId}"[^>]*aria-controls="${panelId}"[^>]*data-i18n="${labelKey}"`));
+    const button = toolbar.match(new RegExp(`<button id="${buttonId}"[^>]*aria-controls="${panelId}"[\\s\\S]*?</button>`))?.[0];
+    assert.ok(button);
+    assert.match(button, new RegExp(`data-i18n(?:-title)?="${labelKey}"`));
     assert.match(html, new RegExp(`<section id="${panelId}"[^>]*role="tabpanel"[^>]* hidden>`));
     if (id !== 'dashboard') assert.match(html, new RegExp(`id="${panelId}"[^>]*aria-labelledby="file-tab-${id}"`));
   }

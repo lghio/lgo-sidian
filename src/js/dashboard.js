@@ -6,6 +6,8 @@ import { DASHBOARD_MESSAGES } from './dashboardMessages.js';
 import { canThumbnail, createThumbnailLoader, thumbnailKey } from './thumbnails.js';
 
 const QUICK_LIMIT = 5;
+const MAX_AGE = 30_000;
+const INVALIDATION_DELAY = 250;
 /** Miniatures d'images de la vue d'ensemble : par paquets (« Afficher plus »). */
 export const DASHBOARD_IMAGE_STEP = 12;
 const IMAGE_ICON = '\u25A3';
@@ -17,20 +19,26 @@ const DEFAULTS = {
 const ADVANCED_FILTERS = ['includeTags', 'excludeTags', 'dateFrom', 'dateTo', 'propertyName', 'propertyValue'];
 let nextPanelId = 0;
 
+export function isDashboardAccessRefusal(error) {
+  return error?.status === 401 || error?.status === 403 || error?.code === 'VAULT_CHANGED' ||
+    /^VAULT_CHANGED(?:$|:)/.test(error?.message ?? String(error));
+}
+
 /**
  * Mount in an empty <section id="dashboard-panel" hidden></section>; import
  * css/dashboard.css in the parent. Inject transport.listDashboard(expectedRoot).
  *
- * setContext receives a full snapshot: { visible, rootPath, bookmarks, recentOpened }.
+ * setContext receives a full snapshot: { visible, rootPath, vaultEpoch, bookmarks, recentOpened }.
  * The last two are arrays of vault-relative paths, in display order (latest
  * first for recentOpened). The parent owns visibility policy, history, file
  * opening/errors and calls invalidate() after catalog-changing events.
  * onOpen receives the original catalog file and a boolean newTab.
- * readImage(relativePath) → Promise<Blob|null> (optional): image thumbnails,
+ * readImage(relativePath, expectedRoot) → Promise<Blob|null> (optional): image thumbnails,
  * read lazily (IntersectionObserver) through the usual attachment transport.
  */
 export function createDashboard({
   panel, listDashboard, onOpen, getLang = () => 'fr', canOpenDiagrams = () => false, readImage = null,
+  now = Date.now,
 }) {
   const doc = panel.ownerDocument;
   const id = `lgo-dashboard-${++nextPanelId}`;
@@ -41,11 +49,14 @@ export function createDashboard({
   let dateTime;
   let collator;
   let visible = false;
-  let root = '';
+  let session = { rootPath: '', vaultEpoch: 0 };
   let catalog;
+  let loadedAt;
   let pending;
+  let timer;
   let dirty = true;
-  let failed = false;
+  let failure = '';
+  let needsRender = true;
   let bookmarkPaths = [];
   let openedPaths = [];
   let shortcuts = {};
@@ -55,8 +66,17 @@ export function createDashboard({
   let imageLimit = DASHBOARD_IMAGE_STEP;
   // Lecture paresseuse et séquentielle, bornée en mémoire ; jamais au chargement.
   const thumbs = readImage ? createThumbnailLoader({
-    doc, getScope: () => root, maxEntries: 120,
-    load: (source) => readImage(source.path),
+    doc, getScope: () => session, maxEntries: 120,
+    load: async (source) => {
+      if (!visible || source.view !== view || !catalog) return null;
+      const scope = session;
+      try {
+        return await readImage(source.path, scope.rootPath);
+      } catch (error) {
+        if (scope === session && isDashboardAccessRefusal(error)) rejectAccess();
+        return null;
+      }
+    },
   }) : null;
 
   function tr(key, values = {}) {
@@ -98,10 +118,8 @@ export function createDashboard({
   heading.id = `${id}-title`;
   heading.tabIndex = -1;
   const loadStatus = statusLine();
-  const retry = button('retry', () => {
-    focus();
-    invalidate();
-  });
+  const retry = button('retry', () => { focus(); refresh(); });
+  const refreshButton = button('refresh', refresh);
   const overview = el('div', 'dashboard-screen');
   overview.id = `${id}-overview`;
   const navigator = el('div', 'dashboard-screen');
@@ -111,7 +129,7 @@ export function createDashboard({
   const showNavigator = button('navigator', () => changeView('navigator'));
   showNavigator.setAttribute('aria-controls', navigator.id);
   const views = el('div', 'dashboard-actions');
-  views.append(showOverview, showNavigator);
+  views.append(showOverview, showNavigator, refreshButton);
   panel.classList.add('dashboard');
   panel.setAttribute('aria-labelledby', heading.id);
   panel.hidden = true;
@@ -285,7 +303,7 @@ export function createDashboard({
       host.setAttribute('data-state', 'fallback');
       return host;
     }
-    return thumbs.attach(host, { type: 'image', key: thumbnailKey(file), path: file.relativePath });
+    return thumbs.attach(host, { type: 'image', key: thumbnailKey(file), path: file.relativePath, view });
   }
 
   function imageTile(entry) {
@@ -434,15 +452,21 @@ export function createDashboard({
 
   function renderAvailability() {
     views.hidden = !catalog;
-    retry.hidden = !failed;
+    retry.hidden = !failure;
     overview.hidden = !catalog || view !== 'overview';
     navigator.hidden = !catalog || view !== 'navigator';
     showOverview.setAttribute('aria-pressed', String(view === 'overview'));
     showNavigator.setAttribute('aria-pressed', String(view === 'navigator'));
-    setStatus(loadStatus, !root ? tr('noVault') : failed ? tr('loadError') : pending ? tr('loading') : '');
+    const busy = pending || timer !== undefined;
+    const status = !session.rootPath ? 'noVault'
+      : failure === 'accessDenied' ? failure
+      : busy ? catalog ? 'updating' : 'loading'
+      : failure && catalog ? 'staleError' : failure;
+    setStatus(loadStatus, status ? tr(status) : '');
   }
 
   function renderView() {
+    needsRender = false;
     renderAvailability();
     if (!catalog) return;
     if (view === 'overview') renderOverview();
@@ -451,6 +475,7 @@ export function createDashboard({
 
   function changeView(nextView) {
     if (view === nextView) return;
+    pauseThumbnails();
     view = nextView;
     renderView();
     panel.scrollTop = 0;
@@ -462,6 +487,7 @@ export function createDashboard({
   }
 
   function browse(filters) {
+    pauseThumbnails();
     setFilters(filters);
     advanced.open = false;
     view = 'navigator';
@@ -490,39 +516,101 @@ export function createDashboard({
     return true;
   }
 
+  function pauseThumbnails() {
+    thumbs?.detach(imageGrid, { preserve: true });
+    thumbs?.detach(resultList, { preserve: true });
+  }
+
+  function cancelTimer() {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+
+  function purgeCatalog() {
+    // Detach before reset to release all DOM references to cached blob URLs.
+    thumbs?.detach(imageGrid);
+    thumbs?.detach(resultList);
+    thumbs?.reset();
+    catalog = loadedAt = undefined;
+    shortcuts = {};
+    sorted = [];
+    imageGrid.replaceChildren();
+    resultList.replaceChildren();
+    for (const { list } of quickSections) list.replaceChildren();
+    for (const value of [totalFiles, totalFolders, imageCount, resultStatus, pageNumber]) value.textContent = '';
+    for (const { quantity, graph, trigger } of categoryBars) {
+      quantity.textContent = '';
+      graph.max = 1;
+      graph.value = 0;
+      trigger.removeAttribute('aria-label');
+    }
+    needsRender = true;
+  }
+
+  function rejectAccess() {
+    if (!session.rootPath) return;
+    const first = failure !== 'accessDenied';
+    cancelTimer();
+    dirty = true; // Also supersedes a read that started before the refusal.
+    failure = 'accessDenied';
+    if (first) purgeCatalog();
+    renderAvailability();
+  }
+
   async function load(request, expectedRoot) {
-    let updated = false;
     try {
       const result = await listDashboard(expectedRoot);
       if (pending !== request || dirty) return;
       catalog = prepareDashboardCatalog(result);
+      loadedAt = now();
       thumbs?.prune(catalog.entries.filter((entry) => entry.category === 'images').map((entry) => thumbnailKey(entry.file)));
       refreshShortcuts();
-      updated = true;
-    } catch {
-      if (pending === request && !dirty) failed = true;
+      needsRender = true;
+    } catch (error) {
+      if (pending !== request) return;
+      if (isDashboardAccessRefusal(error)) rejectAccess();
+      else if (!dirty) failure = 'loadError';
     } finally {
       if (pending === request) {
         pending = null;
-        if (dirty && visible) loadIfNeeded();
-        else if (visible && updated) renderView();
-        else if (visible) renderAvailability();
+        if (visible) {
+          if (needsRender && catalog) renderView();
+          loadIfNeeded();
+          renderAvailability();
+        }
       }
     }
   }
 
   function loadIfNeeded() {
-    if (!visible || !root || pending || !dirty) return;
-    dirty = failed = false;
+    if (!visible || !session.rootPath || pending || timer !== undefined || !dirty || failure === 'accessDenied') return;
+    dirty = false;
+    failure = '';
     const request = {};
     pending = request;
     renderAvailability();
-    void load(request, root);
+    void load(request, session.rootPath);
   }
 
-  function invalidate() {
+  function invalidate({ resync = false } = {}) {
+    dirty = true;
+    if (resync && failure === 'accessDenied') failure = '';
+    if (!visible || !session.rootPath || failure === 'accessDenied') return;
+    cancelTimer();
+    timer = setTimeout(() => {
+      timer = undefined;
+      loadIfNeeded();
+    }, INVALIDATION_DELAY);
+    renderAvailability();
+  }
+
+  function refresh() {
+    if (!visible || (pending && !dirty)) return;
+    cancelTimer();
+    failure = '';
     dirty = true;
     loadIfNeeded();
+    renderAvailability();
   }
 
   function focus() {
@@ -533,30 +621,26 @@ export function createDashboard({
     return a.length === b.length && a.every((path, i) => path === b[i]);
   }
 
-  function setContext({ rootPath = '', visible: shown = false, bookmarks = [], recentOpened = [] } = {}) {
-    const rootChanged = root !== rootPath;
+  function setContext({ rootPath = '', vaultEpoch = 0, visible: shown = false, bookmarks = [], recentOpened = [] } = {}) {
+    const sessionChanged = session.rootPath !== rootPath || session.vaultEpoch !== vaultEpoch;
     const wasVisible = visible;
-    root = rootPath;
     visible = shown;
     panel.hidden = !visible;
-    if (!visible) {
-      thumbs?.detach(imageGrid);
-      thumbs?.detach(resultList);
+    if (wasVisible && !visible) {
+      pauseThumbnails();
+      cancelTimer();
     }
-    if (rootChanged) {
-      thumbs?.reset();
+    if (sessionChanged) {
+      session = { rootPath, vaultEpoch };
+      cancelTimer();
+      purgeCatalog();
       imageLimit = DASHBOARD_IMAGE_STEP;
-      imageGrid.replaceChildren();
-      pending = catalog = null;
-      failed = false;
+      pending = null;
+      failure = '';
       dirty = true;
-      shortcuts = {};
-      sorted = [];
       view = 'overview';
       setFilters();
       advanced.open = false;
-      resultList.replaceChildren();
-      for (const { list } of quickSections) list.replaceChildren();
       panel.scrollTop = 0;
     }
     const pathsChanged = !samePaths(bookmarkPaths, bookmarks) || !samePaths(openedPaths, recentOpened);
@@ -566,9 +650,15 @@ export function createDashboard({
       refreshShortcuts();
     }
     const translated = updateLanguage();
+    needsRender ||= pathsChanged || translated;
+    if (sessionChanged) renderAvailability();
     if (!visible) return;
-    if (!wasVisible || rootChanged || pathsChanged || translated) renderView();
+    if (needsRender) renderView();
+    else if (!wasVisible && catalog) thumbs?.resume(view === 'overview' ? imageGrid : resultList);
+    // Age is checked on activation only, not by a timer or unrelated context updates.
+    if (!wasVisible && !pending && (!catalog || now() - loadedAt >= MAX_AGE || failure)) dirty = true;
     loadIfNeeded();
+    renderAvailability();
   }
 
   updateLanguage();
@@ -576,9 +666,13 @@ export function createDashboard({
   return {
     setContext,
     invalidate,
+    rejectAccess,
     focus,
     refreshLocale() {
-      if (updateLanguage() && visible) renderView();
+      if (updateLanguage()) {
+        if (visible) renderView();
+        else needsRender = true;
+      }
     },
   };
 }

@@ -195,40 +195,51 @@ test('Tauri saveNote sends the expected vault root with the save contract', asyn
 test('move and folder listing use the authenticated HTTP contract and guarded Tauri commands', async (t) => {
   const root = 'C:/Vault FR & EN';
   const body = { relativePath: 'Notes/L’été.md', folder: '', expectedRevision: 'snapshot' };
+  const imageMove = { relativePath: 'Images/Étude.png', folder: 'Archive' };
   const folders = ['', 'Notes', 'Vide'];
   const moved = { note: { relativePath: 'L’été.md' }, bookmarks: [] };
   const fetchCalls = [];
   runtime(t, {}, async (path, options) => {
     fetchCalls.push({ path, options });
-    return { ok: true, status: 200, json: async () => options.method === 'GET' ? folders : moved };
+    return {
+      ok: true, status: 200,
+      json: async () => options.method === 'GET' ? folders
+        : path.includes('/move-image?') ? { relativePath: 'Archive/Étude.png' } : moved,
+    };
   });
   const web = await import('../src/js/transport.js?move-web');
   web.setWebToken('test-token');
   assert.deepEqual(await web.listFolders(root), folders);
   assert.deepEqual(await web.moveNote(body, root), moved);
+  assert.deepEqual(await web.moveImage(imageMove, root), { relativePath: 'Archive/Étude.png' });
   const query = `?${new URLSearchParams({ expectedRoot: root })}`;
   assert.deepEqual(fetchCalls.map(({ path, options }) => [path, options.method, options.headers.Authorization]), [
     [`/api/vault/folders${query}`, 'GET', 'Bearer test-token'],
     [`/api/vault/move-note${query}`, 'POST', 'Bearer test-token'],
+    [`/api/vault/move-image${query}`, 'POST', 'Bearer test-token'],
   ]);
   assert.equal(fetchCalls[0].options.cache, 'no-store');
   assert.deepEqual(JSON.parse(fetchCalls[1].options.body), body);
+  assert.deepEqual(JSON.parse(fetchCalls[2].options.body), imageMove);
   await web.saveNote(body.relativePath, '# draft', 'stamp', root, body.expectedRevision);
-  assert.deepEqual(JSON.parse(fetchCalls[2].options.body), {
+  assert.deepEqual(JSON.parse(fetchCalls[3].options.body), {
     content: '# draft', expectedModifiedAt: 'stamp', expectedRoot: root, expectedRevision: 'snapshot',
   });
 
   const invokes = [];
   window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
     invokes.push([cmd, args]);
-    return cmd === 'list_folders_cmd' ? folders : moved;
+    return cmd === 'list_folders_cmd' ? folders
+      : cmd === 'move_image_cmd' ? { relativePath: 'Archive/Étude.png' } : moved;
   } };
   const desktop = await import('../src/js/transport.js?move-tauri');
   assert.deepEqual(await desktop.listFolders(root), folders);
   assert.deepEqual(await desktop.moveNote(body, root), moved);
+  assert.deepEqual(await desktop.moveImage(imageMove, root), { relativePath: 'Archive/Étude.png' });
   assert.deepEqual(invokes, [
     ['list_folders_cmd', { expectedRoot: root }],
     ['move_note_cmd', { request: body, expectedRoot: root }],
+    ['move_image_cmd', { request: imageMove, expectedRoot: root }],
   ]);
 });
 
@@ -422,7 +433,7 @@ test('web render preserves its HTML contract with optional sourcePath and backli
   assert.equal(calls[2].options.headers.Authorization, 'Bearer fixture-token');
 });
 
-test('watch polling starts without a cursor, backs off on failure, handles resync and aborts in flight', async (t) => {
+test('watch polling resyncs after reconnecting with a valid cursor and aborts in flight', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const warn = t.mock.method(console, 'warn', () => {});
   const calls = [];
@@ -435,7 +446,7 @@ test('watch polling starts without a cursor, backs off on failure, handles resyn
     if (calls.length >= 4) {
       return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
     }
-    const data = calls.length === 1 ? { cursor: 4, events: [] } : { cursor: 7, events, resync: true };
+    const data = calls.length === 1 ? { cursor: 4, events: [] } : { cursor: 7, events };
     return { status: 200, ok: true, json: async () => data };
   });
   const transport = await import('../src/js/transport.js?v2-watch-web');
@@ -499,8 +510,44 @@ test('watch polling backs off if the timeout fires while reading the JSON body',
   t.mock.timers.tick(1);
   await settle();
   assert.deepEqual(paths, ['/api/vault/events', '/api/vault/events?since=9', '/api/vault/events?since=9']);
-  assert.deepEqual(received.at(-1), { events: [], resync: false });
+  assert.deepEqual(received.at(-1), { events: [], resync: true });
   assert.equal(received.length, 2);
+});
+
+test('only the current polling session reports access rejection, with status preserved', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(console, 'warn', () => {});
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const pending = [];
+  runtime(t, {}, () => new Promise((resolve) => pending.push(resolve)));
+  const transport = await import('../src/js/transport.js?watch-auth');
+  transport.setWebToken('fixture-token');
+  const failures = [];
+  const batches = [];
+  transport.subscribeVaultEvents((batch) => batches.push(batch), controller.signal, {
+    onError: (error) => failures.push(error.status),
+  });
+  const settle = () => new Promise(setImmediate);
+  const reject = (status) => ({ status, ok: false, json: async () => ({ error: 'fixture refusal' }) });
+  pending[0](reject(401));
+  await settle();
+  assert.deepEqual(failures, [401]);
+  t.mock.timers.tick(2000);
+  pending[1]({ status: 200, ok: true, json: async () => ({ cursor: 1, events: [] }) });
+  await settle();
+  assert.deepEqual(batches, [{ events: [], resync: true }]);
+  t.mock.timers.tick(1000);
+  pending[2]({ status: 200, ok: true, json: async () => ({ cursor: 1, events: [] }) });
+  await settle();
+  assert.deepEqual(batches.at(-1), { events: [], resync: false });
+  t.mock.timers.tick(1000);
+  transport.setWebToken('replacement-fixture-token');
+  pending[3](reject(403));
+  await settle();
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(failures, [401]);
+  assert.equal(pending.length, 4);
 });
 
 test('Tauri uses the scoped embed/backlink and native menu command contracts', async (t) => {
